@@ -691,6 +691,47 @@ def test_blame_report_logs_the_model_and_token_floor_of_the_ranker_s_client(
     assert "ranking with model some/model (initial max_tokens=16384)" in capsys.readouterr().err
 
 
+def test_blame_report_reads_provenance_from_the_runs_the_report_fetched_in_part(
+    tmp_path, monkeypatch,
+):
+    # The report build fetches each run's records below the cache's subset
+    # tree; provenance read from there needs no WebEOS fallback.
+    from k4bench.blame import builder as builder_mod
+    from k4bench.blame import rank as rank_mod
+    from k4bench.blame.models import BlameReport
+    from k4bench.remote import SUBSET_TREE
+
+    cache = tmp_path / "cache"
+    run = cache / SUBSET_TREE / run_path(SIM, "DET", _PLAT, _STACK, "single_e", "2026-01-02")
+    run.mkdir(parents=True)
+    (run / "run_info.json").write_text(json.dumps({
+        "commit_sha": "abc123", "github_run_url": f"{_RUN}/7",
+        "k4h_packages": {"k4geo": {"version": "v1"}},
+    }))
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"generated_at": "x", "suite": SIM, "groups": []}))
+    lookups = {}
+
+    def build(report, **kwargs):
+        lookups.update(kwargs)
+        return BlameReport("g", "2026-01-12")
+
+    monkeypatch.setattr(builder_mod, "build_blame_report", build)
+    monkeypatch.setattr(rank_mod, "ranker_from_env", lambda: None)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    blame_cli = _load_script(_BLAME_SCRIPT)
+    blame_cli.main([
+        "--report", str(report_path), "--output-dir", str(tmp_path / "out"),
+        "--cache-dir", str(cache),
+    ])
+    release = _STACK.removeprefix("key4hep-")
+    assert lookups["k4bench_commit_for_run"](
+        "DET", _PLAT, release, "single_e", "2026-01-02",
+    ) == ("abc123", f"{_RUN}/7")
+    assert lookups["packages_for_release"](_PLAT, release) == {"k4geo": {"version": "v1"}}
+
+
 def test_blame_report_with_ranker_over_local_tree(tmp_path, monkeypatch):
     # Same tree as above, but this time we run the *builder* in-process with a
     # fake GitHub resolution and a fake ranker — proving the whole chain (real

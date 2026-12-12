@@ -38,6 +38,7 @@ from k4bench.analysis.loader import (
     run_keys,
 )
 from k4bench.analysis.trend import build_machine_info_trend, parse_run_dir, run_dir_identity
+from k4bench.artifacts import RECORDS
 from k4bench.blame.models import rank_group_key
 from k4bench.layout import RECO, SIM, iter_run_dirs
 from k4bench.regression.catalog import (
@@ -895,7 +896,9 @@ def _fetch_run_dirs(
     as_of: str | None,
 ) -> tuple[str, ...]:
     """One triple's trailing run window, cached locally, oldest → newest.
-    Empty when it has no runs.
+    Empty when it has no runs. Only each run's records are fetched
+    (:data:`~k4bench.artifacts.RECORDS`): the report and the blame step after
+    it read nothing else, and the logs are most of a run's bytes.
 
     Read strictly: a stack listing or a run download the store does not answer
     raises (:class:`~k4bench.remote.IncompleteFetch`) rather than leaving that
@@ -916,7 +919,7 @@ def _fetch_run_dirs(
         window.setdefault(stack, []).append(date)
     runs = fetch_runs_windowed(
         data_url, suite, detector, platform, sample, window, cache_root=cache_dir,
-        strict=True,
+        strict=True, artifacts=RECORDS,
     )
     return tuple(r["run_dir"] for r in sorted(runs, key=lambda r: (r["date"], r["stack"])))
 

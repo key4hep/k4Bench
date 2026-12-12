@@ -70,6 +70,18 @@ WARM_UP_LOG_SUFFIX = "_warm-up.log"
 #: The log of a memory pass that failed, which then left no heap file.
 HEAP_LOG_SUFFIX = "_heap.log"
 
+#: Every record this catalogue names but the logs, as patterns
+#: (:func:`matching`): what a reader of a run's measurements and metadata
+#: can need. Logs, and the steering copies the runner keeps beside them, are
+#: most of a sim run's bytes and requests, and nothing judges them.
+RECORDS: tuple[str, ...] = (
+    RUN_INFO, MACHINE_INFO, MARLIN_PROCESSORS, EVENT_SOURCE,
+    *(f"*{suffix}" for suffix in (
+        RESULTS_SUFFIX, EVENTS_SUFFIX, REGIONS_SUFFIX, COMPONENTS_SUFFIX,
+        JOBOPTIONS_SUFFIX, DATAFLOW_SUFFIX, HEAP_SUFFIX, EVENT_SIZE_SUFFIX,
+    )),
+)
+
 
 def label_path(run_dir: Path, label: str, suffix: str) -> Path:
     """Path of *label*'s artifact with *suffix* inside *run_dir*."""

@@ -298,7 +298,13 @@ def main(argv: list[str] | None = None) -> int:
         if g.detector not in detectors_by_platform[g.platform]:
             detectors_by_platform[g.platform].append(g.detector)
 
-    roots = [r for r in (args.data_dir, args.cache_dir) if r]
+    from k4bench.remote import SUBSET_TREE
+    # The report build caches the parts of runs it reads below the cache's
+    # subset tree, and a run some other reader cached whole at the cache root.
+    roots = [r for r in (
+        args.data_dir, args.cache_dir,
+        args.cache_dir and str(Path(args.cache_dir) / SUBSET_TREE),
+    ) if r]
     # The runs behind a report are its own suite's: it judged no other.
     packages_for_release = _make_packages_for_release(
         roots, report.suite, args.data_url, detectors_by_platform
