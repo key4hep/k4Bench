@@ -103,8 +103,11 @@ A finished run is taken to be immutable, so the dashboard downloads each file of
 run at most once, and only when a view reads it (`k4bench.remote.ensure_run_artifacts`):
 each file is published into its on-disk cache atomically, under a per-run lock
 and manifest, so concurrent reruns never see a half-written file and two views
-asking for different files of one run both get theirs. The nightly report and
-the CLI download whole runs (`ensure_run_cached`), published with a single
+asking for different files of one run both get theirs. The nightly report reads
+the same way, asking for every run's records and leaving out its logs and
+steering copies (`k4bench.artifacts.RECORDS`); those are most of a sim run's
+bytes and files, and nothing judges them. The CLI downloads whole runs
+(`ensure_run_cached`), published with a single
 atomic rename of the run directory and marked `.complete`. A same-day re-run
 that replaces a whole run already in a cache is not seen there until that cache
 is cleared; the nightly report starts from an empty one every night, and the

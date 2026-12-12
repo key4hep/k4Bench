@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import requests
 
 import pandas as pd
 
+from k4bench.artifacts import RECORDS, matching
 from k4bench.layout import RECO, SIM, iter_run_dirs, run_path
 from k4bench.regression import report_builder
 from k4bench.regression.engine import BASELINE_WINDOW_RUNS
@@ -1985,6 +1987,19 @@ class _Store:
         #: Every read made, by key; each moves *clock* on by *tick* seconds.
         self.requests: list[tuple] = []
         self.clock, self.tick = clock, tick
+        #: The file patterns each download asked for (``None``: whole runs).
+        self.artifacts: set[tuple[str, ...] | None] = set()
+
+    def _part(self, rel: str, artifacts: tuple[str, ...]) -> Path:
+        """The run at *rel* as a download of *artifacts* leaves it: a directory
+        apart from the store holding only the files they match, as
+        :func:`k4bench.remote.ensure_run_artifacts` does."""
+        source, part = self.root / rel, self.root / "parts" / rel
+        if not part.is_dir():
+            part.mkdir(parents=True)
+            for name in matching(sorted(p.name for p in source.iterdir()), artifacts):
+                shutil.copy2(source / name, part / name)
+        return part
 
     def install(self, monkeypatch) -> _Store:
         for name in (
@@ -2050,15 +2065,17 @@ class _Store:
         return out
 
     def fetch_runs_windowed(self, data_url, suite, detector, platform, sample, stacks_dates,
-                            cache_root=None, *, strict=False):
+                            cache_root=None, *, strict=False, artifacts=None):
         results: list[dict] = []
         failures: list[str] = []
+        self.artifacts.add(artifacts)
         for stack, dates in stacks_dates.items():
             for night in dates:
                 if self._unanswered(("fetch", detector, platform, sample, stack, night)):
                     failures.append(self._timeout(f"{stack}/{night}"))
                     continue
-                path = self.root / run_path(SIM, detector, platform, stack, sample, night)
+                rel = run_path(SIM, detector, platform, stack, sample, night)
+                path = self._part(rel, artifacts) if artifacts is not None else self.root / rel
                 results.append({"stack": stack, "date": night, "run_dir": str(path)})
         if strict and failures:
             raise IncompleteFetch(results, failures)
@@ -2105,6 +2122,24 @@ def _content(report: NightlyReport) -> dict:
     data = to_json(report)
     del data["generated_at"]
     return data
+
+
+def test_the_report_downloads_each_runs_records_and_not_its_logs(tmp_path, monkeypatch):
+    _store_tree(tmp_path, _SID)
+    for run in iter_run_dirs(tmp_path, SIM):
+        (run.path / "baseline.log").write_text("Geant4 says a lot\n")
+        (run.path / "baseline.py").write_text("SIM = DD4hepSimulation()\n")
+    store = _Store(tmp_path)
+    report = _build(monkeypatch, tmp_path, store=store)
+
+    assert store.artifacts == {RECORDS}
+    fetched = {p.name for p in (tmp_path / "parts").rglob("*") if p.is_file()}
+    assert {"run_info.json", "machine_info.json", "baseline_results.csv"} <= fetched
+    assert not {"baseline.log", "baseline.py"} & fetched
+    # The records are everything the report reads: it judges as it would
+    # from the whole runs.
+    assert report.regressions
+    assert _content(report) == _content(report_builder.build_nightly_report_local(str(tmp_path), SIM))
 
 
 def test_a_listing_that_is_not_answered_at_first_is_retried_into_the_same_report(
