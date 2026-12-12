@@ -700,6 +700,25 @@ def test_local_report_flags_missing_run_and_drops_retired(tmp_path):
     assert report.has_alertable  # a missing run alerts immediately
 
 
+def test_a_missing_run_links_tonights_ci_run_not_its_last_good_one(tmp_path):
+    # DET_B's job failed tonight and uploaded nothing; its last run came from
+    # an earlier nightly, whose CI run succeeded. That run is not tonight's.
+    _make_history(_local_tree(tmp_path, "DET_A", "single_e"), [100.0] * 12,
+                  per_night={11: {"github_run_url": f"{_RUN}/900"}})
+    _make_history(_local_tree(tmp_path, "DET_B", "single_e"), [100.0] * 9,
+                  per_night={8: {"github_run_url": f"{_RUN}/897"}})
+    report = build_nightly_report_local(str(tmp_path), SIM)
+
+    missing = report.by_detector()["DET_B"][0]
+    assert missing.missing_run
+    assert missing.github_run_url is None
+    assert not report_covers_run(report, "897")
+    from k4bench.regression.email import to_html
+    html = to_html(report, actions_url=f"{_RUN}/900")
+    assert f"{_RUN}/897" not in html
+    assert f"{_RUN}/900" in html
+
+
 def test_local_report_keeps_a_triple_one_night_behind(tmp_path):
     # A batch started before midnight stamps its early jobs with the previous
     # date (each job is dated when it starts), so DET_B trails DET_A by a

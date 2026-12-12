@@ -1792,10 +1792,14 @@ def _finalize_report(
                 continue
             # Stale night's verdicts are not tonight's news — keep only the
             # hard signal that tonight's run is missing. The reliability flag
-            # describes the group's own (old) night, not the report night.
+            # and the CI runs describe the group's own (old) night, not the
+            # report night: a link to them points a reader of tonight's
+            # failure at a job that succeeded.
             g.verdicts = []
             g.notes = []
             g.reliable = None
+            g.github_run_url = None
+            g.history_run_urls = ()
             g.job_failures = [
                 f"{MISSING_RUN_FAILURE} {report_night} (latest is {g.run_date})"
             ]
