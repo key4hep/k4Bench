@@ -16,7 +16,7 @@ import dataclasses
 import logging
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from functools import partial
@@ -184,6 +184,23 @@ class ReportReads:
         self.deadline = _clock() + READ_DEADLINE_S
         self.failed_in_a_row = 0
         self._stopped = ""
+        self._run_dates: dict[tuple[str, ...], dict[str, list[str]]] = {}
+
+    def run_dates(
+        self, data_url: str, suite: str, detector: str, platform: str, sample: str,
+    ) -> dict[str, list[str]]:
+        """A triple's run dates by stack, listed strictly
+        (:func:`~k4bench.remote.list_run_dates_all_stacks`) at most once per
+        report: deciding whether a triple is retired, reading it, and reading it
+        again as the series a successor continues share the one listing. A
+        listing that raises is not kept, so asking again lists again. Not
+        itself retried: callers ask through :meth:`__call__`."""
+        key = (data_url, suite, detector, platform, sample)
+        if key not in self._run_dates:
+            self._run_dates[key] = list_run_dates_all_stacks(
+                data_url, suite, detector, platform, sample, strict=True,
+            )
+        return self._run_dates[key]
 
     @property
     def stopped(self) -> str:
@@ -893,18 +910,17 @@ def _fetch_run_dirs(
     *,
     fetch_window_runs: int,
     as_of: str | None,
+    reads: ReportReads,
 ) -> tuple[str, ...]:
     """One triple's trailing run window, cached locally, oldest → newest.
-    Empty when it has no runs.
+    Empty when it has no runs. Its dates come from :meth:`ReportReads.run_dates`.
 
     Read strictly: a stack listing or a run download the store does not answer
     raises (:class:`~k4bench.remote.IncompleteFetch`) rather than leaving that
     stack's nights out, since a window short of a night is a different
     baseline, judged as if it were the whole history. Runs that landed stay in
     the cache, so asking again fetches only the rest."""
-    stacks_dates = list_run_dates_all_stacks(
-        data_url, suite, detector, platform, sample, strict=True,
-    )
+    stacks_dates = reads.run_dates(data_url, suite, detector, platform, sample)
     pairs = sorted(
         (date, stack) for stack, dates in stacks_dates.items() for date in dates
         if as_of is None or date <= as_of
@@ -943,7 +959,7 @@ def _fetch_predecessor(
             run_dirs = reads(
                 partial(
                     _fetch_run_dirs, data_url, suite, cache_dir, detector, platform, sample,
-                    fetch_window_runs=fetch_window_runs, as_of=as_of,
+                    fetch_window_runs=fetch_window_runs, as_of=as_of, reads=reads,
                 ),
                 f"{detector}/{platform}/{sample}",
             )
@@ -984,7 +1000,7 @@ def build_group_report(
     run_dirs = reads(
         partial(
             _fetch_run_dirs, data_url, suite, cache_dir, detector, platform, sample,
-            fetch_window_runs=fetch_window_runs, as_of=as_of,
+            fetch_window_runs=fetch_window_runs, as_of=as_of, reads=reads,
         ),
         f"{detector}/{platform}/{sample}",
     )
@@ -1459,6 +1475,60 @@ def group_report_from_run_dirs(
     )
 
 
+def _newest_date(stacks_dates: dict[str, list[str]], as_of: str | None) -> str | None:
+    """The newest run date of a listing, on or before *as_of*."""
+    return max(
+        (d for dates in stacks_dates.values() for d in dates if as_of is None or d <= as_of),
+        default=None,
+    )
+
+
+def _retired_by(
+    data_url: str, suite: str, triple: tuple[str, str, str],
+    discovered: set[tuple[str, str, str]], *, as_of: str | None, reads: ReportReads,
+) -> tuple[str, str, str, str] | None:
+    """The successor that retired *triple*, with that successor's newest run
+    date, or ``None`` when nothing did.
+
+    A successor whose newest run is more than :data:`MISSING_RUN_GRACE_DAYS`
+    newer than *triple*'s newest makes the report night as much older, so
+    :func:`_finalize_report` would drop *triple*'s group whatever it held:
+    replaced, or stale. That holds unless *triple*'s run belongs to tonight's
+    batch, and a batch's jobs start within a day of each other, not a week.
+    Its runs are then not read for their own report, only, through the
+    successor, as the series it continues.
+
+    *triple*'s own listing is read through *reads*, and its failure raises as
+    a read of *triple* would. A successor's listing that is not answered
+    decides nothing: *triple* is then read.
+    """
+    detector, platform, sample = triple
+    successors = [
+        (d, p, sample) for d, p in successor_series(detector, platform, suite)
+        if (d, p, sample) in discovered
+    ]
+    if not successors:
+        return None
+    own = _newest_date(
+        reads(partial(reads.run_dates, data_url, suite, *triple), "/".join(triple)), as_of,
+    )
+    if own is None:
+        return None
+    for successor in successors:
+        try:
+            listed = reads(
+                partial(reads.run_dates, data_url, suite, *successor), "/".join(successor),
+            )
+        except requests.RequestException:
+            continue
+        newest = _newest_date(listed, as_of)
+        if newest is not None and (
+            pd.Timestamp(newest) - pd.Timestamp(own)
+        ).days > MISSING_RUN_GRACE_DAYS:
+            return (*successor, newest)
+    return None
+
+
 def build_nightly_report(
     data_url: str,
     suite: str,
@@ -1495,6 +1565,10 @@ def build_nightly_report(
     read, whose report cannot be built from them, or that was not reached
     before reads stopped is reported as not judged
     (:attr:`RunGroupReport.unread`) and the rest of the report stands.
+
+    A triple a successor retired (:func:`_retired_by`) is not read for a
+    report of its own, which would only be dropped: its runs are read, if at
+    all, as the series the successor continues.
     """
     reads = reads or ReportReads()
     triples: list[tuple[str, str, str]] = []
@@ -1512,8 +1586,21 @@ def build_nightly_report(
             ]
 
     groups: list[RunGroupReport] = []
+    discovered = set(triples)
+    retired: set[tuple[str, str, str]] = set()
     for detector, platform, sample in triples:
+        started = _clock()
         try:
+            if by := _retired_by(
+                data_url, suite, (detector, platform, sample), discovered,
+                as_of=as_of, reads=reads,
+            ):
+                _log.info(
+                    "build_nightly_report: not reading %s/%s/%s — retired by %s/%s/%s, "
+                    "which last ran %s", detector, platform, sample, *by,
+                )
+                retired.add((detector, platform, sample))
+                continue
             group = build_group_report(
                 data_url, suite, cache_dir, detector, platform, sample,
                 fetch_window_runs=fetch_window_runs, as_of=as_of, reads=reads,
@@ -1531,10 +1618,14 @@ def build_nightly_report(
             group = _unread_group(detector, platform, sample, exc)
         else:
             reads.triple_read()
+            _log.info(
+                "build_nightly_report: read %s/%s/%s in %.0f s",
+                detector, platform, sample, _clock() - started,
+            )
         if group is not None:
             groups.append(group)
 
-    return _finalize_report(groups, suite, night=night)
+    return _finalize_report(groups, suite, night=night, retired=retired)
 
 
 def build_nightly_report_local(
@@ -1710,6 +1801,7 @@ def fanout_coverage(report: NightlyReport, run_id: str) -> Coverage:
 
 def _finalize_report(
     groups: list[RunGroupReport], suite: str, *, night: str | None = None,
+    retired: Collection[tuple[str, str, str]] = (),
 ) -> NightlyReport:
     """Resolve the report night and turn stale triples into missing-run
     failures (or drop them as retired past the grace period).
@@ -1732,8 +1824,10 @@ def _finalize_report(
     it is replaced. With no run read at all and no *night*, that date is
     empty, as the report's is. A successor counts as having run once the store
     lists it, read or not, so an old series whose tree cannot be read is not
-    reported as not judged in place of being retired."""
-    reported = {(g.detector, g.platform, g.sample) for g in groups}
+    reported as not judged in place of being retired. The *retired* triples
+    the report did not read (see :func:`_retired_by`) were listed, so they
+    count as having run too."""
+    reported = {(g.detector, g.platform, g.sample) for g in groups} | set(retired)
 
     def replaced(g: RunGroupReport) -> bool:
         return any(

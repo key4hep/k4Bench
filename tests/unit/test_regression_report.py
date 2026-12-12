@@ -2338,6 +2338,76 @@ def test_a_triple_that_reads_resets_the_breaker(tmp_path, monkeypatch, clock):
                for g in report.groups if g.unread)
 
 
+# ── A retired series is read only as the series its successor continues ──────
+
+def _migrated_store(root: Path, *, successor_nights: int, start: str) -> None:
+    """SiD on the gcc14 platform until 2026-01-12, then on gcc16 from *start*."""
+    _store_tree(root, _SID, platform=_PLAT, walls=[100.0] * 12)
+    _store_tree(root, _SID, platform=_GCC16, walls=[100.0] * successor_nights, start=start)
+
+
+def _built(monkeypatch) -> list[tuple[str, str]]:
+    """The ``(detector, platform)`` of every triple a report is built for."""
+    built: list[tuple[str, str]] = []
+    real = report_builder.group_report_from_run_dirs
+
+    def build(suite, detector, platform, *args, **kwargs):
+        built.append((detector, platform))
+        return real(suite, detector, platform, *args, **kwargs)
+
+    monkeypatch.setattr(report_builder, "group_report_from_run_dirs", build)
+    return built
+
+
+def _without_retirement(monkeypatch, root: Path, **kwargs) -> NightlyReport:
+    with monkeypatch.context() as m:
+        m.setattr(report_builder, "_retired_by", lambda *a, **k: None)
+        _Store(root).install(m)
+        return report_builder.build_nightly_report("https://eos.invalid", SIM, **kwargs)
+
+
+def test_a_long_retired_series_is_read_only_as_its_successors_history(tmp_path, monkeypatch):
+    _migrated_store(tmp_path, successor_nights=12, start="2026-01-13")
+    expected = _without_retirement(monkeypatch, tmp_path)
+    built = _built(monkeypatch)
+    store = _Store(tmp_path)
+    report = _build(monkeypatch, tmp_path, store=store)
+
+    assert built == [(_SID, _GCC16)]
+    assert _content(report) == _content(expected)
+    assert [(g.detector, g.platform) for g in report.groups] == [(_SID, _GCC16)]
+    # Its runs were still fetched, once, as the series gcc16 continues; and
+    # every stack was listed once, though deciding, reading and continuing
+    # the series all needed the listing.
+    old_fetches = [r for r in store.requests if r[0] == "fetch" and r[2] == _PLAT]
+    assert len(old_fetches) == len(set(old_fetches)) == 12
+    listings = [r for r in store.requests if r[0] == "dates"]
+    assert len(listings) == len(set(listings))
+
+
+def test_a_series_retired_within_the_grace_period_is_still_read(tmp_path, monkeypatch):
+    _migrated_store(tmp_path, successor_nights=3, start="2026-01-13")
+    expected = _without_retirement(monkeypatch, tmp_path)
+    built = _built(monkeypatch)
+    report = _build(monkeypatch, tmp_path)
+
+    assert (_SID, _PLAT) in built
+    assert _content(report) == _content(expected)
+
+
+def test_a_backfill_before_the_successor_ran_still_judges_the_old_series(
+    tmp_path, monkeypatch,
+):
+    _migrated_store(tmp_path, successor_nights=12, start="2026-01-13")
+    _Store(tmp_path).install(monkeypatch)
+    report = report_builder.build_nightly_report(
+        "https://eos.invalid", SIM, as_of="2026-01-12",
+    )
+    [group] = report.groups
+    assert (group.detector, group.platform, group.run_date) == (_SID, _PLAT, "2026-01-12")
+    assert group.verdicts
+
+
 def test_no_retry_is_scheduled_past_the_deadline(monkeypatch, clock):
     monkeypatch.setattr(report_builder, "READ_DEADLINE_S", report_builder.READ_BACKOFF_S[0])
     reads = report_builder.ReportReads()
