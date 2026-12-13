@@ -312,6 +312,24 @@ def packages_for_release(
     return _packages(data_url, suite, platform, stack_dir(release))
 
 
+def snapshot_for_release(
+    data_url: str, suite: str, platform: str, release: str,
+    detector: str | None = None, sample: str | None = None,
+) -> StackSnapshot | None:
+    """The measured stack of a bare release tag on *platform*: *detector*'s
+    (and *sample*'s) when given, which knows what that benchmark loads, else
+    the first of *suite*'s detectors that recorded one. The public counterpart
+    of :func:`packages_for_release` for the measured stack."""
+    stack = stack_dir(release)
+    if detector:
+        return _snapshot(data_url, suite, platform, stack, detector, sample)
+    for source in cached_list_detectors(data_url, suite):
+        snapshot = cached_fetch_stack_snapshot(data_url, suite, source, platform, stack, None)
+        if snapshot is not None:
+            return snapshot
+    return None
+
+
 def _snapshot(
     data_url: str, suite: str, platform: str, stack: str, detector: str, sample: str,
 ):

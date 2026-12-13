@@ -1,0 +1,793 @@
+"""The dashboard chat (:mod:`dashboard.chat`): model failover, the agent loop,
+the store tools, the abuse limits and the chat's configuration.
+
+Nothing here touches the network: the gateway is a scripted fake session and
+the store a fake built from report dataclasses.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("streamlit")
+
+_DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
+if str(_DASHBOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(_DASHBOARD_DIR))
+
+import requests  # noqa: E402
+
+from chat import agent as chat_agent  # noqa: E402
+from chat.agent import (  # noqa: E402
+    ToolFinished,
+    ToolStarted,
+    TurnFinished,
+    compact_history,
+    run_turn,
+)
+from chat.limits import RateLimiter  # noqa: E402
+from chat.llm import (  # noqa: E402
+    BASE_COOLDOWN,
+    Completed,
+    ModelFailed,
+    ModelRouter,
+    ModelSelected,
+    NoModelAvailable,
+    TextDelta,
+    ToolCall,
+)
+from chat.prompt import system_prompt  # noqa: E402
+from chat.tools import MAX_RESULT_CHARS, Toolbox  # noqa: E402
+from chat.view import DashboardView  # noqa: E402
+from config import DEFAULT_CHAT_MODELS, DEFAULT_CHAT_URL, ChatConfig  # noqa: E402
+from k4bench.regression.models import (  # noqa: E402
+    Direction,
+    MetricVerdict,
+    NightlyReport,
+    ReleasePoint,
+    RunGroupReport,
+    Severity,
+)
+
+
+# ── a scripted gateway ───────────────────────────────────────────────────────
+
+
+def _sse(**delta) -> str:
+    finish = delta.pop("finish", None)
+    return "data: " + json.dumps({"choices": [{"delta": delta, "finish_reason": finish}]})
+
+
+class _Reply:
+    """One streamed answer: SSE lines, an HTTP status, or a failure mid-stream."""
+
+    def __init__(self, lines=(), status=200, fail_after=None):
+        self.lines = list(lines)
+        self.status_code = status
+        self.text = "upstream error" if status != 200 else ""
+        self.fail_after = fail_after
+
+    def iter_lines(self, decode_unicode=True):
+        for i, line in enumerate(self.lines):
+            if self.fail_after is not None and i == self.fail_after:
+                raise requests.ConnectionError("connection dropped")
+            yield line
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _Listing:
+    def __init__(self, ids):
+        self.ids = ids
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"data": [{"id": i} for i in self.ids]}
+
+
+class _Gateway:
+    """A fake ``requests.Session``: each model answers from its own script."""
+
+    def __init__(self, script: dict[str, list], listed=None):
+        self.script = {m: list(r) for m, r in script.items()}
+        self.listed = listed
+        self.asked: list[str] = []
+        self.bodies: list[dict] = []
+
+    def post(self, url, json=None, **kw):
+        self.asked.append(json["model"])
+        self.bodies.append(json)
+        replies = self.script.get(json["model"]) or []
+        if not replies:
+            raise requests.ConnectTimeout("no answer")
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def get(self, url, **kw):
+        if self.listed is None:
+            raise requests.ConnectionError("listing down")
+        return _Listing(self.listed)
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _text(*parts):
+    return _Reply([_sse(content=p) for p in parts] + [_sse(finish="stop"), "data: [DONE]"])
+
+
+def _router(script, listed=None, models=("best", "next"), clock=None):
+    gateway = _Gateway(script, listed)
+    return ModelRouter("https://gw/v1", "key", models, session=gateway,
+                       clock=clock or _Clock()), gateway
+
+
+def _drain(router, **kw):
+    return list(router.complete([{"role": "user", "content": "q"}], **kw))
+
+
+# ── the router ───────────────────────────────────────────────────────────────
+
+
+def test_streams_the_best_models_answer():
+    router, gateway = _router({"best": [_text("Hel", "lo")]})
+
+    events = _drain(router)
+
+    assert events[0] == ModelSelected("best")
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["Hel", "lo"]
+    assert events[-1] == Completed("best", "Hello", (), "stop")
+    assert gateway.bodies[0]["stream"] is True
+
+
+def test_assembles_a_tool_call_streamed_in_pieces():
+    reply = _Reply([
+        _sse(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "get_blame", "arguments": '{"sui'}}]),
+        _sse(tool_calls=[{"index": 0, "function": {"arguments": 'te": "sim"}'}}]),
+        _sse(finish="tool_calls"),
+    ])
+    router, _ = _router({"best": [reply]})
+
+    done = _drain(router)[-1]
+
+    assert done.tool_calls == (ToolCall("c1", "get_blame", '{"suite": "sim"}'),)
+
+
+def test_fails_over_and_every_later_request_skips_the_failed_model():
+    router, gateway = _router({"best": [_Reply(status=500)], "next": [_text("a"), _text("b")]})
+
+    first = _drain(router)
+    second = _drain(router)
+
+    assert ModelFailed("best", "HTTP 500: upstream error") in first
+    assert first[-1].model == "next"
+    assert second[-1].model == "next"
+    assert gateway.asked == ["best", "next", "next"]
+    assert router.status()["best"].startswith("down for")
+
+
+def test_a_cooled_down_model_is_tried_again_and_recovers():
+    clock = _Clock()
+    router, gateway = _router(
+        {"best": [_Reply(status=503), _text("back")], "next": [_text("x")]}, clock=clock,
+    )
+    _drain(router)
+
+    clock.now += BASE_COOLDOWN + 1
+
+    assert _drain(router)[-1].model == "best"
+    assert router.status() == {"best": "up", "next": "up"}
+
+
+def test_cooldown_doubles_while_a_model_keeps_failing():
+    clock = _Clock()
+    router, _ = _router(
+        {"best": [_Reply(status=500), _Reply(status=500)], "next": [_text("x"), _text("y")]},
+        clock=clock,
+    )
+    _drain(router)
+    clock.now += BASE_COOLDOWN + 1
+    _drain(router)
+
+    clock.now += BASE_COOLDOWN + 1
+
+    assert router.ranked() == ["next"]
+
+
+def test_a_rate_limited_model_cools_down_only_briefly():
+    clock = _Clock()
+    router, _ = _router({"best": [_Reply(status=429), _text("ok")], "next": [_text("x")]}, clock=clock)
+    _drain(router)
+
+    clock.now += 61
+
+    assert router.ranked() == ["best", "next"]
+
+
+def test_a_failure_mid_answer_voids_it_and_the_next_model_starts_over():
+    broken = _Reply([_sse(content="partial"), _sse(content="more")], fail_after=1)
+    router, _ = _router({"best": [broken], "next": [_text("whole")]})
+
+    events = _drain(router)
+
+    kinds = [type(e).__name__ for e in events]
+    assert kinds == ["ModelSelected", "TextDelta", "ModelFailed", "ModelSelected", "TextDelta", "Completed"]
+    assert events[-1].content == "whole"
+
+
+def test_an_empty_reply_counts_as_a_failure():
+    router, _ = _router({"best": [_Reply([_sse(finish="stop")])], "next": [_text("x")]})
+
+    assert _drain(router)[-1].model == "next"
+
+
+def test_models_the_gateway_does_not_list_are_skipped():
+    router, gateway = _router({"next": [_text("x")]}, listed=["next", "other"])
+
+    assert _drain(router)[-1].model == "next"
+    assert "best" not in gateway.asked
+    assert router.status()["best"] == "unlisted"
+
+
+def test_a_failed_listing_filters_nothing():
+    router, _ = _router({}, listed=None)
+
+    assert router.ranked() == ["best", "next"]
+
+
+def test_no_model_answering_raises_and_then_the_soonest_back_is_still_tried():
+    clock = _Clock()
+    router, _ = _router({"best": [_Reply(status=500)], "next": [_Reply(status=500)]}, clock=clock)
+
+    with pytest.raises(NoModelAvailable):
+        _drain(router)
+    clock.now += 1
+
+    assert router.ranked() == ["best"]
+
+
+def test_a_connection_error_fails_over():
+    router, _ = _router({"best": [requests.ConnectTimeout("slow")], "next": [_text("x")]})
+
+    assert _drain(router)[-1].model == "next"
+
+
+# ── the store tools ──────────────────────────────────────────────────────────
+
+
+def _verdict(metric, *, label="baseline", detector="ALLEGRO_o2_v01", sample="single_e-_10GeV",
+             severity=Severity.CONFIRMED, pct=-0.2, value=80.0, run_date="2026-09-24",
+             onset="2026-09-24", last="2026-09-23", history=()):
+    return MetricVerdict(
+        detector=detector, platform="x86_64-el9-gcc16-opt", sample=sample, label=label,
+        metric_family="memory", metric=metric, sub_detector=None, run_id="2026-09-25",
+        run_date=run_date, value=value, baseline_median=100.0, baseline_mad=1.0,
+        pct_change=pct, z_score=-20.0, severity=severity,
+        direction=Direction.DOWN if pct and pct < 0 else Direction.UP,
+        reason="stepped", onset_run_id=onset, onset_run_date=onset,
+        last_accepted_run_id=last, last_accepted_run_date=last, history=history,
+    )
+
+
+def _report(night="2026-09-25", big=-0.2):
+    allegro = RunGroupReport(
+        detector="ALLEGRO_o2_v01", platform="x86_64-el9-gcc16-opt", sample="single_e-_10GeV",
+        k4h_release="2026-09-24", run_date="2026-09-24", run_id=night, reliable=True,
+        verdicts=[
+            _verdict("peak_vmem_mb", pct=big, history=(
+                ReleasePoint("2026-09-23", 100.0, 2, 2), ReleasePoint("2026-09-24", 80.0, 1, 1),
+            )),
+            _verdict("mean_rss_anon_mb", label="no_EMEC", pct=-0.1),
+            _verdict("wall_time_s", severity=Severity.OK, pct=0.01),
+        ],
+    )
+    ild = RunGroupReport(
+        detector="ILD_FCCee_v02", platform="x86_64-el9-gcc16-opt", sample="single_e-_10GeV",
+        k4h_release="2026-09-24", run_date="2026-09-24", run_id=night, reliable=False,
+        job_failures=["config 'no_TPC' crashed"],
+        verdicts=[_verdict("mean_time_s", detector="ILD_FCCee_v02", severity=Severity.WATCH, pct=0.1)],
+    )
+    return NightlyReport(generated_at="t", groups=[allegro, ild], night=night)
+
+
+_BLAME = {"generated_at": "t", "report_night": "2026-09-25", "entries": [
+    {"detector": "ALLEGRO_o2_v01", "platform": "x86_64-el9-gcc16-opt", "sample": "single_e-_10GeV",
+     "label": label, "metric": metric, "sub_detector": None,
+     "base_release": "2026-09-23", "onset_release": "2026-09-24", "n_unchanged": 50,
+     "assessment": {"verdict": "real_change", "reason": f"held for {metric}"},
+     "repos": [{"package": "k4geo", "repo": "key4hep/k4geo", "base_commit": "a", "head_commit": "b",
+                "compare_url": "https://github.com/key4hep/k4geo/compare/a...b", "status": "changed",
+                "candidates": [
+                    {"repo": "key4hep/k4geo", "number": 612, "title": "SiWr 2 -> 1", "author": "x",
+                     "url": "https://github.com/key4hep/k4geo/pull/612", "score": score,
+                     "description": "drops a layer"},
+                    {"repo": "key4hep/k4geo", "number": 600, "title": "docs", "author": "y",
+                     "url": "https://github.com/key4hep/k4geo/pull/600", "score": 2,
+                     "description": "docs only"}]}]}
+    for label, metric, score in (("baseline", "peak_vmem_mb", 90), ("no_EMEC", "mean_rss_anon_mb", 95))
+]}
+
+
+class _Store:
+    def __init__(self):
+        self.reports = {"2026-09-25": _report(), "2026-09-24": _report("2026-09-24", big=-0.01)}
+        self.blames = {"2026-09-25": _BLAME}
+        self.files = {
+            "reports/sim/2026-09-25/x.json": json.dumps({"a": {"b": [1, 2, 3]}, "big": ["y" * 50] * 400}).encode(),
+            "runs/sim/x/log.txt": b"start\nG4Exception: ouch\nend\n",
+        }
+        self.reads: list[tuple[str, int]] = []
+
+    def report_nights(self, suite):
+        return sorted(self.reports, reverse=True) if suite == "sim" else []
+
+    def report(self, suite, night):
+        return self.reports.get(night)
+
+    def blame(self, suite, night):
+        return self.blames.get(night)
+
+    def stack(self, suite, platform, release, detector, sample):
+        return None
+
+    def packages(self, suite, platform, release):
+        return {
+            "2026-09-23": {"k4geo": {"version": "HEAD", "commit": "a"}, "ROOT": {"version": "6.40.04"}},
+            "2026-09-24": {"k4geo": {"version": "HEAD", "commit": "b"}, "ROOT": {"version": "6.42.00"}},
+        }.get(release)
+
+    def releases(self, suite, platform):
+        return ["2026-09-24", "2026-09-23"]
+
+    def list_dir(self, path):
+        return (["sim", "reco"], ["README"]) if path == "runs" else ([], [])
+
+    def read_file(self, path, max_bytes):
+        self.reads.append((path, max_bytes))
+        if path not in self.files:
+            raise requests.HTTPError("404")
+        data = self.files[path]
+        return data[:max_bytes], len(data) > max_bytes
+
+
+def _tools(view=None):
+    store = _Store()
+    return Toolbox(store, dashboard_url="https://dash", view=lambda: view), store
+
+
+def _call(toolbox, name, **args):
+    text, ok = toolbox.run(name, json.dumps(args))
+    return json.loads(text), ok
+
+
+def test_night_summary_groups_the_confirmed_regressions():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_night_summary", suite="sim", night="latest")
+
+    assert ok
+    assert out["night"] == "2026-09-25"
+    assert out["counts"]["confirmed"] == 2 and out["counts"]["watches"] == 1
+    (group,) = out["confirmed_by_group"]
+    assert group["detector"] == "ALLEGRO_o2_v01"
+    assert group["windows"] == ["2026-09-23 -> 2026-09-24"]
+    assert group["largest"][0] == {"label": "baseline", "metric": "peak_vmem_mb", "change": "-20.0%", "z": -20.0}
+    assert out["unreliable_groups"] == ["ILD_FCCee_v02/single_e-_10GeV"]
+    assert out["job_failures"][0]["failure"] == "config 'no_TPC' crashed"
+    assert out["blame_available"] is True
+    assert out["dashboard"].startswith("https://dash?") and "report=2026-09-25" in out["dashboard"]
+
+
+def test_an_unknown_night_is_an_error_naming_the_nights_that_exist():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_night_summary", suite="sim", night="2026-01-01")
+
+    assert not ok
+    assert "2026-09-25" in out["error"]
+
+
+def test_regressions_of_one_metric_carry_its_history_and_a_deep_link():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_regressions", suite="sim", detector="ALLEGRO_o2_v01", metric="peak_vmem_mb")
+
+    assert ok
+    (row,) = out["verdicts"]
+    assert row["window"] == "2026-09-23 -> 2026-09-24"
+    assert [p["release"] for p in row["history"]] == ["2026-09-23", "2026-09-24"]
+    assert "reg_metric=peak_vmem_mb" in row["dashboard"]
+
+
+def test_regressions_filter_by_severity():
+    tools, _ = _tools()
+
+    out, _ = _call(tools, "get_regressions", suite="sim", detector="ILD_FCCee_v02", severity="WATCH")
+
+    assert [v["metric"] for v in out["verdicts"]] == ["mean_time_s"]
+    assert out["groups"][0]["reliable"] is False
+
+
+def test_regressions_of_an_unknown_detector_name_the_known_ones():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_regressions", suite="sim", detector="CLD")
+
+    assert not ok and "ALLEGRO_o2_v01" in out["error"]
+
+
+def test_blame_merges_the_entries_of_one_window_best_candidate_first():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+
+    assert ok
+    (window,) = out["windows"]
+    assert window["window"] == "2026-09-23 -> 2026-09-24"
+    assert window["assessments"] == {"real_change": 2}
+    assert [c["pr"] for c in window["candidates"]] == ["key4hep/k4geo#612", "key4hep/k4geo#600"]
+    assert window["candidates"][0]["score"] == 95
+    assert window["repos_changed"][0]["compare"].endswith("a...b")
+
+
+def test_a_night_without_blame_says_why():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_blame", suite="sim", night="2026-09-24", detector="ALLEGRO_o2_v01")
+
+    assert ok and out["blame"] is None and "first confirmed" in out["note"]
+
+
+def test_metric_history_reads_one_report_per_night_oldest_first():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb", nights=5)
+
+    assert ok
+    assert [(p["night"], p["change"]) for p in out["points"]] == [
+        ("2026-09-24", "-1.0%"), ("2026-09-25", "-20.0%"),
+    ]
+
+
+def test_stack_changes_fall_back_to_package_provenance():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_stack_changes", suite="sim", platform="x86_64-el9-gcc16-opt",
+                    base_release="2026-09-23", head_release="2026-09-24")
+
+    assert ok
+    # Only commits are compared without measured stacks, so ROOT's version
+    # bump is not reported, and the source says so.
+    assert "tracked git commits only" in out["source"]
+    assert [c["package"] for c in out["changes"]] == ["k4geo"]
+    assert "tab=Stack+Changes" in out["dashboard"]
+
+
+def test_a_release_never_benchmarked_names_the_ones_that_were():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_stack_changes", suite="sim", platform="x86_64-el9-gcc16-opt",
+                    base_release="2026-09-20", head_release="2026-09-24")
+
+    assert not ok and "2026-09-23" in out["error"]
+
+
+def test_read_store_file_selects_inside_json():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "read_store_file", path="reports/sim/2026-09-25/x.json", json_path="a.b[1]")
+
+    assert ok and out["content"] == 2
+
+
+def test_read_store_file_outlines_json_too_large_to_show():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "read_store_file", path="reports/sim/2026-09-25/x.json", max_chars=500)
+
+    assert ok
+    assert out["outline"]["big"]["list_of"] == 400
+    assert "json_path" in out["hint"]
+
+
+def test_read_store_file_greps_a_log_with_line_numbers():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "read_store_file", path="runs/sim/x/log.txt", grep="g4exception")
+
+    assert ok and out["lines"] == ["2: G4Exception: ouch"]
+
+
+def test_read_store_file_reads_only_the_head_of_text():
+    tools, store = _tools()
+
+    _call(tools, "read_store_file", path="runs/sim/x/log.txt")
+
+    assert store.reads[-1][1] < 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize("path", ["../etc/passwd", "runs/../../x", "runs/a b", "runs/./x"])
+def test_store_paths_cannot_leave_the_store(path):
+    tools, store = _tools()
+
+    out, ok = _call(tools, "read_store_file", path=path)
+
+    assert not ok and "not a store path" in out["error"]
+    assert store.reads == []
+
+
+def test_a_full_store_url_is_read_as_its_path():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "browse_store", path="https://k4bench-data.web.cern.ch/runs")
+
+    assert ok and out["directories"] == ["sim", "reco"]
+
+
+def test_the_current_view_is_what_the_page_recorded():
+    tools, _ = _tools(view={"page": "Simulation", "section": "Regressions"})
+
+    out, _ = _call(tools, "get_current_view")
+
+    assert out["view"]["section"] == "Regressions"
+
+
+@pytest.mark.parametrize("name, args, needle", [
+    ("no_such_tool", "{}", "unknown tool"),
+    ("get_night_summary", "{not json", "could not read"),
+    ("get_night_summary", '{"suite": "sim", "nonsense": 1}', "bad arguments"),
+    ("get_night_summary", '{"suite": "physics"}', "suite must be"),
+])
+def test_tool_failures_come_back_as_errors_the_model_can_read(name, args, needle):
+    tools, _ = _tools()
+
+    text, ok = tools.run(name, args)
+
+    assert not ok and needle in json.loads(text)["error"]
+
+
+def test_tool_results_are_capped():
+    tools, store = _tools()
+    store.files["runs/big.txt"] = b"x" * 100_000
+
+    text, _ = tools.run("read_store_file", json.dumps({"path": "runs/big.txt", "max_chars": 10**9}))
+
+    assert len(text) <= MAX_RESULT_CHARS + 100
+
+
+# ── the agent loop ───────────────────────────────────────────────────────────
+
+
+class _ScriptedRouter:
+    """A router whose every completion is the next item of *replies*."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.tool_choices: list[str] = []
+
+    def complete(self, messages, tools=None, *, tool_choice="auto"):
+        self.tool_choices.append(tool_choice)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        yield ModelSelected(reply.model)
+        if reply.content:
+            yield TextDelta(reply.content)
+        yield reply
+
+
+def test_a_turn_calls_the_tools_then_answers():
+    tools, _ = _tools()
+    router = _ScriptedRouter([
+        Completed("m", "", (ToolCall("c1", "get_night_summary", '{"suite": "sim"}'),), "tool_calls"),
+        Completed("m", "Two regressions.", (), "stop"),
+    ])
+
+    events = list(run_turn(router, tools, "sys", [], "What happened?"))
+
+    started = [e for e in events if isinstance(e, ToolStarted)]
+    finished = [e for e in events if isinstance(e, ToolFinished)]
+    assert [e.label for e in started] == ["Reading the sim report for the latest night"]
+    assert finished[0].ok
+    done = events[-1]
+    assert isinstance(done, TurnFinished) and done.answer == "Two regressions."
+    assert [m["role"] for m in done.messages] == ["user", "assistant", "tool", "assistant"]
+    assert done.messages[1]["tool_calls"][0]["id"] == "c1"
+    assert done.messages[2]["tool_call_id"] == "c1"
+
+
+def test_the_last_round_must_answer_without_tools():
+    tools, _ = _tools()
+    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+    router = _ScriptedRouter([looping])
+
+    events = list(run_turn(router, tools, "sys", [], "?"))
+
+    assert router.tool_choices == ["auto"] * chat_agent.MAX_STEPS + ["none"]
+    assert isinstance(events[-1], TurnFinished)
+
+
+def test_history_keeps_recent_questions_and_drops_old_tool_results():
+    history = []
+    for i in range(8):
+        history += [
+            {"role": "user", "content": f"q{i}"},
+            {"role": "assistant", "content": None, "tool_calls": []},
+            {"role": "tool", "tool_call_id": "c", "content": f"data{i}"},
+            {"role": "assistant", "content": f"a{i}"},
+        ]
+
+    kept = compact_history(history)
+
+    users = [m["content"] for m in kept if m["role"] == "user"]
+    tools_out = [m["content"] for m in kept if m["role"] == "tool"]
+    assert users == [f"q{i}" for i in range(2, 8)]
+    assert tools_out[-2:] == ["data6", "data7"]
+    assert all("dropped" in t for t in tools_out[:-2])
+
+
+# ── limits, prompt, view, config ─────────────────────────────────────────────
+
+
+def test_rate_limits_per_client_and_in_total_over_a_sliding_hour():
+    clock = _Clock()
+    limiter = RateLimiter(per_client=2, total=3, clock=clock)
+
+    assert limiter.allow("a") is None and limiter.allow("a") is None
+    assert "2 questions this hour" in limiter.allow("a")
+    assert limiter.allow("b") is None
+    assert "too many questions" in limiter.allow("c")
+
+    clock.now += 3601
+
+    assert limiter.allow("a") is None
+
+
+def test_the_prompt_carries_the_view_and_the_date():
+    from datetime import date
+
+    text = system_prompt("The viewer is on the Simulation page.", today=date(2026, 12, 13))
+
+    assert "Today is 2026-12-13." in text
+    assert "Current view: The viewer is on the Simulation page." in text
+
+
+def test_a_view_describes_its_scope_and_extra_url_parameters():
+    view = DashboardView(
+        page="Simulation", suite="sim", section="Overview", detector="all detectors",
+        platform="x86_64-el9-gcc16-opt", window=("2026-11-13", "2026-12-13"),
+        query={"tab": "Overview", "report": "2026-12-12"},
+    )
+
+    text = view.describe()
+
+    assert "section 'Overview'" in text and "detector all detectors" in text
+    assert "2026-11-13 to 2026-12-13" in text
+    assert "report=2026-12-12" in text and "tab=" not in text
+
+
+_CHAT_VARS = ("K4BENCH_CHAT_ENABLED", "K4BENCH_CHAT_API_KEY", "K4BENCH_CHAT_MODELS",
+              "K4BENCH_CHAT_URL", "K4BENCH_CHAT_PER_CLIENT_HOURLY", "K4BENCH_CHAT_GLOBAL_HOURLY")
+
+
+@pytest.fixture
+def chat_env(monkeypatch):
+    for var in _CHAT_VARS:
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_no_key_means_no_chat(chat_env):
+    assert ChatConfig.from_env() is None
+
+
+def test_a_key_alone_uses_the_ranked_defaults(chat_env):
+    chat_env.setenv("K4BENCH_CHAT_API_KEY", "sk-x")
+
+    chat = ChatConfig.from_env()
+
+    assert chat.url == DEFAULT_CHAT_URL and chat.models == DEFAULT_CHAT_MODELS
+    assert (chat.per_client_hourly, chat.global_hourly) == (30, 300)
+
+
+def test_models_and_limits_can_be_overridden(chat_env):
+    chat_env.setenv("K4BENCH_CHAT_API_KEY", "sk-x")
+    chat_env.setenv("K4BENCH_CHAT_MODELS", " a, b ,")
+    chat_env.setenv("K4BENCH_CHAT_PER_CLIENT_HOURLY", "5")
+    chat_env.setenv("K4BENCH_CHAT_GLOBAL_HOURLY", "nonsense")
+
+    chat = ChatConfig.from_env()
+
+    assert chat.models == ("a", "b")
+    assert (chat.per_client_hourly, chat.global_hourly) == (5, 300)
+
+
+def test_the_kill_switch_wins_over_a_key(chat_env):
+    chat_env.setenv("K4BENCH_CHAT_API_KEY", "sk-x")
+    chat_env.setenv("K4BENCH_CHAT_ENABLED", "0")
+
+    assert ChatConfig.from_env() is None
+
+
+# ── the floating window ──────────────────────────────────────────────────────
+
+
+def _window_app(chat_enabled: bool):
+    import streamlit as st  # noqa: F401 - the app's own imports, run as a script
+
+    from chat import ui
+    from config import ChatConfig, Config
+
+    chat = ChatConfig(url="https://gw/v1", api_key="k", models=("m",),
+                      per_client_hourly=1, global_hourly=10) if chat_enabled else None
+    ui.render_chat(Config(data_dir="x", data_url="https://store", cache_dir="/tmp/x",
+                          dashboard_url="https://dash", chat=chat))
+
+
+def _window(chat_enabled=True):
+    from streamlit.testing.v1 import AppTest
+
+    return AppTest.from_function(_window_app, args=(chat_enabled,), default_timeout=30).run()
+
+
+def test_without_a_key_there_is_no_chat():
+    at = _window(chat_enabled=False)
+
+    assert not at.button and not at.chat_input
+
+
+def test_the_bubble_opens_a_window_with_suggestions_and_closes_it_again():
+    at = _window()
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
+
+    at.button(key="k4b_chat_bubble").click().run()
+
+    assert len(at.chat_input) == 1
+    assert [b.label for b in at.button if b.key.startswith("k4b_chat_suggestion")] == list(
+        __import__("chat.ui", fromlist=["SUGGESTIONS"]).SUGGESTIONS
+    )
+
+    at.button(key="k4b_chat_close").click().run()
+
+    assert not at.chat_input
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
+
+
+def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch):
+    from chat import ui
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    monkeypatch.setattr(ui, "DashboardStore", lambda url: _Store())
+    limiter = RateLimiter(per_client=1, total=10)
+    monkeypatch.setattr(ui, "_limiter", lambda *a: limiter)
+    at = _window()
+    at.button(key="k4b_chat_bubble").click().run()
+
+    at.chat_input[0].set_value("Anything new?").run()
+
+    assert [m.value for m in at.markdown if m.value in ("Anything new?", "All quiet tonight.")] == [
+        "Anything new?", "All quiet tonight.",
+    ]
+    assert any("Answered by glm" in c.value for c in at.caption)
+    assert at.session_state["chat_messages"][-1] == {"role": "assistant", "content": "All quiet tonight."}
+
+    at.chat_input[0].set_value("And now?").run()
+
+    assert any("1 questions this hour" in w.value for w in at.warning)

@@ -992,6 +992,47 @@ def list_report_dates(base_url: str, suite: str) -> list[str]:
         return []
 
 
+def list_store_dir(base_url: str, path: str) -> tuple[list[str], list[str]]:
+    """The subdirectories and the files of one store directory, from one listing.
+
+    *path* is relative to the store root; ``""`` lists the root itself. Raises
+    like any listing does — a 404 for a directory that does not exist, the
+    gateway's error otherwise — since a listing that did not answer says nothing
+    about what the directory holds.
+    """
+    url = store_url(base_url, path).rstrip("/") + "/"
+    resp = _get_session().get(url, timeout=_TIMEOUT)
+    resp.raise_for_status()
+    names = [
+        unquote(m.group(1)) for m in _DIR_LINK_RE.finditer(resp.text)
+        if not m.group(1).startswith("?")
+    ]
+    names = [n for n in names if n.rstrip("/") not in ("", ".", "..")]
+    return [n.rstrip("/") for n in names if n.endswith("/")], [
+        n for n in names if not n.endswith("/")
+    ]
+
+
+def fetch_store_file(base_url: str, path: str, *, max_bytes: int) -> tuple[bytes, bool]:
+    """The first *max_bytes* of one store file, and whether the file holds more.
+
+    Streamed, so a large log or event file costs no more than *max_bytes* to
+    look into. Raises on a failed request, a 404 included.
+    """
+    resp = _get_session().get(store_url(base_url, path), timeout=_TIMEOUT, stream=True)
+    with resp:
+        resp.raise_for_status()
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in resp.iter_content(64 * 1024):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > max_bytes:
+                break
+    data = b"".join(chunks)
+    return data[:max_bytes], len(data) > max_bytes
+
+
 def _fetch_json(url: str, *, strict: bool, missing_is_normal: bool) -> dict | None:
     """GET and parse *url*, or ``None`` when it is absent, malformed or — unless
     *strict* — unreachable. *missing_is_normal* keeps an expected 404 at debug

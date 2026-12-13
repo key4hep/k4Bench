@@ -27,6 +27,8 @@ from data import (
 from k4bench.analysis.loader import run_suite
 from k4bench.regression.render import SUITE_TITLES
 from remote_cache import FilesUnavailable
+from chat import ui as chat_ui
+from chat.view import record_view
 from section_dispatch import Aliases, Renderer, PageContext, current_section, pick_section
 from sections import SCOPED, SectionScope
 from sidebar import (
@@ -102,8 +104,14 @@ class SuitePage:
 
 
 def render_page(page: SuitePage) -> None:
-    """Draw *page*: its sidebar, the selected run's status, then the active section."""
+    """Draw *page*: its sidebar, the selected run's status, then the active
+    section; then the floating chat, which is told what the page shows."""
     config = Config.from_env()
+    _draw_page(page, config)
+    chat_ui.render_chat(config)
+
+
+def _draw_page(page: SuitePage, config: Config) -> None:
 
     # Local mode has no store hierarchy above its one run directory, and no
     # trend history.
@@ -238,6 +246,10 @@ def render_page(page: SuitePage) -> None:
         run=selection.run if selection else None,
         data_dir=data_dir, override=scope_override, slot=scope_note,
         scopes=page.scopes,
+    )
+    record_view(
+        page=page.title, suite=page.suite, section=active_section, selection=selection,
+        window_dates=window.dates, scope=scope_override or page.scopes.get(active_section),
     )
 
     render_footer()

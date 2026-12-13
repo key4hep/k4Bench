@@ -1406,3 +1406,65 @@ def test_a_run_still_uploading_stops_no_other_download(monkeypatch):
     assert sorted(r["date"] for r in caught.value.partial) == dates[1:]
     [failure] = caught.value.failures
     assert failure.startswith(f"S/{dates[0]}: ") and "has not finished" in failure
+
+
+# ---------------------------------------------------------------------------
+# Store browsing (the dashboard chat's store tools)
+# ---------------------------------------------------------------------------
+
+
+def test_list_store_dir_splits_directories_from_files(monkeypatch):
+    listing = _apache_listing(["../", "reports/", "runs/", "README.txt", "a%20b.json"])
+    seen = []
+
+    def get(url, timeout=None):
+        seen.append(url)
+        return _FakeResponse(text=listing)
+
+    _use_session(monkeypatch, get)
+
+    dirs, files = remote.list_store_dir("https://store", "")
+
+    assert dirs == ["reports", "runs"]
+    assert files == ["README.txt", "a b.json"]
+    assert seen == ["https://store/"]
+
+
+def test_list_store_dir_raises_for_a_missing_directory(monkeypatch):
+    _use_session(monkeypatch, _not_found)
+
+    with pytest.raises(remote.requests.HTTPError):
+        remote.list_store_dir("https://store", "runs/nope")
+
+
+class _StreamedResponse:
+    def __init__(self, body: bytes):
+        self.body = body
+        self.read = 0
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def iter_content(self, size):
+        for i in range(0, len(self.body), size):
+            self.read += size
+            yield self.body[i:i + size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize("size, truncated", [(10, False), (200_000, True)])
+def test_fetch_store_file_reads_no_further_than_asked(monkeypatch, size, truncated):
+    response = _StreamedResponse(b"x" * size)
+    _use_session(monkeypatch, lambda url, timeout=None, stream=False: response)
+
+    data, more = remote.fetch_store_file("https://store", "runs/f.log", max_bytes=100)
+
+    assert data == b"x" * min(size, 100)
+    assert more is truncated
+    # Streamed: a large file stops after the first chunk past the cap.
+    assert response.read <= 64 * 1024
