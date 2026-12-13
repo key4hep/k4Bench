@@ -589,6 +589,18 @@ def rank_group_key(verdict) -> RankGroupKey:
     )
 
 
+def sidecar_nights(verdict) -> tuple[str, ...]:
+    """The report nights whose blame sidecar may attribute *verdict*, in the
+    order to try them.
+
+    ``first_confirmed_run_id`` is the canonical night: a change re-confirmed on
+    a later night of the same release is blamed once, on the night it was
+    first confirmed. Legacy reports lack it, so the verdict's own night is the
+    fallback. Duck-typed like :func:`rank_group_key`.
+    """
+    return tuple(dict.fromkeys(filter(None, (verdict.first_confirmed_run_id, verdict.run_id))))
+
+
 @dataclass(frozen=True)
 class BlameReport:
     """One night's blame across every confirmed regression."""

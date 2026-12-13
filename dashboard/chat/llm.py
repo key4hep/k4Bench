@@ -9,9 +9,18 @@ process, so only one viewer ever waits on a dead backend — and the same reques
 moves to the next. A cooled-down model is tried again once its cooldown ends,
 and the cooldown doubles while it keeps failing.
 
+Only a model's own unavailability is remembered. A failure that belongs to the
+request — the gateway rejecting this conversation (HTTP 400/413/422, e.g. too
+long for that model's context) or the reply running into the output limit —
+moves the request to the next model and leaves every other viewer's choice of
+model alone. A rate limit cools a model down briefly; anything else (no
+connection, an error status, a stream that stops before the reply finished)
+marks it down.
+
 Every call streams: the gateway answers long non-streamed calls with a proxy
 timeout, and the viewer should see the answer as it is written. A model that
-sends nothing for :data:`READ_TIMEOUT` seconds counts as down.
+sends nothing for :data:`READ_TIMEOUT` seconds counts as down. A reply counts
+only once the stream says it finished.
 """
 
 from __future__ import annotations
@@ -75,13 +84,24 @@ class Completed:
 
 
 class NoModelAvailable(RuntimeError):
-    """Every configured model failed this request."""
+    """Every configured model failed this request. *rejected* when each one
+    rejected the request itself rather than being unavailable."""
+
+    def __init__(self, reason: str, *, rejected: bool = False):
+        super().__init__(reason)
+        self.rejected = rejected
+
+
+#: How a call failed, which decides what the shared health remembers.
+DOWN, BUSY, REJECTED = "down", "busy", "rejected"
+#: Statuses that judge the request rather than the model.
+_REQUEST_STATUSES = frozenset({400, 413, 422})
 
 
 class _CallFailed(Exception):
-    def __init__(self, reason: str, *, rate_limited: bool = False):
+    def __init__(self, reason: str, *, kind: str = DOWN):
         super().__init__(reason)
-        self.rate_limited = rate_limited
+        self.kind = kind
 
 
 @dataclass
@@ -162,11 +182,14 @@ class ModelRouter:
         return self._listed
 
     def _failed(self, model: str, exc: _CallFailed) -> None:
+        if exc.kind == REJECTED:
+            _log.info("chat: %s rejected the request (%s)", model, exc)
+            return
         with self._lock:
             h = self._health[model]
             h.failures += 1
             cooldown = min(BASE_COOLDOWN * 2 ** (h.failures - 1), MAX_COOLDOWN)
-            if exc.rate_limited:
+            if exc.kind == BUSY:
                 cooldown = min(cooldown, 60.0)
             h.down_until = self.clock() + cooldown
         _log.warning("chat: %s failed (%s); skipped for %.0f s", model, exc, cooldown)
@@ -184,6 +207,7 @@ class ModelRouter:
         """Stream one completion from the best model that answers, ending with
         :class:`Completed`. Raises :class:`NoModelAvailable` when none did."""
         last: _CallFailed | None = None
+        kinds: set[str] = set()
         for model in self.ranked():
             yield ModelSelected(model)
             text: list[str] = []
@@ -202,6 +226,8 @@ class ModelRouter:
                         slot["args"] += fn.get("arguments") or ""
                     elif kind == "finish":
                         finish = payload
+                if finish == "length":
+                    raise _CallFailed("reply cut at the output limit", kind=REJECTED)
                 if not text and not calls:
                     raise _CallFailed("empty reply")
                 if any(not c["name"] for c in calls.values()):
@@ -209,6 +235,7 @@ class ModelRouter:
             except _CallFailed as exc:
                 self._failed(model, exc)
                 last = exc
+                kinds.add(exc.kind)
                 yield ModelFailed(model, str(exc))
                 continue
             self._succeeded(model)
@@ -221,7 +248,9 @@ class ModelRouter:
                 finish,
             )
             return
-        raise NoModelAvailable(str(last) if last else "no model is configured")
+        raise NoModelAvailable(
+            str(last) if last else "no model is configured", rejected=kinds == {REJECTED},
+        )
 
     def _stream(
         self, model: str, messages: list[dict], tools: list[dict] | None, tool_choice: str,
@@ -240,17 +269,20 @@ class ModelRouter:
             raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
         with resp:
             if resp.status_code != 200:
-                raise _CallFailed(
-                    f"HTTP {resp.status_code}: {resp.text[:200]}",
-                    rate_limited=resp.status_code == 429,
+                kind = (
+                    REJECTED if resp.status_code in _REQUEST_STATUSES
+                    else BUSY if resp.status_code == 429 else DOWN
                 )
+                raise _CallFailed(f"HTTP {resp.status_code}: {resp.text[:200]}", kind=kind)
+            finished = False
             try:
                 for line in resp.iter_lines(decode_unicode=True):
                     if not line:
                         continue
                     data = line[5:].strip() if line.startswith("data:") else line.strip()
                     if data == "[DONE]":
-                        return
+                        finished = True
+                        break
                     try:
                         chunk = json.loads(data)
                     except ValueError:
@@ -264,6 +296,9 @@ class ModelRouter:
                         for tc in delta.get("tool_calls") or []:
                             yield "tool", tc
                         if choice.get("finish_reason"):
+                            finished = True
                             yield "finish", choice["finish_reason"]
             except requests.RequestException as exc:
                 raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
+            if not finished:
+                raise _CallFailed("the stream ended before the reply finished")

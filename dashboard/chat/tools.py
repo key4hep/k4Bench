@@ -18,6 +18,7 @@ on rather than an exception.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from collections import Counter
@@ -25,9 +26,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from k4bench.blame.models import BlameReport, BlameSchemaError
+from k4bench.blame.models import (
+    BlameEntry,
+    BlameReport,
+    BlameSchemaError,
+    rank_group_key,
+    sidecar_nights,
+)
 from k4bench.layout import RECO, SIM, SUITES
-from k4bench.provenance.diff import diff_packages, diff_stacks
+from k4bench.provenance.diff import diff_release_stacks
 from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import MetricVerdict, NightlyReport
 from k4bench.regression.render import (
@@ -44,9 +51,15 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 #: Bytes read of a text file when only its head is wanted.
 TEXT_HEAD_BYTES = 2 * 1024 * 1024
 MAX_GREP_LINES = 80
+#: A grep looks for at most this many plain strings, in at most this much of
+#: each line: plain strings, because the pattern comes from a model anyone can
+#: talk to, and a pathological regular expression would stall the dashboard.
+MAX_GREP_TERMS = 8
+MAX_GREP_LINE_CHARS = 2000
 MAX_LISTING = 200
 MAX_VERDICT_ROWS = 40
-MAX_HISTORY_NIGHTS = 30
+#: Each night is a whole parsed report held in the dashboard's cache.
+MAX_HISTORY_NIGHTS = 14
 
 _SAFE_PATH = re.compile(r"^[A-Za-z0-9._\-+=@,/]*$")
 
@@ -93,6 +106,7 @@ _NIGHT = {"type": "string", "description": "Report night YYYY-MM-DD, or 'latest'
 _DETECTOR = {"type": "string", "description": "Detector config, e.g. ALLEGRO_o1_v03"}
 _SAMPLE = {"type": "string", "description": "Sample, e.g. single_e-_10GeV or p8_ee_Zbb_ecm91"}
 _RELEASE = {"type": "string", "description": "Key4hep release date YYYY-MM-DD"}
+_PLATFORM = {"type": "string", "description": "e.g. x86_64-el9-gcc16-opt; default: every platform"}
 
 TOOLS: tuple[Tool, ...] = (
     Tool(
@@ -111,8 +125,9 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "get_night_summary",
         "One nightly report at a glance: counts, the confirmed regressions grouped by "
-        "detector and sample with their largest changes and change windows, job failures, "
-        "unreliable or unread groups, and whether blame attribution exists for the night.",
+        "detector and sample with their largest changes, change windows and blame's verdict "
+        "(real or likely noise, top candidates), job failures, and unreliable or unread "
+        "groups.",
         _obj({"suite": _SUITE, "night": _NIGHT}, ["suite"]),
         lambda a: f"Reading the {a.get('suite', '')} report for {a.get('night') or 'the latest night'}",
     ),
@@ -123,6 +138,7 @@ TOOLS: tuple[Tool, ...] = (
         "also its release-level history and where inside the detector or job it moved.",
         _obj({
             "suite": _SUITE, "night": _NIGHT, "detector": _DETECTOR, "sample": _SAMPLE,
+            "platform": _PLATFORM,
             "metric": {"type": "string", "description": "e.g. wall_time_s, peak_vmem_mb"},
             "severity": {"type": "string", "enum": ["CONFIRMED", "WATCH", "FAILURE", "ALL_FLAGGED"],
                          "description": "default CONFIRMED"},
@@ -131,23 +147,25 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "get_blame",
-        "Blame attribution for one detector (and sample) on a night: whether each change "
-        "looks real or like noise, and the pull requests most likely to have caused it, "
-        "scored 0-100, with the repositories that moved and recorded external changes.",
-        _obj({"suite": _SUITE, "night": _NIGHT, "detector": _DETECTOR, "sample": _SAMPLE},
-             ["suite", "detector"]),
+        "Blame attribution for one detector's confirmed regressions on a night, one entry "
+        "per change window: whether the change looks real or like noise, the pull requests "
+        "most likely to have caused it (scored 0-100, or unranked when the candidate set "
+        "is incomplete), the repositories that moved and the recorded external changes.",
+        _obj({"suite": _SUITE, "night": _NIGHT, "detector": _DETECTOR, "sample": _SAMPLE,
+              "platform": _PLATFORM}, ["suite", "detector"]),
         lambda a: f"Checking blame for {a.get('detector', '')}",
     ),
     Tool(
         "get_metric_history",
         "One metric's value and verdict on each of the last nights' reports, to see a "
-        "trend, a step, or noise. Reads one report per night, so ask for few nights.",
+        "trend, a step, or noise: one series per platform, since platforms have separate "
+        "baselines. Reads one report per night, so ask for few nights.",
         _obj({
-            "suite": _SUITE, "detector": _DETECTOR, "sample": _SAMPLE,
+            "suite": _SUITE, "detector": _DETECTOR, "sample": _SAMPLE, "platform": _PLATFORM,
             "metric": {"type": "string"},
             "label": {"type": "string", "description": "benchmark config, default 'baseline'"},
             "sub_detector": {"type": "string"},
-            "nights": {"type": "integer", "description": f"default 14, at most {MAX_HISTORY_NIGHTS}"},
+            "nights": {"type": "integer", "description": f"default 7, at most {MAX_HISTORY_NIGHTS}"},
             "until": {"type": "string", "description": "last night YYYY-MM-DD, default latest"},
         }, ["suite", "detector", "sample", "metric"]),
         lambda a: f"Reading the history of {a.get('metric', '')} for {a.get('detector', '')}",
@@ -177,7 +195,8 @@ TOOLS: tuple[Tool, ...] = (
         "read_store_file",
         "Read one store file. JSON: give json_path (e.g. 'groups.0.verdicts.3') to select a "
         "part; a large selection comes back as an outline to drill into. Text and logs: give "
-        "grep (a regular expression) for matching lines, else the head comes back.",
+        "grep for the lines containing it (plain text, case-insensitive; separate "
+        "alternatives with |, e.g. 'G4Exception|FATAL'), else the head comes back.",
         _obj({
             "path": {"type": "string"},
             "json_path": {"type": "string"},
@@ -300,6 +319,7 @@ class Toolbox:
                 "windows": sorted({_window(v) for v in regs}),
                 "metrics": dict(Counter(v.metric for v in regs).most_common(8)),
                 "largest": [self._brief(v) for v in biggest[:5]],
+                "blame": _blame_digest([e for e, _ in self._blame_entries(suite, regs)]),
             })
         failures = [
             {"detector": g.detector, "sample": g.sample, "failure": msg[:300]}
@@ -321,20 +341,22 @@ class Toolbox:
             "job_failures": failures,
             "unreliable_groups": [f"{g.detector}/{g.sample}" for g in report.groups if g.reliable is False],
             "unread_groups": [f"{g.detector}/{g.sample}" for g in report.groups if getattr(g, "unread", False)],
-            "blame_available": self.store.blame(suite, night) is not None,
         })
 
     def _get_regressions(
         self, suite: str, detector: str, night: str | None = None, sample: str | None = None,
-        metric: str | None = None, severity: str = "CONFIRMED",
+        platform: str | None = None, metric: str | None = None, severity: str = "CONFIRMED",
     ) -> dict:
         suite = self._suite(suite)
         night = self._night(suite, night)
         report = self._report(suite, night)
-        groups = [g for g in report.groups if g.detector == detector and (not sample or g.sample == sample)]
+        groups = [
+            g for g in report.groups if g.detector == detector
+            and (not sample or g.sample == sample) and (not platform or g.platform == platform)
+        ]
         if not groups:
             known = sorted({g.detector for g in report.groups})
-            raise ToolError(f"{detector} has no run group in the {night} report; detectors: {known}")
+            raise ToolError(f"{detector} has no matching run group in the {night} report; detectors: {known}")
         wanted = {"ALL_FLAGGED": {"CONFIRMED", "WATCH", "FAILURE"}}.get(severity, {severity})
         rows = [
             v for g in groups for v in g.verdicts
@@ -345,10 +367,10 @@ class Toolbox:
         out = []
         for v in rows[:MAX_VERDICT_ROWS]:
             row = _clean({
-                **self._brief(v), "sample": v.sample, "severity": _val(v.severity),
-                "direction": _val(v.direction), "value": _round(v.value),
-                "baseline_median": _round(v.baseline_median), "window": _window(v),
-                "reason": (v.reason or "")[:400],
+                **self._brief(v), "sample": v.sample, "platform": v.platform,
+                "severity": _val(v.severity), "direction": _val(v.direction),
+                "value": _round(v.value), "baseline_median": _round(v.baseline_median),
+                "window": _window(v), "reason": (v.reason or "")[:400],
                 "dashboard": regression_href(
                     self._page(suite), verdict=v,
                     base_release=v.last_accepted_run_date, onset_release=v.onset_run_date,
@@ -357,8 +379,9 @@ class Toolbox:
             if detail:
                 row.update(_clean({
                     "history": [_clean({
-                        "release": p.run_date, "value": _round(p.value), "severity": _val(p.severity),
-                        "n_judged": p.n_judged, "hosts": [h.name for h in p.hosts],
+                        "release": p.run_date, "platform": p.platform, "value": _round(p.value),
+                        "severity": _val(p.severity), "n_judged": p.n_judged,
+                        "hosts": [h.name for h in p.hosts],
                     }) for p in v.history[-12:]],
                     "region_deltas": [_clean({"region": r.region, "delta": _round(r.delta)})
                                       for r in v.region_deltas[:6]],
@@ -378,128 +401,133 @@ class Toolbox:
 
     def _get_blame(
         self, suite: str, detector: str, night: str | None = None, sample: str | None = None,
+        platform: str | None = None,
     ) -> dict:
+        """Each confirmed regression joined to the blame entry that examined its
+        exact window (:meth:`BlameReport.entry_for`, on the night
+        :func:`sidecar_nights` names), grouped the way blame ranks them
+        (:func:`rank_group_key`): a same-release window keeps its run window."""
         suite = self._suite(suite)
         night = self._night(suite, night)
-        raw = self.store.blame(suite, night)
-        if not raw:
-            return {"suite": suite, "night": night, "blame": None, "note": (
-                "No blame for this night. Blame runs only for confirmed regressions whose change "
-                "window spans two releases; a regression re-confirmed on a later night is blamed "
-                "on the night it was first confirmed (see get_regressions' window).")}
-        try:
-            blame = BlameReport.from_json(raw)
-        except BlameSchemaError as exc:
-            raise ToolError(f"the blame file for {night} is malformed: {exc}") from exc
-        entries = [e for e in blame.entries if e.detector == detector and (not sample or e.sample == sample)]
-        if not entries:
-            present = sorted({f"{e.detector}/{e.sample}" for e in blame.entries})
-            return {"suite": suite, "night": night, "blame": None,
-                    "note": f"No blame entry for {detector}; this night's blame covers {present}."}
-        windows: dict[tuple, dict] = {}
-        for e in entries:
-            w = windows.setdefault((e.sample, e.platform, e.base_release, e.onset_release), {
-                "sample": e.sample, "platform": e.platform,
-                "window": f"{e.base_release or '?'} -> {e.onset_release}",
-                "assessments": Counter(), "assessment_examples": [], "candidates": {},
-                "repos": {}, "external_changes": {}, "n_unchanged_repos": e.n_unchanged,
-            })
-            if e.assessment:
-                w["assessments"][e.assessment.verdict] += 1
-                if len(w["assessment_examples"]) < 3 and all(
-                    x["reason"] != e.assessment.reason for x in w["assessment_examples"]
-                ):
-                    w["assessment_examples"].append({
-                        "metric": e.metric, "label": e.label, "verdict": e.assessment.verdict,
-                        "reason": e.assessment.reason[:400],
-                    })
-            for r in e.repos:
-                w["repos"].setdefault(r.package, _clean({
-                    "package": r.package, "status": r.status, "compare": r.compare_url,
-                    "n_candidates": len(r.candidates), "incomplete": r.truncated or r.commits_unavailable,
-                }))
-                for c in r.candidates:
-                    key = f"{c.repo}#{c.number}"
-                    best = w["candidates"].get(key)
-                    if best is None or c.score > best["score"]:
-                        w["candidates"][key] = _clean({
-                            "pr": key, "title": c.title, "url": c.url, "author": c.author,
-                            "merged_at": c.merged_at, "score": c.score, "ranked": c.ranked,
-                            "why": c.description[:300], "against": c.against[:300],
-                        })
-            for x in e.external_changes:
-                w["external_changes"].setdefault(
-                    f"{x.scope}:{x.name}",
-                    {"name": x.name, "kind": x.kind, "before": x.before, "after": x.after},
-                )
-        out = []
-        for w in windows.values():
-            out.append({
-                **{k: w[k] for k in ("sample", "platform", "window", "assessment_examples", "n_unchanged_repos")},
-                "assessments": dict(w["assessments"]),
-                "candidates": sorted(w["candidates"].values(), key=lambda c: -c["score"])[:6],
-                "repos_changed": list(w["repos"].values())[:15],
-                "external_changes": list(w["external_changes"].values())[:15],
-            })
+        report = self._report(suite, night)
+        verdicts = [
+            v for g in report.groups if g.detector == detector
+            and (not sample or g.sample == sample) and (not platform or g.platform == platform)
+            for v in g.regressions
+        ]
+        if not verdicts:
+            return {"suite": suite, "night": night, "detector": detector, "windows": [],
+                    "note": f"{detector} has no confirmed regression in the {night} report, so "
+                            "nothing was blamed; get_regressions shows what was flagged."}
+        windows: dict = {}
+        for v, (entry, source) in zip(verdicts, self._blame_entries(suite, verdicts)):
+            w = windows.setdefault(rank_group_key(v), {"verdicts": [], "entries": [], "nights": set()})
+            w["verdicts"].append(v)
+            if entry is not None:
+                w["entries"].append(entry)
+                w["nights"].add(source)
+        out = [_blame_window(key, w) for key, w in windows.items()]
         return {"suite": suite, "night": night, "detector": detector, "windows": out}
+
+    def _blame_entries(
+        self, suite: str, verdicts: list[MetricVerdict],
+    ) -> list[tuple[BlameEntry | None, str | None]]:
+        """Each verdict's blame entry and the night it was read from: the entry
+        that examined the verdict's exact window (:meth:`BlameReport.entry_for`)
+        on the first night :func:`sidecar_nights` names that has one."""
+        sidecars: dict[str, BlameReport | None] = {}
+
+        def sidecar(n: str) -> BlameReport | None:
+            if n not in sidecars:
+                raw = self.store.blame(suite, n)
+                try:
+                    sidecars[n] = BlameReport.from_json(raw) if raw else None
+                except BlameSchemaError:
+                    sidecars[n] = None
+            return sidecars[n]
+
+        found = []
+        for v in verdicts:
+            entry, source = None, None
+            for n in sidecar_nights(v):
+                blame = sidecar(n)
+                entry = blame.entry_for(v) if blame else None
+                if entry is not None:
+                    source = n
+                    break
+            found.append((entry, source))
+        return found
 
     def _get_metric_history(
         self, suite: str, detector: str, sample: str, metric: str, label: str = "baseline",
-        sub_detector: str | None = None, nights: int = 14, until: str | None = None,
+        sub_detector: str | None = None, platform: str | None = None, nights: int = 7,
+        until: str | None = None,
     ) -> dict:
         suite = self._suite(suite)
         all_nights = self.store.report_nights(suite)
         start = all_nights.index(self._night(suite, until))
         chosen = all_nights[start: start + max(1, min(int(nights), MAX_HISTORY_NIGHTS))]
-        points = []
+        series: dict[str, list[dict]] = {}
         for night in reversed(chosen):
             report = self.store.report(suite, night)
-            v = next((
-                v for g in (report.groups if report else []) for v in g.verdicts
-                if v.detector == detector and v.sample == sample and v.metric == metric
-                and v.label == label and (v.sub_detector or None) == (sub_detector or None)
-            ), None)
-            if v is None:
-                points.append({"night": night, "value": None})
-                continue
-            points.append(_clean({
-                "night": night, "release": v.run_date, "value": _round(v.value),
-                "baseline_median": _round(v.baseline_median), "change": _pct(v.pct_change),
-                "severity": _val(v.severity), "note": (v.reason or "")[:160],
-            }))
-        if all(p.get("value") is None for p in points):
+            for g in report.groups if report else []:
+                if g.detector != detector or g.sample != sample or (platform and g.platform != platform):
+                    continue
+                v = next((
+                    v for v in g.verdicts
+                    if v.metric == metric and v.label == label
+                    and (v.sub_detector or None) == (sub_detector or None)
+                ), None)
+                if v is not None:
+                    series.setdefault(g.platform, []).append(_clean({
+                        "night": night, "release": v.run_date, "value": _round(v.value),
+                        "baseline_median": _round(v.baseline_median), "change": _pct(v.pct_change),
+                        "severity": _val(v.severity), "note": (v.reason or "")[:160],
+                    }))
+        if not series:
             raise ToolError(
                 f"no {metric} verdict for {detector}/{sample}/{label} in those nights; check the "
                 "names with get_regressions or get_night_summary"
             )
-        return {"suite": suite, "detector": detector, "sample": sample, "label": label,
-                "metric": metric, "sub_detector": sub_detector, "points": points}
+        return _clean({
+            "suite": suite, "detector": detector, "sample": sample, "label": label,
+            "metric": metric, "sub_detector": sub_detector,
+            "series": [{"platform": p, "points": pts} for p, pts in sorted(series.items())],
+            "note": "Each platform is a separate series with its own baseline."
+            if len(series) > 1 else None,
+        })
 
     def _get_stack_changes(
         self, suite: str, platform: str, base_release: str, head_release: str,
         detector: str | None = None, sample: str | None = None,
     ) -> dict:
+        """The Stack Changes view's own comparison (:func:`diff_release_stacks`):
+        whole measured stacks only when both ends were captured completely."""
         suite = self._suite(suite)
-        base = self.store.stack(suite, platform, base_release, detector, sample)
-        head = self.store.stack(suite, platform, head_release, detector, sample)
-        if base is not None and head is not None:
-            changes = diff_stacks(base, head)
-            source = "measured stacks (packages, externals, Geant4 datasets, OS)"
+        snapshots = [self.store.stack(suite, platform, r, detector, sample)
+                     for r in (base_release, head_release)]
+        packages = [
+            snap.packages if snap is not None else self.store.packages(suite, platform, r)
+            for snap, r in zip(snapshots, (base_release, head_release))
+        ]
+        missing = [r for r, p in zip((base_release, head_release), packages) if not p]
+        if missing:
+            known = self.store.releases(suite, platform)
+            if not known:
+                raise ToolError(f"{suite} has benchmarked no release on {platform}")
+            raise ToolError(
+                f"no recorded stack for release(s) {missing} on {platform}; the releases "
+                f"benchmarked there, newest first, start {known[:12]}"
+            )
+        measured, changes = diff_release_stacks(*packages, *snapshots)
+        if measured:
+            source = "measured stacks: package versions and commits, externals such as Geant4 and ROOT, Geant4 datasets, OS"
         else:
-            old = self.store.packages(suite, platform, base_release)
-            new = self.store.packages(suite, platform, head_release)
-            if old is None or new is None:
-                missing = [r for r, p in ((base_release, old), (head_release, new)) if p is None]
-                known = self.store.releases(suite, platform)
-                if not known:
-                    raise ToolError(f"{suite} has benchmarked no release on {platform}")
-                raise ToolError(
-                    f"no recorded stack for release(s) {missing} on {platform}; the releases "
-                    f"benchmarked there, newest first, start {known[:12]}"
-                )
-            changes = diff_packages(old, new)
-            source = ("tracked git commits only: versions, externals such as Geant4 and "
-                      "ROOT, and datasets were not compared")
+            uncaptured = [r for r, snap in zip((base_release, head_release), snapshots)
+                          if snap is None or not snap.complete]
+            source = (f"tracked git commits only: the measured stack of {', '.join(uncaptured)} "
+                      "was not captured whole, so versions, externals such as Geant4 and ROOT, "
+                      "and datasets were not compared")
         changes = sorted(changes, key=lambda c: (c.loaded is not True, c.name))
         rows = [_clean({
             "package": c.name, "kind": c.kind, "before": c.base_value, "after": c.head_value,
@@ -548,13 +576,17 @@ class Toolbox:
                     "hint": "select a smaller part with json_path, e.g. a key or a list index"}
         text = data.decode("utf-8", errors="replace")
         if grep:
-            try:
-                pattern = re.compile(grep, re.IGNORECASE)
-            except re.error:
-                pattern = re.compile(re.escape(grep), re.IGNORECASE)
-            hits = [f"{i}: {line[:300]}" for i, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
-            return _clean({"path": path, "grep": grep, "n_matches": len(hits),
-                           "lines": hits[:MAX_GREP_LINES], "file_truncated": truncated or None})
+            terms = [t.strip().lower() for t in grep.split("|") if t.strip()][:MAX_GREP_TERMS]
+            if not terms:
+                raise ToolError("grep needs some text to look for")
+            n, hits = 0, []
+            for i, line in enumerate(io.StringIO(text), 1):
+                if any(t in line[:MAX_GREP_LINE_CHARS].lower() for t in terms):
+                    n += 1
+                    if len(hits) < MAX_GREP_LINES:
+                        hits.append(f"{i}: {line.rstrip()[:300]}")
+            return _clean({"path": path, "grep": terms, "n_matches": n,
+                           "lines": hits, "file_truncated": truncated or None})
         lines = text.count("\n")
         return _clean({
             "path": path, "content": text[:max_chars],
@@ -587,6 +619,80 @@ def _window(v: MetricVerdict) -> str:
 
 def _clean(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+
+
+def _blame_digest(entries: list[BlameEntry | None]) -> dict:
+    """A group's blame at a glance, for the night summary: how many of its
+    regressions blame examined, what it judged them, and its top judged
+    candidates (none when it withheld the ranking). :meth:`Toolbox._get_blame`
+    has the detail."""
+    found = [e for e in entries if e is not None]
+    if not found:
+        return {"attributed": 0, "of": len(entries)}
+    top: dict[str, dict] = {}
+    if not any(e.discovery_incomplete for e in found):
+        for e in found:
+            best = next((c for c in e.candidates if c.ranked), None)
+            if best is not None:
+                top.setdefault(f"{best.repo}#{best.number}", {
+                    "pr": f"{best.repo}#{best.number}", "score": best.score, "url": best.url,
+                })
+    return _clean({
+        "attributed": len(found), "of": len(entries),
+        "assessments": dict(Counter(e.assessment.verdict for e in found if e.assessment)),
+        "top_candidates": sorted(top.values(), key=lambda c: -c["score"])[:3],
+        "ranking_withheld": any(e.discovery_incomplete for e in found) or None,
+    })
+
+
+def _blame_window(key, window: dict) -> dict:
+    """One change window's blame. Every metric of a window shares one ranking,
+    so the first entry's candidates — in blame's own order, judged ones first —
+    stand for all of them."""
+    verdicts: list[MetricVerdict] = window["verdicts"]
+    entries: list[BlameEntry] = window["entries"]
+    row = {
+        "sample": key.sample, "platform": key.platform,
+        "release_window": f"{key.base_release or 'open'} -> {key.onset_release}",
+        "run_window": (f"{key.base_run_id} -> {key.onset_run_id}"
+                       if key.base_run_id or key.onset_run_id else None),
+        "n_regressions": len(verdicts), "n_attributed": len(entries),
+        "metrics": dict(Counter(v.metric for v in verdicts).most_common(6)),
+        "blame_night": sorted(window["nights"]),
+    }
+    if not entries:
+        row["note"] = ("Not attributed: no blame entry examined this window (no blame for "
+                       "its night, or blame could not attribute it).")
+        return _clean(row)
+    first = entries[0]
+    examples: list[dict] = []
+    for e in entries:
+        if e.assessment and len(examples) < 3 and all(x["reason"] != e.assessment.reason for x in examples):
+            examples.append({"metric": e.metric, "label": e.label, "verdict": e.assessment.verdict,
+                             "reason": e.assessment.reason[:400]})
+    row.update({
+        "assessments": dict(Counter(e.assessment.verdict for e in entries if e.assessment)),
+        "assessment_examples": examples,
+        "ranking_withheld": (
+            "The candidate set or its file evidence is incomplete, so blame did not rank it: "
+            "do not name a most likely candidate."
+        ) if any(e.discovery_incomplete for e in entries) else None,
+        "candidates": [_clean({
+            "pr": f"{c.repo}#{c.number}", "title": c.title, "url": c.url, "author": c.author,
+            "merged_at": c.merged_at, "ranked": c.ranked, "score": c.score if c.ranked else None,
+            "why": c.description[:300], "against": c.against[:300],
+        }) for c in first.candidates[:6]],
+        "repos_changed": [_clean({
+            "package": r.package, "status": r.status, "compare": r.compare_url,
+            "n_candidates": len(r.candidates),
+        }) for r in first.repos[:15]],
+        "external_changes": [
+            {"name": x.name, "kind": x.kind, "before": x.before, "after": x.after}
+            for x in first.external_changes[:15]
+        ],
+        "n_unchanged_repos": first.n_unchanged,
+    })
+    return _clean(row)
 
 
 def _store_path(raw: str | None) -> str:

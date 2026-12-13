@@ -10,11 +10,16 @@ told about is the one the viewer has in front of them.
 Streamlit has no floating element, so the window is ordinary keyed containers
 pinned in place by CSS on their ``st-key-*`` classes (the same hook the
 dashboard's global CSS uses), with colours following the viewer's theme.
+
+The model router (which models are down) and the rate limiter are process-wide
+state of their own, not Streamlit caches: the sidebar's "Refresh Data" clears
+every cache, and must not hand anyone a fresh question allowance.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import streamlit as st
@@ -38,6 +43,8 @@ _TRANSCRIPT = "chat_transcript"
 _MESSAGES = "chat_messages"
 
 MAX_QUESTION_CHARS = 2000
+#: Exchanges the window keeps showing; older ones scroll away for good.
+MAX_TRANSCRIPT = 40
 #: Height of the scrolling message area, in pixels.
 MESSAGES_HEIGHT = 430
 
@@ -75,15 +82,27 @@ _THEMES = {
 }
 
 
-@st.cache_resource(show_spinner=False)
+_SHARED_LOCK = threading.Lock()
+_ROUTERS: dict[tuple, ModelRouter] = {}
+_LIMITERS: dict[tuple, RateLimiter] = {}
+
+
 def _router(url: str, api_key: str, models: tuple[str, ...]) -> ModelRouter:
     """One router per process, so every session shares which models are down."""
-    return ModelRouter(url=url, api_key=api_key, models=models)
+    with _SHARED_LOCK:
+        key = (url, api_key, models)
+        if key not in _ROUTERS:
+            _ROUTERS[key] = ModelRouter(url=url, api_key=api_key, models=models)
+        return _ROUTERS[key]
 
 
-@st.cache_resource(show_spinner=False)
 def _limiter(per_client: int, total: int) -> RateLimiter:
-    return RateLimiter(per_client=per_client, total=total)
+    """One limiter per process, shared by every session."""
+    with _SHARED_LOCK:
+        key = (per_client, total)
+        if key not in _LIMITERS:
+            _LIMITERS[key] = RateLimiter(per_client=per_client, total=total)
+        return _LIMITERS[key]
 
 
 def render_chat(config: Config) -> None:
@@ -181,7 +200,7 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         DashboardStore(config.data_url), dashboard_url=config.dashboard_url,
         view=lambda: view.as_dict() if view else None,
     )
-    system = system_prompt(view.describe() if view else None)
+    system = system_prompt(view.as_dict() if view else None)
     messages: list[dict] = st.session_state.setdefault(_MESSAGES, [])
 
     record = {"role": "assistant", "content": "", "model": None, "lookups": [], "notes": []}
@@ -219,7 +238,15 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
                     new_messages = event.messages
         except NoModelAvailable as exc:
             _log.error("chat: no model answered — %s", exc)
-            record["content"] = "The AI models are not reachable right now. Please try again in a few minutes."
+            if exc.rejected:
+                record["content"] = (
+                    "This conversation could not be answered, probably because it has grown "
+                    "too long. Start a new chat and ask again."
+                )
+            else:
+                record["content"] = (
+                    "The AI models are not reachable right now. Please try again in a few minutes."
+                )
             record["notes"].append("No model answered.")
         except Exception:  # noqa: BLE001 - the window must survive anything a turn throws
             _log.exception("chat: turn failed")
@@ -230,9 +257,12 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         body.markdown(record["content"])
         _footer(record)
     # Kept only once answered: a page interaction that interrupts the answer
-    # leaves no question without its answer behind.
-    st.session_state[_TRANSCRIPT].extend([{"role": "user", "content": question}, record])
-    messages.extend(new_messages)
+    # leaves no question without its answer behind. Both are kept bounded: the
+    # raw tool results are trimmed as they would be for the next question.
+    transcript = st.session_state[_TRANSCRIPT]
+    transcript.extend([{"role": "user", "content": question}, record])
+    del transcript[:-MAX_TRANSCRIPT]
+    st.session_state[_MESSAGES] = compact_history(messages + new_messages)
 
 
 def _show(record: dict) -> None:

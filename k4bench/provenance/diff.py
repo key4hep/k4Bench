@@ -227,3 +227,38 @@ def hash_only_rebuilds(base: StackSnapshot, head: StackSnapshot) -> int:
         if _code_changed(before, after) is False:
             count += 1
     return count
+
+
+def measured_stacks_comparable(base: StackSnapshot | None, head: StackSnapshot | None) -> bool:
+    """Whether two releases' measured stacks can be compared whole: both
+    captured, and completely. An incomplete capture holds only the tracked git
+    packages, so diffing it whole against a complete one would report every
+    external it lacks as added or removed."""
+    return base is not None and head is not None and base.complete and head.complete
+
+
+def git_comparable_packages(packages: dict, snapshot: StackSnapshot | None) -> dict:
+    """The tracked git packages of *packages* comparable with an endpoint whose
+    stack was not captured whole: those with a recorded commit, and of a
+    complete capture only its ``HEAD`` packages, which are all the other end
+    recorded."""
+    if snapshot is not None and snapshot.complete:
+        packages = {name: p for name, p in packages.items() if p.get("version") == "HEAD"}
+    return {name: p for name, p in packages.items() if p.get("commit")}
+
+
+def diff_release_stacks(
+    base_packages: dict, head_packages: dict,
+    base_snapshot: StackSnapshot | None, head_snapshot: StackSnapshot | None,
+) -> tuple[bool, list[PackageChange]]:
+    """The changes between two releases, as the Stack Changes view reads them:
+    the whole measured stacks — versions, externals, Geant4 datasets, OS — when
+    :func:`measured_stacks_comparable`, else only the tracked git commits both
+    ends recorded. Returns whether the measured stacks were compared, and the
+    changes."""
+    if measured_stacks_comparable(base_snapshot, head_snapshot):
+        return True, diff_stacks(base_snapshot, head_snapshot)
+    return False, diff_packages(
+        git_comparable_packages(base_packages, base_snapshot),
+        git_comparable_packages(head_packages, head_snapshot),
+    )

@@ -1207,21 +1207,27 @@ The model answers through read-only tools, never from memory:
 | --- | --- |
 | `get_current_view` | the page, section, detector, platform, sample, release, run, trend window and URL parameters the viewer has open |
 | `list_report_nights`, `get_night_summary` | the nightly reports |
-| `get_regressions`, `get_metric_history` | flagged metrics with their change windows, history, and region or component deltas |
-| `get_blame` | the blame sidecar: the real-or-noise assessment and the ranked pull requests |
-| `get_stack_changes` | the stack diff between two releases, externals such as Geant4 and ROOT included where the measured stack was captured |
-| `browse_store`, `read_store_file` | any directory or file of the store: a slice of a JSON file, a grep of a log, the head of a CSV |
+| `get_regressions` | flagged metrics with their change windows, history, and region or component deltas |
+| `get_metric_history` | one metric across the last nights' reports, one series per platform, since each platform has its own baseline |
+| `get_blame` | each confirmed regression joined to the blame entry for its exact window, grouped as blame ranks them (a window inside one release keeps its run window): the real-or-noise assessment and the candidates in blame's own order, or none named when blame withheld its ranking |
+| `get_stack_changes` | the stack diff between two releases, chosen as the Stack Changes view chooses it: whole measured stacks, externals such as Geant4 and ROOT included, only when both ends were captured completely, else only the git commits both ends recorded |
+| `browse_store`, `read_store_file` | any directory or file of the store: a slice of a JSON file, the lines of a log containing some text, the head of a CSV |
 
-The tools read through the pages' own caches, so the chat never sees different
-data from the page beside it. Each page records what it drew once it has drawn
-it, and every question carries that view.
+The tools read through the pages' own caches and reuse the pages' own rules for
+reading the data, so the chat never sees different data from the page beside
+it, or reads it differently. Each page records what it drew once it has drawn
+it, and every question carries that view as data; URL parameters reach the
+model only as single values, never as free text.
 
 **Models.** The chat talks to CERN's AI Gateway, an OpenAI-compatible endpoint
 reachable from the CERN network, and tries `K4BENCH_CHAT_MODELS` in order. A
-model that fails (refused, unreachable, silent for 30 s, or an empty reply) is
-skipped by every session for 5 minutes, doubling while it keeps failing up to
-an hour, and the question moves to the next model; a model the gateway no
-longer lists is skipped without a call. The default order was measured on
+model that fails (refused, unreachable, silent for 30 s, an error status, or a
+reply that stops before it finishes) is skipped by every session for 5
+minutes, doubling while it keeps failing up to an hour, and the question moves
+to the next model; a model the gateway no longer lists is skipped without a
+call. A failure that belongs to the question rather than the model (the
+gateway rejecting the conversation, or a reply running into the output limit)
+moves the question to the next model without affecting anyone else's. The default order was measured on
 2026-12-13 by having each of the gateway's models answer a real night's "why"
 question through these tools, ranked on naming the right pull request, calling
 noise noise and inventing nothing, then on speed. The models that failed are
@@ -1229,8 +1235,13 @@ not in it.
 
 **Limits.** The dashboard needs no login, so the chat answers at most
 `K4BENCH_CHAT_PER_CLIENT_HOURLY` questions per client address and
-`K4BENCH_CHAT_GLOBAL_HOURLY` in total per hour, declines questions that are not
-about k4Bench, and takes questions of up to 2000 characters. Questions, and
+`K4BENCH_CHAT_GLOBAL_HOURLY` in total per hour (kept outside Streamlit's caches,
+so **Refresh Data** does not reset them), declines questions that are not
+about k4Bench, and takes questions of up to 2000 characters. One question may
+make at most 12 data lookups reading at most 80,000 characters before it must
+answer, and a log is searched for plain text only, so no question can tie up
+the dashboard; a conversation keeps its last six questions, trimmed to a fixed
+size. Questions, and
 the data the tools return for them, are sent to the AI Gateway to be answered.
 Without `K4BENCH_CHAT_API_KEY`, or with `K4BENCH_CHAT_ENABLED=0`, there is no
 chat button. Reading a local directory there is no store to read, so no chat

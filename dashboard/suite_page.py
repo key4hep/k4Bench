@@ -28,7 +28,7 @@ from k4bench.analysis.loader import run_suite
 from k4bench.regression.render import SUITE_TITLES
 from remote_cache import FilesUnavailable
 from chat import ui as chat_ui
-from chat.view import record_view
+from chat.view import clear_view, record_view
 from section_dispatch import Aliases, Renderer, PageContext, current_section, pick_section
 from sections import SCOPED, SectionScope
 from sidebar import (
@@ -112,6 +112,7 @@ def render_page(page: SuitePage) -> None:
 
 
 def _draw_page(page: SuitePage, config: Config) -> None:
+    clear_view()
 
     # Local mode has no store hierarchy above its one run directory, and no
     # trend history.

@@ -25,9 +25,10 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from k4bench.blame.models import BlameReport, BlameSchemaError
+from k4bench.blame.models import BlameReport, BlameSchemaError, sidecar_nights
 from k4bench.provenance.diff import (
     ADDED, CHANGED, REMOVED, diff_packages, unchanged_packages, diff_stacks, hash_only_rebuilds,
+    git_comparable_packages, measured_stacks_comparable,
 )
 from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import MetricVerdict, NightlyReport
@@ -343,13 +344,6 @@ def _snapshot(
     return None
 
 
-def _git_packages(packages: dict, snapshot: StackSnapshot | None) -> dict:
-    """The tracked git packages comparable with an uncaptured endpoint."""
-    if snapshot is not None and snapshot.complete:
-        packages = {name: p for name, p in packages.items() if p.get("version") == "HEAD"}
-    return {name: p for name, p in packages.items() if p.get("commit")}
-
-
 def render(
     data_url: str, suite: str, cache_dir: str, platform: str, detector: str, sample: str,
     stack: str,
@@ -441,15 +435,15 @@ def render(
             "regressions with onset in this range are still listed below.",
             icon="❔",
         )
-    elif all(snapshot is not None and snapshot.complete for snapshot in snapshots):
+    elif measured_stacks_comparable(*snapshots):
         provenance_state = _render_snapshot_diff(
             *snapshots, base_release, head_release, span,
             scope=f"{SUITE_PROGRAMS[suite]} · {detector} · {pretty_sample(sample)}",
         )
     else:
         # With one uncaptured endpoint only the shared HEAD evidence is comparable.
-        base_head = _git_packages(base, snapshots[0])
-        head_head = _git_packages(head, snapshots[1])
+        base_head = git_comparable_packages(base, snapshots[0])
+        head_head = git_comparable_packages(head, snapshots[1])
         provenance_state = _render_diff(
             base_head, head_head, base_release, head_release, span,
         )
@@ -767,10 +761,7 @@ def _blame_for_verdict(
     remains a safe fallback. A sidecar is accepted only when ``entry_for``
     matches both the series identity and exact blame window.
     """
-    nights = dict.fromkeys(filter(None, (
-        verdict.first_confirmed_run_id, verdict.run_id,
-    )))
-    for night in nights:
+    for night in sidecar_nights(verdict):
         raw = cached_fetch_blame(data_url, suite, night)
         if not raw:
             continue

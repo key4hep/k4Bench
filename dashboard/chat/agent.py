@@ -1,10 +1,16 @@
 """One question, start to finish: the model and the tools taking turns.
 
-:func:`run_turn` streams events for the drawer to draw — which model is
+:func:`run_turn` streams events for the window to draw — which model is
 writing, the text as it arrives, each tool as it starts and ends — and ends
 with :class:`TurnFinished`, which carries the messages to keep for the next
-question. The model may call tools for :data:`MAX_STEPS` rounds; the round
-after that must answer with what it has.
+question.
+
+A question has a budget: at most :data:`MAX_STEPS` rounds of tool calls, at
+most :data:`MAX_TOOL_CALLS` calls and :data:`MAX_TOOL_CHARS` characters of
+tool results. Once it is spent, the tools say so instead of running and the
+next round must answer with what it has. That bounds both the work one
+question can make the dashboard do and how long a conversation the models are
+sent.
 """
 
 from __future__ import annotations
@@ -17,11 +23,18 @@ from chat.llm import Completed, ModelFailed, ModelRouter, ModelSelected, TextDel
 from chat.tools import Toolbox
 
 MAX_STEPS = 8
+MAX_TOOL_CALLS = 12
+MAX_TOOL_CHARS = 80_000
 #: Questions kept for follow-ups; older ones are dropped.
 KEEP_TURNS = 6
 #: Of the kept questions, the tool results of all but the newest this many are
 #: shortened: the answers built on them stay, the raw data can be read again.
 FULL_TOOL_TURNS = 2
+#: The most characters of earlier conversation kept; the oldest questions go first.
+MAX_HISTORY_CHARS = 60_000
+
+_SPENT = json.dumps({"error": "This question's lookup budget is spent: answer with what you have."})
+_DROPPED = "(earlier tool result dropped; call the tool again if needed)"
 
 
 @dataclass(frozen=True)
@@ -57,8 +70,10 @@ def run_turn(
     """Answer *question* given the earlier *history* (see the module docstring).
     Raises :class:`chat.llm.NoModelAvailable` when no model answers."""
     turn: list[dict] = [{"role": "user", "content": question}]
+    calls_made, chars_read = 0, 0
+    spent = False
     for step in range(MAX_STEPS + 1):
-        final = step == MAX_STEPS
+        final = spent or step == MAX_STEPS
         messages = [{"role": "system", "content": system}, *history, *turn]
         completed: Completed | None = None
         for event in router.complete(
@@ -74,34 +89,52 @@ def run_turn(
             turn.append({"role": "assistant", "content": answer})
             yield TurnFinished(answer, completed.model, turn)
             return
+        ids = [c.id or f"call_{step}_{i}" for i, c in enumerate(completed.tool_calls)]
         turn.append({
             "role": "assistant", "content": completed.content or None,
             "tool_calls": [
-                {"id": c.id or f"call_{step}_{i}", "type": "function",
-                 "function": {"name": c.name, "arguments": c.arguments}}
-                for i, c in enumerate(completed.tool_calls)
+                {"id": call_id, "type": "function",
+                 "function": {"name": c.name, "arguments": _as_object(c.arguments)}}
+                for call_id, c in zip(ids, completed.tool_calls)
             ],
         })
-        for i, call in enumerate(completed.tool_calls):
-            call_id = call.id or f"call_{step}_{i}"
+        for call_id, call in zip(ids, completed.tool_calls):
             label = toolbox.label(call.name, _args(call.arguments))
+            if calls_made >= MAX_TOOL_CALLS or chars_read >= MAX_TOOL_CHARS:
+                spent = True
+                turn.append({"role": "tool", "tool_call_id": call_id, "content": _SPENT})
+                continue
             yield ToolStarted(call_id, call.name, label)
             result, ok = toolbox.run(call.name, call.arguments)
+            calls_made += 1
+            chars_read += len(result)
             yield ToolFinished(call_id, call.name, label, ok)
             turn.append({"role": "tool", "tool_call_id": call_id, "content": result})
 
 
 def compact_history(history: list[dict]) -> list[dict]:
-    """*history* trimmed for the next question (see :data:`KEEP_TURNS`)."""
+    """*history* trimmed for the next question and for keeping: the last
+    :data:`KEEP_TURNS` questions, older tool results shortened
+    (:data:`FULL_TOOL_TURNS`), and whole questions dropped, oldest first, until
+    it fits :data:`MAX_HISTORY_CHARS`."""
     starts = [i for i, m in enumerate(history) if m["role"] == "user"]
     kept = history[starts[-KEEP_TURNS]:] if len(starts) > KEEP_TURNS else list(history)
     starts = [i for i, m in enumerate(kept) if m["role"] == "user"]
     cutoff = starts[-FULL_TOOL_TURNS] if len(starts) > FULL_TOOL_TURNS else 0
-    return [
-        {**m, "content": "(earlier tool result dropped; call the tool again if needed)"}
-        if i < cutoff and m["role"] == "tool" else m
+    kept = [
+        {**m, "content": _DROPPED} if i < cutoff and m["role"] == "tool" else m
         for i, m in enumerate(kept)
     ]
+    while _size(kept) > MAX_HISTORY_CHARS:
+        starts = [i for i, m in enumerate(kept) if m["role"] == "user"]
+        if len(starts) < 2:
+            break
+        kept = kept[starts[1]:]
+    return kept
+
+
+def _size(messages: list[dict]) -> int:
+    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
 
 
 def _args(arguments: str) -> dict:
@@ -110,3 +143,13 @@ def _args(arguments: str) -> dict:
     except ValueError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _as_object(arguments: str) -> str:
+    """*arguments* if they are a JSON object, else ``{}``: the conversation is
+    sent back with every request, and a gateway may reject a malformed call in
+    it. The tool's result already tells the model what was wrong."""
+    try:
+        return arguments if isinstance(json.loads(arguments or ""), dict) else "{}"
+    except ValueError:
+        return "{}"

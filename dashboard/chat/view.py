@@ -1,17 +1,21 @@
 """What the viewer is looking at, so the chat can answer about it.
 
-Each suite page records its view once its section has been drawn
-(:func:`record_view`), and the chat reads the latest one back
-(:func:`current_view`). It is the selection the page was drawn from — page,
-section, detector, platform, sample, release, run, trend window and the URL's
-query parameters, which carry a section's own sub-view (a report night, a
-pinned regression) — not a picture of the page: the chat's tools read the same
-data the section drew, from the same caches, and get exact numbers rather
-than what a chart looks like.
+Each suite page forgets the last view when it starts drawing (:func:`clear_view`)
+and records the new one once its section has been drawn (:func:`record_view`),
+so a page that stops early — no run selected, another suite's directory —
+leaves no stale view behind. The chat reads it back with :func:`current_view`.
+
+It is the selection the page was drawn from — page, section, detector,
+platform, sample, release, run, trend window and the URL's query parameters,
+which carry a section's own sub-view (a report night, a pinned regression) —
+not a picture of the page: the chat's tools read the same data the section
+drew, from the same caches, and get exact numbers rather than what a chart
+looks like.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
@@ -20,6 +24,16 @@ import streamlit as st
 from sections import SCOPED, SectionScope
 
 _KEY = "chat_view"
+
+#: Query parameters reach the model only in these shapes: one token (a night,
+#: a detector, a metric), or for ``view`` a few plain words ("Nightly
+#: Report"). Anyone can put anything in a URL and share the link, so free text
+#: never reaches the prompt.
+_TOKEN = re.compile(r"^[\w.:+\-/]{1,64}$")
+_WORDS = re.compile(r"^[A-Za-z][A-Za-z ]{0,29}$")
+_WORD_PARAMS = frozenset({"view"})
+_PARAM_NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+MAX_PARAMS = 24
 
 
 @dataclass(frozen=True)
@@ -34,29 +48,27 @@ class DashboardView:
     run: str | None = None
     window: tuple[str, str] | None = None
     query: dict[str, str] = field(default_factory=dict)
-    url: str | None = None
 
     def as_dict(self) -> dict:
         return {k: v for k, v in asdict(self).items() if v not in (None, {}, ())}
 
-    def describe(self) -> str:
-        """One paragraph for the system prompt."""
-        parts = [f"the {self.page} page"]
-        if self.section:
-            parts.append(f"section '{self.section}'")
-        scope = ", ".join(
-            f"{k} {v}" for k, v in (
-                ("detector", self.detector), ("platform", self.platform),
-                ("sample", self.sample), ("release", self.release), ("run", self.run),
-            ) if v
-        )
-        text = "The viewer is on " + ", ".join(parts) + (f" with {scope}" if scope else "") + "."
-        if self.window:
-            text += f" The trend window spans {self.window[0]} to {self.window[1]}."
-        extra = {k: v for k, v in self.query.items() if k not in ("tab",)}
-        if extra:
-            text += " Its URL parameters are " + ", ".join(f"{k}={v}" for k, v in extra.items()) + "."
-        return text
+
+def safe_query(params: dict[str, str]) -> dict[str, str]:
+    """The query parameters fit to show the model (see :data:`_TOKEN`); the
+    section itself (``tab``) is recorded separately."""
+    out = {}
+    for name, value in params.items():
+        if name == "tab" or not isinstance(value, str) or not _PARAM_NAME.match(name):
+            continue
+        if _TOKEN.match(value) or (name in _WORD_PARAMS and _WORDS.match(value)):
+            out[name] = value
+        if len(out) == MAX_PARAMS:
+            break
+    return out
+
+
+def clear_view() -> None:
+    st.session_state.pop(_KEY, None)
 
 
 def record_view(
@@ -82,10 +94,6 @@ def record_view(
     if window_dates:
         start, end = window_dates
         window = (_iso(start), _iso(end))
-    try:
-        url = st.context.url
-    except Exception:  # noqa: BLE001 - not available outside a browser session
-        url = None
     st.session_state[_KEY] = DashboardView(
         page=page, suite=suite, section=section,
         detector=dim("detector", getattr(selection, "detector", None)),
@@ -94,8 +102,7 @@ def record_view(
         release=dim("release", getattr(selection, "stack", None)),
         run=dim("run", getattr(selection, "run", None)),
         window=window,
-        query={k: st.query_params.get(k) for k in st.query_params},
-        url=url,
+        query=safe_query({k: st.query_params.get(k) for k in st.query_params}),
     )
 
 

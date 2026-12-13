@@ -150,3 +150,45 @@ def test_stacks_spelling_packages_and_shas_differently_diff_by_revision():
 
 def test_an_empty_commit_is_not_a_prefix_of_every_commit():
     assert [c.name for c in diff_packages({"a": {"commit": ""}}, {"a": {"commit": "abc"}})] == ["a"]
+
+
+# ── which comparison two releases allow (shared by Stack Changes and the chat) ─
+
+
+def _snap(packages, complete):
+    from k4bench.provenance.stack import StackSnapshot
+
+    return StackSnapshot(packages=packages, complete=complete, os="el9" if complete else None)
+
+
+_OLD = {"k4geo": {"version": "HEAD", "commit": "aaaa"}}
+_NEW = {"k4geo": {"version": "HEAD", "commit": "bbbb"}, "ROOT": {"version": "6.42.00", "hash": "x"}}
+
+
+def test_two_complete_captures_are_compared_whole():
+    from k4bench.provenance.diff import diff_release_stacks
+
+    old = {**_OLD, "ROOT": {"version": "6.40.04", "hash": "y"}}
+    measured, changes = diff_release_stacks(old, _NEW, _snap(old, True), _snap(_NEW, True))
+
+    assert measured
+    assert {(c.name, c.base_value, c.head_value) for c in changes} >= {("ROOT", "6.40.04", "6.42.00")}
+
+
+def test_an_incomplete_capture_compares_only_git_commits():
+    from k4bench.provenance.diff import diff_release_stacks
+
+    measured, changes = diff_release_stacks(_OLD, _NEW, _snap(_OLD, False), _snap(_NEW, True))
+
+    # The older capture never recorded ROOT: it must not read as added.
+    assert not measured
+    assert [c.name for c in changes] == ["k4geo"]
+
+
+def test_a_missing_capture_compares_only_git_commits():
+    from k4bench.provenance.diff import diff_release_stacks, measured_stacks_comparable
+
+    assert not measured_stacks_comparable(None, _snap(_NEW, True))
+    measured, changes = diff_release_stacks(_OLD, _NEW, None, _snap(_NEW, True))
+
+    assert not measured and [c.name for c in changes] == ["k4geo"]
