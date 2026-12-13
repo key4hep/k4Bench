@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -29,7 +29,7 @@ class ChatConfig:
     """The chat drawer's model endpoint and its abuse limits."""
 
     url: str
-    api_key: str
+    api_key: str = field(repr=False)
     #: Tried in this order; a model that fails is skipped for a while.
     models: tuple[str, ...]
     #: Questions one client (one IP address) may ask per hour.
@@ -41,7 +41,7 @@ class ChatConfig:
     def from_env(cls) -> ChatConfig | None:
         """The chat's settings, or ``None`` — no chat — without a key or a
         model, or with ``K4BENCH_CHAT_ENABLED=0`` (the kill switch)."""
-        if os.environ.get("K4BENCH_CHAT_ENABLED", "1").strip() in ("0", "false", "no"):
+        if os.environ.get("K4BENCH_CHAT_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
             return None
         key = os.environ.get("K4BENCH_CHAT_API_KEY", "").strip()
         raw = os.environ.get("K4BENCH_CHAT_MODELS")

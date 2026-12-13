@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -41,6 +42,8 @@ from k4bench.regression.render import (
     dashboard_link,
     regression_href,
     suite_page_url,
+    window_href,
+    window_token,
 )
 
 #: The most text one tool result may hand the model.
@@ -58,6 +61,7 @@ MAX_GREP_TERMS = 8
 MAX_GREP_LINE_CHARS = 2000
 MAX_LISTING = 200
 MAX_VERDICT_ROWS = 40
+_SEVERITIES = frozenset({"CONFIRMED", "WATCH", "FAILURE", "ALL_FLAGGED"})
 #: Each night is a whole parsed report held in the dashboard's cache.
 MAX_HISTORY_NIGHTS = 14
 
@@ -289,6 +293,32 @@ class Toolbox:
             "change": _pct(v.pct_change), "z": _round(v.z_score),
         })
 
+    def _verdict_link(self, suite: str, night: str, v: MetricVerdict) -> str | None:
+        """The view that answers "did my change do this?" for *v*, chosen as the
+        pull-request comments choose it: its Stack Changes diff with the metric
+        pinned, else — a window inside one release, or one across a platform
+        or detector switch — the Regressions view on its exact window."""
+        return regression_href(
+            self._page(suite), verdict=v,
+            base_release=v.last_accepted_run_date, onset_release=v.onset_run_date,
+        ) or window_href(
+            self._page(suite), detector=v.detector, platform=v.platform, sample=v.sample,
+            base_release=v.last_accepted_run_date, onset_release=v.onset_run_date,
+            base_run=v.last_accepted_run_id, onset_run=v.onset_run_id, report_night=night,
+        )
+
+    def _windows_digest(self, suite: str, verdicts: list[MetricVerdict]) -> list[dict]:
+        """A group's change windows, grouped as blame ranks them
+        (:func:`rank_group_key`), each with its count and blame's verdict."""
+        windows: dict = {}
+        for v, (entry, _) in zip(verdicts, self._blame_entries(suite, verdicts)):
+            w = windows.setdefault(rank_group_key(v), {"window": _window(v), "entries": []})
+            w["entries"].append(entry)
+        return [
+            {"window": w["window"], "n_confirmed": len(w["entries"]), "blame": _blame_digest(w["entries"])}
+            for w in windows.values()
+        ]
+
     # ── curated tools ────────────────────────────────────────────────────────
 
     def _get_current_view(self) -> dict:
@@ -316,13 +346,12 @@ class Toolbox:
                 "detector": g.detector, "platform": g.platform, "sample": g.sample,
                 "release": g.run_date, "n_confirmed": len(regs), "n_new": len(g.new_regressions),
                 "directions": dict(Counter(_val(v.direction) for v in regs)),
-                "windows": sorted({_window(v) for v in regs}),
                 "metrics": dict(Counter(v.metric for v in regs).most_common(8)),
                 "largest": [self._brief(v) for v in biggest[:5]],
-                "blame": _blame_digest([e for e, _ in self._blame_entries(suite, regs)]),
+                "windows": self._windows_digest(suite, regs),
             })
         failures = [
-            {"detector": g.detector, "sample": g.sample, "failure": msg[:300]}
+            {"detector": g.detector, "platform": g.platform, "sample": g.sample, "failure": msg[:300]}
             for g, msg in report.job_failures[:20]
         ]
         return _clean({
@@ -339,8 +368,8 @@ class Toolbox:
             },
             "confirmed_by_group": groups,
             "job_failures": failures,
-            "unreliable_groups": [f"{g.detector}/{g.sample}" for g in report.groups if g.reliable is False],
-            "unread_groups": [f"{g.detector}/{g.sample}" for g in report.groups if getattr(g, "unread", False)],
+            "unreliable_groups": [_group_name(g) for g in report.groups if g.reliable is False],
+            "unread_groups": [_group_name(g) for g in report.groups if getattr(g, "unread", False)],
         })
 
     def _get_regressions(
@@ -357,6 +386,9 @@ class Toolbox:
         if not groups:
             known = sorted({g.detector for g in report.groups})
             raise ToolError(f"{detector} has no matching run group in the {night} report; detectors: {known}")
+        severity = str(severity).upper()
+        if severity not in _SEVERITIES:
+            raise ToolError(f"severity must be one of {sorted(_SEVERITIES)}")
         wanted = {"ALL_FLAGGED": {"CONFIRMED", "WATCH", "FAILURE"}}.get(severity, {severity})
         rows = [
             v for g in groups for v in g.verdicts
@@ -371,10 +403,7 @@ class Toolbox:
                 "severity": _val(v.severity), "direction": _val(v.direction),
                 "value": _round(v.value), "baseline_median": _round(v.baseline_median),
                 "window": _window(v), "reason": (v.reason or "")[:400],
-                "dashboard": regression_href(
-                    self._page(suite), verdict=v,
-                    base_release=v.last_accepted_run_date, onset_release=v.onset_run_date,
-                ),
+                "dashboard": self._verdict_link(suite, night, v),
             })
             if detail:
                 row.update(_clean({
@@ -519,16 +548,22 @@ class Toolbox:
                 f"no recorded stack for release(s) {missing} on {platform}; the releases "
                 f"benchmarked there, newest first, start {known[:12]}"
             )
-        measured, changes = diff_release_stacks(*packages, *snapshots)
-        if measured:
-            source = "measured stacks: package versions and commits, externals such as Geant4 and ROOT, Geant4 datasets, OS"
+        diff = diff_release_stacks(*packages, *snapshots)
+        if diff.measured:
+            parts = ["package versions and commits", "externals such as Geant4 and ROOT"]
+            parts += [{"datasets": "Geant4 datasets", "os": "the OS"}[c] for c in diff.covered]
+            source = "measured stacks: " + ", ".join(parts)
+            missing_parts = [{"datasets": "Geant4 datasets", "os": "the OS"}[c]
+                             for c in ("datasets", "os") if c not in diff.covered]
+            if missing_parts:
+                source += f" ({' and '.join(missing_parts)} not recorded at both ends, not compared)"
         else:
             uncaptured = [r for r, snap in zip((base_release, head_release), snapshots)
                           if snap is None or not snap.complete]
             source = (f"tracked git commits only: the measured stack of {', '.join(uncaptured)} "
                       "was not captured whole, so versions, externals such as Geant4 and ROOT, "
                       "and datasets were not compared")
-        changes = sorted(changes, key=lambda c: (c.loaded is not True, c.name))
+        changes = sorted(diff.changes, key=lambda c: (c.loaded is not True, c.name))
         rows = [_clean({
             "package": c.name, "kind": c.kind, "before": c.base_value, "after": c.head_value,
             "loaded_by_benchmark": c.loaded, "repo": c.repo_url,
@@ -541,6 +576,7 @@ class Toolbox:
         return _clean({
             "suite": suite, "platform": platform, "base_release": base_release,
             "head_release": head_release, "source": source, "n_changes": len(changes),
+            "not_compared": list(diff.unknown_revisions),
             "changes": rows, "dashboard": self._link(suite, **params),
         })
 
@@ -601,9 +637,11 @@ def _val(x) -> str:
     return getattr(x, "value", x)
 
 
-def _round(x, nd: int = 3):
-    if isinstance(x, float):
-        return round(x, nd)
+def _round(x, digits: int = 4):
+    """*x* to *digits* significant figures: per-event times of a few hundred
+    microseconds keep their value, which fixed decimals would round to zero."""
+    if isinstance(x, float) and math.isfinite(x) and x != 0.0:
+        return float(f"{x:.{digits}g}")
     return x
 
 
@@ -612,9 +650,17 @@ def _pct(x: float | None) -> str | None:
 
 
 def _window(v: MetricVerdict) -> str:
+    """*v*'s change window as the dashboard's ``?window=`` token
+    (:func:`window_token`): ``BASE..ONSET``, run-qualified as
+    ``REL..REL@RUN..RUN`` inside one release, ``..ONSET`` when open."""
     if not v.onset_run_date:
         return "none"
-    return f"{v.last_accepted_run_date or 'open'} -> {v.onset_run_date}"
+    return window_token(v.last_accepted_run_date, v.onset_run_date,
+                        v.last_accepted_run_id, v.onset_run_id)
+
+
+def _group_name(g) -> str:
+    return f"{g.detector}/{g.platform}/{g.sample}"
 
 
 def _clean(d: dict) -> dict:
@@ -653,9 +699,8 @@ def _blame_window(key, window: dict) -> dict:
     entries: list[BlameEntry] = window["entries"]
     row = {
         "sample": key.sample, "platform": key.platform,
-        "release_window": f"{key.base_release or 'open'} -> {key.onset_release}",
-        "run_window": (f"{key.base_run_id} -> {key.onset_run_id}"
-                       if key.base_run_id or key.onset_run_id else None),
+        "window": window_token(key.base_release, key.onset_release,
+                               key.base_run_id, key.onset_run_id),
         "n_regressions": len(verdicts), "n_attributed": len(entries),
         "metrics": dict(Counter(v.metric for v in verdicts).most_common(6)),
         "blame_night": sorted(window["nights"]),

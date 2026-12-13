@@ -100,14 +100,16 @@ def run_turn(
         })
         for call_id, call in zip(ids, completed.tool_calls):
             label = toolbox.label(call.name, _args(call.arguments))
-            if calls_made >= MAX_TOOL_CALLS or chars_read >= MAX_TOOL_CHARS:
-                spent = True
+            if spent:
                 turn.append({"role": "tool", "tool_call_id": call_id, "content": _SPENT})
                 continue
             yield ToolStarted(call_id, call.name, label)
             result, ok = toolbox.run(call.name, call.arguments)
+            result = _clip(result, MAX_TOOL_CHARS - chars_read)
             calls_made += 1
             chars_read += len(result)
+            # Spent as soon as it is reached: the next round must answer.
+            spent = calls_made >= MAX_TOOL_CALLS or chars_read >= MAX_TOOL_CHARS
             yield ToolFinished(call_id, call.name, label, ok)
             turn.append({"role": "tool", "tool_call_id": call_id, "content": result})
 
@@ -130,7 +132,22 @@ def compact_history(history: list[dict]) -> list[dict]:
         if len(starts) < 2:
             break
         kept = kept[starts[1]:]
+    # One question too large on its own keeps its question and answers, and
+    # loses its tool results, largest first, until it fits.
+    for i in sorted((i for i, m in enumerate(kept) if m["role"] == "tool"),
+                    key=lambda i: -len(kept[i]["content"])):
+        if _size(kept) <= MAX_HISTORY_CHARS:
+            break
+        kept[i] = {**kept[i], "content": _DROPPED}
     return kept
+
+
+def _clip(result: str, allowance: int) -> str:
+    """*result* within the question's remaining *allowance* of characters."""
+    if len(result) <= allowance:
+        return result
+    note = " …[cut: this question's lookup budget is spent]"
+    return result[: max(0, allowance - len(note))] + note
 
 
 def _size(messages: list[dict]) -> int:

@@ -16,23 +16,41 @@ looks like.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from datetime import date
 
 import streamlit as st
 
 from sections import SCOPED, SectionScope
+from tabs.reports.stack_changes import (
+    PARAM_FROM,
+    PARAM_REG_ALL,
+    PARAM_REG_CONFIG,
+    PARAM_REG_DETECTOR,
+    PARAM_REG_METRIC,
+    PARAM_REG_ONSET,
+    PARAM_REG_REGION,
+    PARAM_REG_SAMPLE,
+    PARAM_TO,
+)
 
 _KEY = "chat_view"
 
-#: Query parameters reach the model only in these shapes: one token (a night,
-#: a detector, a metric), or for ``view`` a few plain words ("Nightly
-#: Report"). Anyone can put anything in a URL and share the link, so free text
-#: never reaches the prompt.
-_TOKEN = re.compile(r"^[\w.:+\-/]{1,64}$")
+#: Anyone can put anything in a URL and share the link, so a query parameter
+#: reaches the model only when the dashboard reads it — one of these, or the
+#: key of a widget bound to the URL, which is its parameter name — and only as
+#: one token (a night, a metric, a ``?window=`` token such as
+#: ``2026-07-04..2026-07-04@2026-07-02..2026-07-03``), or for ``view`` a few
+#: plain words ("Nightly Report"). Free text never reaches the prompt.
+DASHBOARD_PARAMS = frozenset({
+    "view", "report", "window", "tmetric", "mmetric", "smetric",
+    PARAM_FROM, PARAM_TO, PARAM_REG_DETECTOR, PARAM_REG_SAMPLE, PARAM_REG_CONFIG,
+    PARAM_REG_METRIC, PARAM_REG_REGION, PARAM_REG_ONSET, PARAM_REG_ALL,
+})
+_TOKEN = re.compile(r"^[\w.:+\-/@]{1,64}$")
 _WORDS = re.compile(r"^[A-Za-z][A-Za-z ]{0,29}$")
 _WORD_PARAMS = frozenset({"view"})
-_PARAM_NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_PARAMS = 24
 
 
@@ -53,12 +71,12 @@ class DashboardView:
         return {k: v for k, v in asdict(self).items() if v not in (None, {}, ())}
 
 
-def safe_query(params: dict[str, str]) -> dict[str, str]:
-    """The query parameters fit to show the model (see :data:`_TOKEN`); the
-    section itself (``tab``) is recorded separately."""
+def safe_query(params: dict[str, str], widget_keys: Collection[str] = ()) -> dict[str, str]:
+    """The query parameters fit to show the model (see :data:`DASHBOARD_PARAMS`);
+    the section itself (``tab``) is recorded separately."""
     out = {}
     for name, value in params.items():
-        if name == "tab" or not isinstance(value, str) or not _PARAM_NAME.match(name):
+        if not isinstance(value, str) or not (name in DASHBOARD_PARAMS or name in widget_keys):
             continue
         if _TOKEN.match(value) or (name in _WORD_PARAMS and _WORDS.match(value)):
             out[name] = value
@@ -102,7 +120,10 @@ def record_view(
         release=dim("release", getattr(selection, "stack", None)),
         run=dim("run", getattr(selection, "run", None)),
         window=window,
-        query=safe_query({k: st.query_params.get(k) for k in st.query_params}),
+        query=safe_query(
+            {k: st.query_params.get(k) for k in st.query_params},
+            widget_keys=frozenset(st.session_state.keys()) - {_KEY, "tab"},
+        ),
     )
 
 

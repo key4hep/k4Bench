@@ -28,7 +28,7 @@ import streamlit as st
 from k4bench.blame.models import BlameReport, BlameSchemaError, sidecar_nights
 from k4bench.provenance.diff import (
     ADDED, CHANGED, REMOVED, diff_packages, unchanged_packages, diff_stacks, hash_only_rebuilds,
-    git_comparable_packages, measured_stacks_comparable,
+    git_comparable_pair, measured_stacks_comparable,
 )
 from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import MetricVerdict, NightlyReport
@@ -332,11 +332,12 @@ def snapshot_for_release(
 
 
 def _snapshot(
-    data_url: str, suite: str, platform: str, stack: str, detector: str, sample: str,
+    data_url: str, suite: str, platform: str, stack: str, detector: str, sample: str | None,
 ):
-    snapshot = cached_fetch_stack_snapshot(data_url, suite, detector, platform, stack, sample)
-    if snapshot is not None:
-        return snapshot
+    if sample:
+        snapshot = cached_fetch_stack_snapshot(data_url, suite, detector, platform, stack, sample)
+        if snapshot is not None:
+            return snapshot
     for source in dict.fromkeys([detector, *cached_list_detectors(data_url, suite)]):
         snapshot = cached_fetch_stack_snapshot(data_url, suite, source, platform, stack, None)
         if snapshot is not None:
@@ -442,14 +443,17 @@ def render(
         )
     else:
         # With one uncaptured endpoint only the shared HEAD evidence is comparable.
-        base_head = git_comparable_packages(base, snapshots[0])
-        head_head = git_comparable_packages(head, snapshots[1])
+        base_head, head_head, unknown = git_comparable_pair(base, head, *snapshots)
         provenance_state = _render_diff(
             base_head, head_head, base_release, head_release, span,
         )
         absent = [release for snapshot, release in zip(snapshots, (base_release, head_release))
                   if snapshot is None or not snapshot.complete]
         st.caption(f"Externals were not recorded for {', '.join(absent)}; only git commits are compared.")
+        if unknown:
+            st.caption(
+                f"Not compared, their revision unrecorded at one end: {', '.join(unknown)}."
+            )
     # Independent of the package diff: the reverse view is built from the
     # regression reports, so it renders even when provenance is unavailable. A
     # non-empty span means the *selected range* spans more than one release

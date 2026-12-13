@@ -28,7 +28,8 @@ UNKNOWN was not judged (e.g. an unreliable host or a series still warming up).
 - A confirmed change landed in its window: between the last accepted run and the onset \
 run. Across releases that is a release window. Inside one release it is a run window: \
 the Key4hep stack did not change, so blame can name only k4Bench's own commits, though \
-the host or the inputs may also have changed.
+the host or the inputs may also have changed. Windows are written as the dashboard \
+writes them: BASE..ONSET between releases, REL..REL@RUN..RUN for runs inside one release.
 - UP and DOWN are only the sign of the change. Less time or memory is usually \
 welcome, but the report flags both directions.
 - Blame proposes the pull requests that landed inside a window, in the Key4hep \

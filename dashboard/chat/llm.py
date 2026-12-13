@@ -43,6 +43,8 @@ READ_TIMEOUT = 30
 #: Cooldown after a model's first failure; doubled per further failure in a row.
 BASE_COOLDOWN = 300.0
 MAX_COOLDOWN = 3600.0
+#: Pause after a rate limit, which says the model is up but busy.
+BUSY_COOLDOWN = 60.0
 #: How long the gateway's model listing is trusted.
 LISTING_TTL = 600.0
 MAX_TOKENS = 8192
@@ -113,14 +115,17 @@ class _Health:
 @dataclass
 class ModelRouter:
     url: str
-    api_key: str
+    api_key: str = field(repr=False)
     models: tuple[str, ...]
-    session: requests.Session = field(default_factory=requests.Session)
+    #: A session for every call, for tests; by default each thread has its own,
+    #: since one router serves every viewer and a session is not thread-safe.
+    session: requests.Session | None = None
     clock: Callable[[], float] = time.monotonic
     _health: dict[str, _Health] = field(init=False, repr=False)
     _listed: frozenset[str] | None = field(default=None, init=False, repr=False)
     _listed_at: float = field(default=-math.inf, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _local: threading.local = field(default_factory=threading.local, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self.models:
@@ -168,7 +173,7 @@ class ModelRouter:
                 return self._listed
             self._listed_at = now
         try:
-            resp = self.session.get(
+            resp = self._session().get(
                 f"{self.url}/models", timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
@@ -181,16 +186,26 @@ class ModelRouter:
             self._listed = listed or None
         return self._listed
 
+    def _session(self) -> requests.Session:
+        if self.session is not None:
+            return self.session
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._local.session = requests.Session()
+        return session
+
     def _failed(self, model: str, exc: _CallFailed) -> None:
         if exc.kind == REJECTED:
             _log.info("chat: %s rejected the request (%s)", model, exc)
             return
         with self._lock:
             h = self._health[model]
-            h.failures += 1
-            cooldown = min(BASE_COOLDOWN * 2 ** (h.failures - 1), MAX_COOLDOWN)
             if exc.kind == BUSY:
-                cooldown = min(cooldown, 60.0)
+                # A rate limit says the model is up: a flat pause, no strike.
+                cooldown = BUSY_COOLDOWN
+            else:
+                h.failures += 1
+                cooldown = min(BASE_COOLDOWN * 2 ** min(h.failures - 1, 6), MAX_COOLDOWN)
             h.down_until = self.clock() + cooldown
         _log.warning("chat: %s failed (%s); skipped for %.0f s", model, exc, cooldown)
 
@@ -260,7 +275,7 @@ class ModelRouter:
             body["tools"] = tools
             body["tool_choice"] = tool_choice
         try:
-            resp = self.session.post(
+            resp = self._session().post(
                 f"{self.url}/chat/completions", json=body, stream=True,
                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -269,11 +284,11 @@ class ModelRouter:
             raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
         with resp:
             if resp.status_code != 200:
-                kind = (
-                    REJECTED if resp.status_code in _REQUEST_STATUSES
-                    else BUSY if resp.status_code == 429 else DOWN
+                # A prefix only: a proxy's error page can be large.
+                body = next(resp.iter_content(1024), b"").decode("utf-8", errors="replace")
+                raise _CallFailed(
+                    f"HTTP {resp.status_code}: {body[:200]}", kind=_kind(resp.status_code),
                 )
-                raise _CallFailed(f"HTTP {resp.status_code}: {resp.text[:200]}", kind=kind)
             finished = False
             try:
                 for line in resp.iter_lines(decode_unicode=True):
@@ -288,7 +303,7 @@ class ModelRouter:
                     except ValueError:
                         continue
                     if chunk.get("error"):
-                        raise _CallFailed(str(chunk["error"])[:300])
+                        raise _CallFailed(str(chunk["error"])[:300], kind=_error_kind(chunk["error"]))
                     for choice in chunk.get("choices") or []:
                         delta = choice.get("delta") or {}
                         if delta.get("content"):
@@ -302,3 +317,26 @@ class ModelRouter:
                 raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
             if not finished:
                 raise _CallFailed("the stream ended before the reply finished")
+
+
+def _kind(status: int | None) -> str:
+    """How an HTTP status judges a call (see the module docstring)."""
+    if status in _REQUEST_STATUSES:
+        return REJECTED
+    return BUSY if status == 429 else DOWN
+
+
+def _error_kind(error: object) -> str:
+    """How an error sent inside the stream judges the call: by its status code
+    when it carries one, else by its OpenAI-style type, as an HTTP error would."""
+    if isinstance(error, dict):
+        try:
+            return _kind(int(error.get("code")))
+        except (TypeError, ValueError):
+            pass
+        kind = str(error.get("type") or "")
+        if kind in ("invalid_request_error", "context_length_exceeded"):
+            return REJECTED
+        if kind in ("rate_limit_error", "rate_limit_exceeded"):
+            return BUSY
+    return DOWN

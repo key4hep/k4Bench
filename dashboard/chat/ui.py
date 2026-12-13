@@ -136,7 +136,7 @@ def _panel(config: Config) -> None:
     title, reset, close = st.columns([6, 1, 1], vertical_alignment="center", gap="small")
     title.markdown("#### Ask k4Bench")
     reset.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
-                 on_click=_reset, help="New chat", disabled=not transcript)
+                 on_click=_reset, help="New chat")
     close.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
                  on_click=_set_open, args=(False,), help="Close")
     view = current_view()
@@ -186,6 +186,10 @@ def _reset() -> None:
 
 
 def _answer(config: Config, chat: ChatConfig, question: str) -> None:
+    # The input's own limit is the browser's; the server checks it again.
+    if len(question) > MAX_QUESTION_CHARS:
+        st.warning(f"Please keep questions under {MAX_QUESTION_CHARS} characters.")
+        return
     refusal = _limiter(chat.per_client_hourly, chat.global_hourly).allow(_client_id())
     if refusal:
         st.warning(refusal, icon=":material/hourglass_top:")

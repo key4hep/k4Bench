@@ -169,26 +169,37 @@ def test_two_complete_captures_are_compared_whole():
     from k4bench.provenance.diff import diff_release_stacks
 
     old = {**_OLD, "ROOT": {"version": "6.40.04", "hash": "y"}}
-    measured, changes = diff_release_stacks(old, _NEW, _snap(old, True), _snap(_NEW, True))
+    diff = diff_release_stacks(old, _NEW, _snap(old, True), _snap(_NEW, True))
 
-    assert measured
-    assert {(c.name, c.base_value, c.head_value) for c in changes} >= {("ROOT", "6.40.04", "6.42.00")}
+    assert diff.measured and diff.covered == ("os",)
+    assert {(c.name, c.base_value, c.head_value) for c in diff.changes} >= {("ROOT", "6.40.04", "6.42.00")}
 
 
 def test_an_incomplete_capture_compares_only_git_commits():
     from k4bench.provenance.diff import diff_release_stacks
 
-    measured, changes = diff_release_stacks(_OLD, _NEW, _snap(_OLD, False), _snap(_NEW, True))
+    diff = diff_release_stacks(_OLD, _NEW, _snap(_OLD, False), _snap(_NEW, True))
 
     # The older capture never recorded ROOT: it must not read as added.
-    assert not measured
-    assert [c.name for c in changes] == ["k4geo"]
+    assert not diff.measured
+    assert [c.name for c in diff.changes] == ["k4geo"]
 
 
 def test_a_missing_capture_compares_only_git_commits():
     from k4bench.provenance.diff import diff_release_stacks, measured_stacks_comparable
 
     assert not measured_stacks_comparable(None, _snap(_NEW, True))
-    measured, changes = diff_release_stacks(_OLD, _NEW, None, _snap(_NEW, True))
+    diff = diff_release_stacks(_OLD, _NEW, None, _snap(_NEW, True))
 
-    assert not measured and [c.name for c in changes] == ["k4geo"]
+    assert not diff.measured and [c.name for c in diff.changes] == ["k4geo"]
+
+
+def test_a_revision_unknown_at_one_end_is_not_compared_rather_than_removed():
+    """The second review's case: k4geo is in both stacks, its commit unknown
+    in the newer one, so it is neither removed nor unchanged: not compared."""
+    from k4bench.provenance.diff import diff_release_stacks
+
+    new = {"k4geo": {"version": "HEAD"}, "ROOT": {"version": "6.42.00"}}
+    diff = diff_release_stacks(_OLD, new, _snap(_OLD, False), _snap(new, True))
+
+    assert diff.changes == [] and diff.unknown_revisions == ("k4geo",)
