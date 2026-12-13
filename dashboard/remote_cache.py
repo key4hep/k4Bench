@@ -274,6 +274,23 @@ def cached_fetch_reports(
     return _keep_complete(_fetch_reports, base_url, suite, dates)
 
 
+@st.cache_data(show_spinner=False, ttl=600, max_entries=256)
+def cached_list_store_dir(base_url: str, path: str) -> tuple[list[str], list[str]]:
+    """Cached :func:`k4bench.remote.list_store_dir`; raises, uncached, when the
+    listing did not answer."""
+    from k4bench.remote import list_store_dir
+    return list_store_dir(base_url, path)
+
+
+@st.cache_data(show_spinner=False, ttl=600, max_entries=4)
+def cached_fetch_store_file(base_url: str, path: str, max_bytes: int) -> tuple[bytes, bool]:
+    """Cached :func:`k4bench.remote.fetch_store_file`; raises, uncached, on a
+    failed read. Few entries: a read can be the chat's whole 16 MB cap, and
+    the pod's memory is shared with every parsed report."""
+    from k4bench.remote import fetch_store_file
+    return fetch_store_file(base_url, path, max_bytes=max_bytes)
+
+
 @st.cache_data(show_spinner="Listing runs...", ttl=600)
 def cached_list_runs(
     base_url: str, suite: str, detector: str, platform: str, stack: str, sample: str,

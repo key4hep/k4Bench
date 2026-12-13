@@ -25,9 +25,10 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from k4bench.blame.models import BlameReport, BlameSchemaError
+from k4bench.blame.models import BlameReport, BlameSchemaError, sidecar_nights
 from k4bench.provenance.diff import (
     ADDED, CHANGED, REMOVED, diff_packages, unchanged_packages, diff_stacks, hash_only_rebuilds,
+    git_comparable_pair, measured_stacks_comparable,
 )
 from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import MetricVerdict, NightlyReport
@@ -312,24 +313,36 @@ def packages_for_release(
     return _packages(data_url, suite, platform, stack_dir(release))
 
 
-def _snapshot(
-    data_url: str, suite: str, platform: str, stack: str, detector: str, sample: str,
-):
-    snapshot = cached_fetch_stack_snapshot(data_url, suite, detector, platform, stack, sample)
-    if snapshot is not None:
-        return snapshot
-    for source in dict.fromkeys([detector, *cached_list_detectors(data_url, suite)]):
+def snapshot_for_release(
+    data_url: str, suite: str, platform: str, release: str,
+    detector: str | None = None, sample: str | None = None,
+) -> StackSnapshot | None:
+    """The measured stack of a bare release tag on *platform*: *detector*'s
+    (and *sample*'s) when given, which knows what that benchmark loads, else
+    the first of *suite*'s detectors that recorded one. The public counterpart
+    of :func:`packages_for_release` for the measured stack."""
+    stack = stack_dir(release)
+    if detector:
+        return _snapshot(data_url, suite, platform, stack, detector, sample)
+    for source in cached_list_detectors(data_url, suite):
         snapshot = cached_fetch_stack_snapshot(data_url, suite, source, platform, stack, None)
         if snapshot is not None:
             return snapshot
     return None
 
 
-def _git_packages(packages: dict, snapshot: StackSnapshot | None) -> dict:
-    """The tracked git packages comparable with an uncaptured endpoint."""
-    if snapshot is not None and snapshot.complete:
-        packages = {name: p for name, p in packages.items() if p.get("version") == "HEAD"}
-    return {name: p for name, p in packages.items() if p.get("commit")}
+def _snapshot(
+    data_url: str, suite: str, platform: str, stack: str, detector: str, sample: str | None,
+):
+    if sample:
+        snapshot = cached_fetch_stack_snapshot(data_url, suite, detector, platform, stack, sample)
+        if snapshot is not None:
+            return snapshot
+    for source in dict.fromkeys([detector, *cached_list_detectors(data_url, suite)]):
+        snapshot = cached_fetch_stack_snapshot(data_url, suite, source, platform, stack, None)
+        if snapshot is not None:
+            return snapshot
+    return None
 
 
 def render(
@@ -423,17 +436,16 @@ def render(
             "regressions with onset in this range are still listed below.",
             icon="❔",
         )
-    elif all(snapshot is not None and snapshot.complete for snapshot in snapshots):
+    elif measured_stacks_comparable(*snapshots):
         provenance_state = _render_snapshot_diff(
             *snapshots, base_release, head_release, span,
             scope=f"{SUITE_PROGRAMS[suite]} · {detector} · {pretty_sample(sample)}",
         )
     else:
         # With one uncaptured endpoint only the shared HEAD evidence is comparable.
-        base_head = _git_packages(base, snapshots[0])
-        head_head = _git_packages(head, snapshots[1])
+        base_head, head_head, unknown = git_comparable_pair(base, head, *snapshots)
         provenance_state = _render_diff(
-            base_head, head_head, base_release, head_release, span,
+            base_head, head_head, base_release, head_release, span, unknown=unknown,
         )
         absent = [release for snapshot, release in zip(snapshots, (base_release, head_release))
                   if snapshot is None or not snapshot.complete]
@@ -749,10 +761,7 @@ def _blame_for_verdict(
     remains a safe fallback. A sidecar is accepted only when ``entry_for``
     matches both the series identity and exact blame window.
     """
-    nights = dict.fromkeys(filter(None, (
-        verdict.first_confirmed_run_id, verdict.run_id,
-    )))
-    for night in nights:
+    for night in sidecar_nights(verdict):
         raw = cached_fetch_blame(data_url, suite, night)
         if not raw:
             continue
@@ -796,12 +805,26 @@ def _render_summary(
 
 
 def _render_diff(
-    base: dict, head: dict, base_release: str, head_release: str, span: str
-) -> Literal["changed", "identical"]:
+    base: dict, head: dict, base_release: str, head_release: str, span: str,
+    *, unknown: tuple[str, ...] = (),
+) -> Literal["changed", "identical", "unavailable"]:
+    """The git-commit diff. *unknown* names packages both ends hold whose
+    revision one end did not record: they were left out, so finding no change
+    among the rest is no evidence that the stacks are identical."""
     changes = diff_packages(base, head)
     same = unchanged_packages(base, head)
     _render_summary(len(changes), len(same), base_release, head_release, span)
+    if unknown:
+        st.caption(f"Not compared, their revision unrecorded at one end: {', '.join(unknown)}.")
 
+    if not changes and unknown:
+        st.info(
+            f"**No change among the {len(same)} tracked packages that could be compared**, but "
+            f"{_plural(len(unknown), 'package')} could not be: this does not show the releases "
+            "are identical.",
+            icon="❔",
+        )
+        return "unavailable"
     if not changes:
         # Not "nothing found" but identical endpoint commits — an answer rather
         # than a blank. Across a cumulative range, do not overclaim: a package

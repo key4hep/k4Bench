@@ -34,6 +34,15 @@ spec:
             # srcdoc iframe, which has no base to resolve a relative URL against.
             - name: K4BENCH_DASHBOARD_URL
               value: "https://k4bench-dashboard.app.cern.ch"
+            # The chat's CERN AI Gateway key, from a secret created by hand
+            # (see docs/user-guide/features/dashboard.md, Deployment). Optional:
+            # without the secret the dashboard runs without the chat.
+            - name: K4BENCH_CHAT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: k4bench-chat
+                  key: api-key
+                  optional: true
           resources:
             requests:
               memory: "256Mi"

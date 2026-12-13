@@ -291,11 +291,13 @@ def regression_href(
     quietly select the wrong step is worse than the unpinned one. Also ``None``
     for a window measured across a platform migration or a detector version
     switch: Stack Changes compares two releases of one series, and the base
-    release is not in this one.
+    release is not in this one. And ``None`` for a window inside one release,
+    which has no two releases to compare: :func:`window_href` lands on it.
     """
     if (
         verdict.base_platform != verdict.onset_run_platform
         or verdict.spans_detector_switch
+        or (base_release is not None and base_release == onset_release)
     ):
         return None
     base = stack_changes_href(

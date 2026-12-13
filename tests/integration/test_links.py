@@ -73,6 +73,7 @@ ALL_LINKS = _collect_links()
 #: currently broken on their side, not for links that are actually dead.
 _SKIPPED_LINKS = {
     "https://zenodo.org/badge/1229933191.svg": "Zenodo badge endpoint returns 403 (server-side issue)",
+    "https://aigw.cern.ch/v1": "CERN AI Gateway API: CERN network only, and needs a key",
 }
 
 

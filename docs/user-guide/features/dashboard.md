@@ -1189,6 +1189,67 @@ explained by its first FATAL message, crash or k4run error, and the component
 that printed it. Below the log, **Job options** shows the configuration's resolved
 properties, filterable and downloadable.
 
+## Ask k4Bench (AI chat)
+
+Every page has a round chat button at its bottom right. It opens a small chat
+window over the page, which stays usable, and answers questions about
+k4Bench's data: why a night flagged regressions, whether a change is real or
+noise, which pull request most likely caused it, what changed in the stack
+between two releases, or what the page beside it shows. An answer streams into
+the window under a collapsible **N data lookups** line listing what it read,
+links the dashboard views and pull requests it relied on, and names the model
+that wrote it. Answers are written by a language model and can be wrong; the
+links are there to check them.
+
+The model answers through read-only tools, never from memory:
+
+| Tool | Reads |
+| --- | --- |
+| `get_current_view` | the page, section, detector, platform, sample, release, run, trend window and URL parameters the viewer has open |
+| `list_report_nights`, `get_night_summary` | the nightly reports |
+| `get_regressions` | flagged metrics with their change windows, history, and region or component deltas |
+| `get_metric_history` | one metric across the last nights' reports, one series per platform, since each platform has its own baseline |
+| `get_blame` | each confirmed regression joined to the blame entry for its exact window, grouped as blame ranks them (a window inside one release keeps its run window): the real-or-noise assessment and the candidates in blame's own order, or none named when blame withheld its ranking |
+| `get_stack_changes` | the stack diff between two releases, chosen as the Stack Changes view chooses it: whole measured stacks, externals such as Geant4 and ROOT included, only when both ends were captured completely, else only the git commits both ends recorded; it says which parts were compared, and lists a package whose revision one end did not record as not compared rather than as added or removed, and then never calls the releases identical (the Stack Changes view does the same) |
+| `browse_store`, `read_store_file` | any directory or file of the store: a slice of a JSON file, the lines of a log containing some text, the head of a CSV |
+
+The tools read through the pages' own caches and reuse the pages' own rules for
+reading the data, so the chat never sees different data from the page beside
+it, or reads it differently. Each page records what it drew once it has drawn
+it, and every question carries that view as data; only the dashboard's own URL
+parameters reach the model, and only as single values, never as free text. Each
+regression an answer cites links to the view that shows it: its Stack Changes
+diff, or for a change inside one release, the Regressions view on that exact
+run window.
+
+**Models.** The chat talks to CERN's AI Gateway, an OpenAI-compatible endpoint
+reachable from the CERN network, and tries `K4BENCH_CHAT_MODELS` in order. A
+model that fails (refused, unreachable, silent for 30 s, an error status, or a
+reply that stops before it finishes) is skipped by every session for 5
+minutes, doubling while it keeps failing up to an hour, and the question moves
+to the next model; a model the gateway no longer lists is skipped without a
+call. A failure that belongs to the question rather than the model (the
+gateway rejecting the conversation, or a reply running into the output limit)
+moves the question to the next model without affecting anyone else's. The default order was measured on
+2026-12-13 by having each of the gateway's models answer a real night's "why"
+question through these tools, ranked on naming the right pull request, calling
+noise noise and inventing nothing, then on speed. The models that failed are
+not in it.
+
+**Limits.** The dashboard needs no login, so the chat answers at most
+`K4BENCH_CHAT_PER_CLIENT_HOURLY` questions per client address and
+`K4BENCH_CHAT_GLOBAL_HOURLY` in total per hour (kept outside Streamlit's caches,
+so **Refresh Data** does not reset them), declines questions that are not
+about k4Bench, and takes questions of up to 2000 characters. One question may
+make at most 12 data lookups reading at most 80,000 characters before it must
+answer, and a log is searched for plain text only, so no question can tie up
+the dashboard; a conversation keeps its last six questions, trimmed to a fixed
+size. Questions, and
+the data the tools return for them, are sent to the AI Gateway to be answered.
+Without `K4BENCH_CHAT_API_KEY`, or with `K4BENCH_CHAT_ENABLED=0`, there is no
+chat button. Reading a local directory there is no store to read, so no chat
+either.
+
 ## Running the dashboard locally
 
 You can point the dashboard at either a local directory or the remote WebEOS
@@ -1201,6 +1262,12 @@ endpoint, via environment variables read by
 | `K4BENCH_DATA_URL` | *(unset)* | WebEOS base URL; when set, overrides local reads |
 | `K4BENCH_CACHE_DIR` | `$TMPDIR/k4bench_cache` | on-disk cache for downloaded runs |
 | `K4BENCH_DASHBOARD_URL` | `https://k4bench-dashboard.app.cern.ch` | this deployment's own public URL; the Overview tab's **Nightly Report** view needs it because the embedded mail's deep links must be absolute |
+| `K4BENCH_CHAT_API_KEY` | *(unset)* | CERN AI Gateway key; the chat is shown only with one |
+| `K4BENCH_CHAT_MODELS` | `glm-5.3-flash-int4,qwen3.8-27b-fp16,qwen3.8-flash-next-int4` | the chat's models, best first |
+| `K4BENCH_CHAT_URL` | `https://aigw.cern.ch/v1` | the chat's OpenAI-compatible endpoint |
+| `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `30` | questions one client address may ask per hour |
+| `K4BENCH_CHAT_GLOBAL_HOURLY` | `300` | questions answered per hour across all clients |
+| `K4BENCH_CHAT_ENABLED` | `1` | `0` hides the chat whatever else is set |
 
 === "Against your own runs"
 
@@ -1259,3 +1326,14 @@ and deployed to CERN's OpenShift PaaS via `openshift/` manifests
 (Deployment/Service/Route) by the `deploy-dashboard.yml` workflow. The full
 deployment path is in
 [Architecture → data flow](../../architecture/data-flow.md#deployment).
+
+The chat's AI Gateway key is an OpenShift secret, created once by hand in the
+`k4bench` project:
+
+```bash
+oc create secret generic k4bench-chat --from-literal=api-key=<key>
+```
+
+The Deployment reads it as `K4BENCH_CHAT_API_KEY` and runs without the chat
+while the secret is absent. Deleting the secret and restarting the pod, or
+setting `K4BENCH_CHAT_ENABLED=0`, takes the chat down.

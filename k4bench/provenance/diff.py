@@ -227,3 +227,94 @@ def hash_only_rebuilds(base: StackSnapshot, head: StackSnapshot) -> int:
         if _code_changed(before, after) is False:
             count += 1
     return count
+
+
+def measured_stacks_comparable(base: StackSnapshot | None, head: StackSnapshot | None) -> bool:
+    """Whether two releases' measured stacks can be compared whole: both
+    captured, and completely. An incomplete capture holds only the tracked git
+    packages, so diffing it whole against a complete one would report every
+    external it lacks as added or removed."""
+    return base is not None and head is not None and base.complete and head.complete
+
+
+def git_comparable_packages(packages: dict, snapshot: StackSnapshot | None) -> dict:
+    """The tracked git packages of *packages* comparable with an endpoint whose
+    stack was not captured whole: those with a recorded commit, and of a
+    complete capture only its ``HEAD`` packages, which are all the other end
+    recorded."""
+    if snapshot is not None and snapshot.complete:
+        packages = {name: p for name, p in packages.items() if p.get("version") == "HEAD"}
+    return {name: p for name, p in packages.items() if p.get("commit")}
+
+
+def git_comparable_pair(
+    base_packages: dict, head_packages: dict,
+    base_snapshot: StackSnapshot | None, head_snapshot: StackSnapshot | None,
+) -> tuple[dict, dict, tuple[str, ...]]:
+    """Both ends' :func:`git_comparable_packages`, and the packages left out of
+    them: those each end holds but one did not record a comparable revision
+    for. Without that split a package present at both ends, its revision
+    unknown at one, would read as added or removed."""
+    base = git_comparable_packages(base_packages, base_snapshot)
+    head = git_comparable_packages(head_packages, head_snapshot)
+    in_base = {package_key(n) for n in base_packages}
+    in_head = {package_key(n) for n in head_packages}
+    base_keys = {package_key(n) for n in base}
+    head_keys = {package_key(n) for n in head}
+    head_by_key = {package_key(n): p for n, p in head_packages.items()}
+    unknown = sorted(
+        [n for n in base if package_key(n) in in_head and package_key(n) not in head_keys]
+        + [n for n in head if package_key(n) in in_base and package_key(n) not in base_keys]
+        # A tracked (HEAD) package neither end recorded a commit for.
+        + [n for n, p in base_packages.items()
+           if p.get("version") == "HEAD" and not p.get("commit")
+           and (h := head_by_key.get(package_key(n))) is not None
+           and h.get("version") == "HEAD" and not h.get("commit")]
+    )
+    dropped = {package_key(n) for n in unknown}
+    return (
+        {n: p for n, p in base.items() if package_key(n) not in dropped},
+        {n: p for n, p in head.items() if package_key(n) not in dropped},
+        tuple(unknown),
+    )
+
+
+@dataclass(frozen=True)
+class ReleaseStackDiff:
+    """What :func:`diff_release_stacks` compared, and what it found."""
+
+    #: Whether the whole measured stacks were compared, rather than git commits only.
+    measured: bool
+    changes: list[PackageChange]
+    #: Packages both ends hold whose revision one end did not record: not
+    #: compared. With any, an empty :attr:`changes` does not mean identical.
+    unknown_revisions: tuple[str, ...] = ()
+    #: Of a measured comparison, the parts both ends recorded besides the
+    #: packages: ``"datasets"`` (Geant4's) and ``"os"``.
+    covered: tuple[str, ...] = ()
+
+
+def diff_release_stacks(
+    base_packages: dict, head_packages: dict,
+    base_snapshot: StackSnapshot | None, head_snapshot: StackSnapshot | None,
+) -> ReleaseStackDiff:
+    """The changes between two releases, as the Stack Changes view reads them:
+    the whole measured stacks when :func:`measured_stacks_comparable`, else
+    only the tracked git commits both ends recorded (:func:`git_comparable_pair`)."""
+    if measured_stacks_comparable(base_snapshot, head_snapshot):
+        covered = tuple(name for name, recorded in (
+            ("datasets", base_snapshot.datasets is not None and head_snapshot.datasets is not None),
+            ("os", bool(base_snapshot.os and head_snapshot.os)),
+        ) if recorded)
+        unknown = tuple(sorted(
+            name for name, before, after in _paired(base_snapshot.packages, head_snapshot.packages)
+            if before is not None and after is not None and _code_changed(before, after) is None
+        ))
+        return ReleaseStackDiff(
+            True, diff_stacks(base_snapshot, head_snapshot),
+            unknown_revisions=unknown, covered=covered,
+        )
+    base, head, unknown = git_comparable_pair(
+        base_packages, head_packages, base_snapshot, head_snapshot,
+    )
+    return ReleaseStackDiff(False, diff_packages(base, head), unknown_revisions=unknown)
