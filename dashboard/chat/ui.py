@@ -146,7 +146,7 @@ def _panel(config: Config) -> None:
         "Ask about a regression, a night, a release…", max_chars=MAX_QUESTION_CHARS,
         key="k4b_chat_input",
     ) or st.session_state.pop(_PENDING, None)
-    st.caption("AI answers via CERN's AI Gateway · can be wrong")
+    st.caption("AI answers can be wrong, use with caution · Created by Joshua Falco Beirer")
     if question:
         intro.empty()
         with live:
