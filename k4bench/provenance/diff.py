@@ -280,7 +280,8 @@ class ReleaseStackDiff:
     #: Whether the whole measured stacks were compared, rather than git commits only.
     measured: bool
     changes: list[PackageChange]
-    #: Packages both ends hold whose revision one end did not record: not compared.
+    #: Packages both ends hold whose revision one end did not record: not
+    #: compared. With any, an empty :attr:`changes` does not mean identical.
     unknown_revisions: tuple[str, ...] = ()
     #: Of a measured comparison, the parts both ends recorded besides the
     #: packages: ``"datasets"`` (Geant4's) and ``"os"``.
@@ -299,7 +300,14 @@ def diff_release_stacks(
             ("datasets", base_snapshot.datasets is not None and head_snapshot.datasets is not None),
             ("os", bool(base_snapshot.os and head_snapshot.os)),
         ) if recorded)
-        return ReleaseStackDiff(True, diff_stacks(base_snapshot, head_snapshot), covered=covered)
+        unknown = tuple(sorted(
+            name for name, before, after in _paired(base_snapshot.packages, head_snapshot.packages)
+            if before is not None and after is not None and _code_changed(before, after) is None
+        ))
+        return ReleaseStackDiff(
+            True, diff_stacks(base_snapshot, head_snapshot),
+            unknown_revisions=unknown, covered=covered,
+        )
     base, head, unknown = git_comparable_pair(
         base_packages, head_packages, base_snapshot, head_snapshot,
     )

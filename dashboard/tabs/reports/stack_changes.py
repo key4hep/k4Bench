@@ -445,15 +445,11 @@ def render(
         # With one uncaptured endpoint only the shared HEAD evidence is comparable.
         base_head, head_head, unknown = git_comparable_pair(base, head, *snapshots)
         provenance_state = _render_diff(
-            base_head, head_head, base_release, head_release, span,
+            base_head, head_head, base_release, head_release, span, unknown=unknown,
         )
         absent = [release for snapshot, release in zip(snapshots, (base_release, head_release))
                   if snapshot is None or not snapshot.complete]
         st.caption(f"Externals were not recorded for {', '.join(absent)}; only git commits are compared.")
-        if unknown:
-            st.caption(
-                f"Not compared, their revision unrecorded at one end: {', '.join(unknown)}."
-            )
     # Independent of the package diff: the reverse view is built from the
     # regression reports, so it renders even when provenance is unavailable. A
     # non-empty span means the *selected range* spans more than one release
@@ -809,12 +805,26 @@ def _render_summary(
 
 
 def _render_diff(
-    base: dict, head: dict, base_release: str, head_release: str, span: str
-) -> Literal["changed", "identical"]:
+    base: dict, head: dict, base_release: str, head_release: str, span: str,
+    *, unknown: tuple[str, ...] = (),
+) -> Literal["changed", "identical", "unavailable"]:
+    """The git-commit diff. *unknown* names packages both ends hold whose
+    revision one end did not record: they were left out, so finding no change
+    among the rest is no evidence that the stacks are identical."""
     changes = diff_packages(base, head)
     same = unchanged_packages(base, head)
     _render_summary(len(changes), len(same), base_release, head_release, span)
+    if unknown:
+        st.caption(f"Not compared, their revision unrecorded at one end: {', '.join(unknown)}.")
 
+    if not changes and unknown:
+        st.info(
+            f"**No change among the {len(same)} tracked packages that could be compared**, but "
+            f"{_plural(len(unknown), 'package')} could not be: this does not show the releases "
+            "are identical.",
+            icon="❔",
+        )
+        return "unavailable"
     if not changes:
         # Not "nothing found" but identical endpoint commits — an answer rather
         # than a blank. Across a cumulative range, do not overclaim: a package

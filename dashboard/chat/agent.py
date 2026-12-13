@@ -35,6 +35,7 @@ MAX_HISTORY_CHARS = 60_000
 
 _SPENT = json.dumps({"error": "This question's lookup budget is spent: answer with what you have."})
 _DROPPED = "(earlier tool result dropped; call the tool again if needed)"
+_SHORTENED = " …[shortened]"
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,16 @@ def compact_history(history: list[dict]) -> list[dict]:
         if _size(kept) <= MAX_HISTORY_CHARS:
             break
         kept[i] = {**kept[i], "content": _DROPPED}
+    # Its assistant messages alone can still be too long: shorten them too.
+    for i in sorted((i for i, m in enumerate(kept)
+                     if m["role"] == "assistant" and isinstance(m.get("content"), str)),
+                    key=lambda i: -len(kept[i]["content"])):
+        if _size(kept) <= MAX_HISTORY_CHARS:
+            break
+        excess = _size(kept) - MAX_HISTORY_CHARS
+        text = kept[i]["content"]
+        keep = max(0, len(text) - excess - len(_SHORTENED))
+        kept[i] = {**kept[i], "content": text[:keep] + _SHORTENED}
     return kept
 
 
@@ -147,7 +158,9 @@ def _clip(result: str, allowance: int) -> str:
     if len(result) <= allowance:
         return result
     note = " …[cut: this question's lookup budget is spent]"
-    return result[: max(0, allowance - len(note))] + note
+    if allowance <= len(note):
+        return note[:max(0, allowance)]
+    return result[: allowance - len(note)] + note
 
 
 def _size(messages: list[dict]) -> int:

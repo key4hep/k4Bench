@@ -1190,3 +1190,71 @@ def test_a_window_inside_one_release_has_no_stack_changes_link():
                            base_release="2026-07-04", onset_release="2026-07-04") is None
     assert "tab=Stack+Changes" in regression_href(
         "https://dash", verdict=across, base_release="2026-09-23", onset_release="2026-09-24")
+
+
+def test_the_chat_warns_when_an_empty_stack_diff_proves_nothing():
+    from k4bench.provenance.stack import StackSnapshot
+
+    tools, store = _tools()
+    snaps = {
+        "2026-09-23": StackSnapshot({"k4geo": {"version": "HEAD", "commit": "a"}}, complete=True),
+        "2026-09-24": StackSnapshot({"k4geo": {"version": "HEAD"}}, complete=True),
+    }
+    store.stack = lambda suite, platform, release, detector, sample: snaps.get(release)
+
+    out, _ = _call(tools, "get_stack_changes", suite="sim", platform="x86_64-el9-gcc16-opt",
+                   base_release="2026-09-23", head_release="2026-09-24")
+
+    assert out["n_changes"] == 0 and out["not_compared"] == ["k4geo"]
+    assert "does not show the stacks are identical" in out["source"]
+
+
+def test_a_same_release_link_opens_its_release_and_report_like_the_email():
+    """The Regressions tab offers report nights from the sidebar's release, so
+    the link carries the group's release as the email's does."""
+    from urllib.parse import parse_qs, urlsplit
+
+    tools, store = _tools()
+    group = store.reports["2026-09-25"].groups[0]
+    group.verdicts[:] = [dataclasses.replace(
+        _verdict("wall_time_s", run_date="2026-07-04", onset="2026-07-04", last="2026-07-04"),
+        last_accepted_run_id="2026-07-02", onset_run_id="2026-07-03",
+    )]
+
+    out, _ = _call(tools, "get_regressions", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+
+    query = parse_qs(urlsplit(out["verdicts"][0]["dashboard"]).query)
+    assert query["stack"] == [group.k4h_release] and query["report"] == ["2026-09-25"]
+    assert query["tab"] == ["Regressions"]
+
+
+def test_an_unreadable_error_body_still_fails_over():
+    class _Dropping(_Reply):
+        def iter_content(self, size):
+            raise requests.ConnectionError("dropped while reading the error page")
+
+    router, _ = _router({"best": [_Dropping(status=503)], "next": [_text("x")]})
+
+    events = _drain(router)
+
+    assert events[-1].model == "next"
+    assert router.status()["best"].startswith("down for")
+
+
+def test_a_budget_nearly_spent_cuts_to_the_allowance_exactly():
+    assert chat_agent._clip("x" * 100, 10) == " …[cut: th"
+    assert len(chat_agent._clip("x" * 100, 60)) == 60
+    assert chat_agent._clip("short", 10) == "short"
+
+
+def test_long_answers_alone_are_shortened_to_fit_the_history():
+    history = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a" * 50_000, "tool_calls": []},
+        {"role": "assistant", "content": "b" * 30_000},
+    ]
+
+    kept = compact_history(history)
+
+    assert chat_agent._size(kept) <= chat_agent.MAX_HISTORY_CHARS
+    assert kept[0]["content"] == "q" and kept[1]["content"].endswith("…[shortened]")

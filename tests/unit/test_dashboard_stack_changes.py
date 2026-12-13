@@ -1441,3 +1441,26 @@ def test_stack_changes_distinguishes_unknown_loads_from_known_unloaded_changes(u
     else:
         assert "No changes in packages known to be loaded" in messages
         assert "not loaded by this benchmark" in at.expander[0].label
+
+
+def test_a_revision_unrecorded_at_one_end_is_no_evidence_of_identical_stacks():
+    """k4geo is in both releases but its newer commit was not recorded: it
+    cannot be compared, so the tab must not call the releases identical, nor
+    rule out an upstream change at the boundary."""
+    packages = {
+        "key4hep-2026-07-08": {"k4geo": {"version": "HEAD", "commit": "12345"}},
+        "key4hep-2026-07-09": {"k4geo": {"version": "HEAD"}},
+    }
+    report = _report([_confirmed(
+        last_accepted_run_date="2026-07-08", onset_run_date="2026-07-09",
+    )], night="2026-07-09")
+    at = _run(
+        stack_names=list(packages), packages=packages,
+        from_release="2026-07-08", to_release="2026-07-09",
+        report_dates=("2026-07-09",), reports_map={"2026-07-09": report},
+    )
+
+    assert not any("identical" in s.value for s in at.success)
+    assert any("could not be" in i.value for i in at.info)
+    assert any("Not compared" in c.value and "k4geo" in c.value for c in at.caption)
+    assert not any("rule out a tracked upstream package change" in c.value for c in at.caption)

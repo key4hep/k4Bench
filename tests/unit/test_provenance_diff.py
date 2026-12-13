@@ -203,3 +203,12 @@ def test_a_revision_unknown_at_one_end_is_not_compared_rather_than_removed():
     diff = diff_release_stacks(_OLD, new, _snap(_OLD, False), _snap(new, True))
 
     assert diff.changes == [] and diff.unknown_revisions == ("k4geo",)
+
+
+def test_a_measured_diff_names_the_head_revisions_it_could_not_compare():
+    from k4bench.provenance.diff import diff_release_stacks
+
+    new = {"k4geo": {"version": "HEAD"}}
+    diff = diff_release_stacks(_OLD, new, _snap(_OLD, True), _snap(new, True))
+
+    assert diff.measured and diff.changes == [] and diff.unknown_revisions == ("k4geo",)

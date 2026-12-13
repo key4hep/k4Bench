@@ -284,8 +284,12 @@ class ModelRouter:
             raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
         with resp:
             if resp.status_code != 200:
-                # A prefix only: a proxy's error page can be large.
-                body = next(resp.iter_content(1024), b"").decode("utf-8", errors="replace")
+                # A prefix only: a proxy's error page can be large. The status
+                # decides, whether or not its body can still be read.
+                try:
+                    body = next(resp.iter_content(1024), b"").decode("utf-8", errors="replace")
+                except requests.RequestException as exc:
+                    body = f"(body unreadable: {type(exc).__name__})"
                 raise _CallFailed(
                     f"HTTP {resp.status_code}: {body[:200]}", kind=_kind(resp.status_code),
                 )

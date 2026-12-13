@@ -293,7 +293,7 @@ class Toolbox:
             "change": _pct(v.pct_change), "z": _round(v.z_score),
         })
 
-    def _verdict_link(self, suite: str, night: str, v: MetricVerdict) -> str | None:
+    def _verdict_link(self, suite: str, night: str, v: MetricVerdict, stack: str) -> str | None:
         """The view that answers "did my change do this?" for *v*, chosen as the
         pull-request comments choose it: its Stack Changes diff with the metric
         pinned, else — a window inside one release, or one across a platform
@@ -304,7 +304,8 @@ class Toolbox:
         ) or window_href(
             self._page(suite), detector=v.detector, platform=v.platform, sample=v.sample,
             base_release=v.last_accepted_run_date, onset_release=v.onset_run_date,
-            base_run=v.last_accepted_run_id, onset_run=v.onset_run_id, report_night=night,
+            base_run=v.last_accepted_run_id, onset_run=v.onset_run_id,
+            stack=stack, report_night=night,
         )
 
     def _windows_digest(self, suite: str, verdicts: list[MetricVerdict]) -> list[dict]:
@@ -391,19 +392,19 @@ class Toolbox:
             raise ToolError(f"severity must be one of {sorted(_SEVERITIES)}")
         wanted = {"ALL_FLAGGED": {"CONFIRMED", "WATCH", "FAILURE"}}.get(severity, {severity})
         rows = [
-            v for g in groups for v in g.verdicts
+            (g, v) for g in groups for v in g.verdicts
             if _val(v.severity) in wanted and (not metric or v.metric == metric)
         ]
-        rows.sort(key=lambda v: -abs(v.pct_change or 0))
+        rows.sort(key=lambda gv: -abs(gv[1].pct_change or 0))
         detail = len(rows) <= 3
         out = []
-        for v in rows[:MAX_VERDICT_ROWS]:
+        for g, v in rows[:MAX_VERDICT_ROWS]:
             row = _clean({
                 **self._brief(v), "sample": v.sample, "platform": v.platform,
                 "severity": _val(v.severity), "direction": _val(v.direction),
                 "value": _round(v.value), "baseline_median": _round(v.baseline_median),
                 "window": _window(v), "reason": (v.reason or "")[:400],
-                "dashboard": self._verdict_link(suite, night, v),
+                "dashboard": self._verdict_link(suite, night, v, g.k4h_release),
             })
             if detail:
                 row.update(_clean({
@@ -563,6 +564,10 @@ class Toolbox:
             source = (f"tracked git commits only: the measured stack of {', '.join(uncaptured)} "
                       "was not captured whole, so versions, externals such as Geant4 and ROOT, "
                       "and datasets were not compared")
+        if diff.unknown_revisions:
+            source += (f"; {len(diff.unknown_revisions)} package(s) could not be compared, their "
+                       "revision unrecorded at one end, so finding no change among the rest does "
+                       "not show the stacks are identical")
         changes = sorted(diff.changes, key=lambda c: (c.loaded is not True, c.name))
         rows = [_clean({
             "package": c.name, "kind": c.kind, "before": c.base_value, "after": c.head_value,
