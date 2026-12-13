@@ -1258,3 +1258,13 @@ def test_long_answers_alone_are_shortened_to_fit_the_history():
 
     assert chat_agent._size(kept) <= chat_agent.MAX_HISTORY_CHARS
     assert kept[0]["content"] == "q" and kept[1]["content"].endswith("…[shortened]")
+
+
+def test_the_chats_own_session_keys_are_not_view_parameters():
+    from chat import view as view_mod
+
+    kept = view_mod.widget_keys(["region_config", "chat_open", "k4b_chat_input", "tab", 7])
+
+    assert kept == {"region_config"}
+    assert view_mod.safe_query({"region_config": "no_VXD", "chat_open": "1", "k4b_chat_input": "x"},
+                               widget_keys=kept) == {"region_config": "no_VXD"}

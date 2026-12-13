@@ -36,6 +36,8 @@ from tabs.reports.stack_changes import (
 )
 
 _KEY = "chat_view"
+#: The chat's own session keys, which are never dashboard view parameters.
+_OWN_KEYS = ("chat_", "k4b_chat")
 
 #: Anyone can put anything in a URL and share the link, so a query parameter
 #: reaches the model only when the dashboard reads it — one of these, or the
@@ -85,6 +87,15 @@ def safe_query(params: dict[str, str], widget_keys: Collection[str] = ()) -> dic
     return out
 
 
+def widget_keys(session_keys) -> frozenset[str]:
+    """The session's keys that can be URL-bound dashboard widgets: not the
+    chat's own, and not the section (``tab``), which is recorded separately."""
+    return frozenset(
+        k for k in session_keys
+        if isinstance(k, str) and not k.startswith(_OWN_KEYS) and k != "tab"
+    )
+
+
 def clear_view() -> None:
     st.session_state.pop(_KEY, None)
 
@@ -122,7 +133,7 @@ def record_view(
         window=window,
         query=safe_query(
             {k: st.query_params.get(k) for k in st.query_params},
-            widget_keys=frozenset(st.session_state.keys()) - {_KEY, "tab"},
+            widget_keys=widget_keys(st.session_state.keys()),
         ),
     )
 

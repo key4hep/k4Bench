@@ -261,9 +261,15 @@ def git_comparable_pair(
     in_head = {package_key(n) for n in head_packages}
     base_keys = {package_key(n) for n in base}
     head_keys = {package_key(n) for n in head}
+    head_by_key = {package_key(n): p for n, p in head_packages.items()}
     unknown = sorted(
         [n for n in base if package_key(n) in in_head and package_key(n) not in head_keys]
         + [n for n in head if package_key(n) in in_base and package_key(n) not in base_keys]
+        # A tracked (HEAD) package neither end recorded a commit for.
+        + [n for n, p in base_packages.items()
+           if p.get("version") == "HEAD" and not p.get("commit")
+           and (h := head_by_key.get(package_key(n))) is not None
+           and h.get("version") == "HEAD" and not h.get("commit")]
     )
     dropped = {package_key(n) for n in unknown}
     return (

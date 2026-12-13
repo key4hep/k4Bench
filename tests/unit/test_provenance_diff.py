@@ -212,3 +212,13 @@ def test_a_measured_diff_names_the_head_revisions_it_could_not_compare():
     diff = diff_release_stacks(_OLD, new, _snap(_OLD, True), _snap(new, True))
 
     assert diff.measured and diff.changes == [] and diff.unknown_revisions == ("k4geo",)
+
+
+def test_a_tracked_package_with_no_commit_at_either_end_is_not_compared():
+    from k4bench.provenance.diff import diff_release_stacks
+
+    old = {"k4geo": {"version": "HEAD"}, "dd4hep": {"version": "HEAD", "commit": "aaaa"}}
+    new = {"k4geo": {"version": "HEAD"}, "dd4hep": {"version": "HEAD", "commit": "aaaa"}}
+    diff = diff_release_stacks(old, new, _snap(old, False), _snap(new, True))
+
+    assert not diff.measured and diff.changes == [] and diff.unknown_revisions == ("k4geo",)
