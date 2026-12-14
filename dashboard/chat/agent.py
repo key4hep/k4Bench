@@ -34,6 +34,18 @@ FULL_TOOL_TURNS = 2
 MAX_HISTORY_CHARS = 60_000
 
 _SPENT = json.dumps({"error": "This question's lookup budget is spent: answer with what you have."})
+#: Asked of the last round, which has no tools left: an answer from what was
+#: found, partial if need be, rather than nothing.
+_ANSWER_NOW = (
+    "No lookups are left for this question. Answer it now from the tool results above. "
+    "If they settle only part of it, give that part with its evidence and say what is "
+    "missing and how the question could be narrowed."
+)
+_NO_ANSWER = (
+    "I ran out of lookups before I could answer this. Please try a narrower question, "
+    "e.g. naming the suite, detector, sample or night."
+)
+_NO_REPLY = "I could not find an answer in the data."
 _DROPPED = "(earlier tool result dropped; call the tool again if needed)"
 _SHORTENED = " …[shortened]"
 
@@ -76,9 +88,13 @@ def run_turn(
     for step in range(MAX_STEPS + 1):
         final = spent or step == MAX_STEPS
         messages = [{"role": "system", "content": system}, *history, *turn]
+        if final:
+            messages.append({"role": "user", "content": _ANSWER_NOW})
         completed: Completed | None = None
+        # The last round is offered no tools at all: a model told only
+        # tool_choice "none" may still call one, and then leave no answer.
         for event in router.complete(
-            messages, toolbox.schemas, tool_choice="none" if final else "auto",
+            messages, None if final else toolbox.schemas,
         ):
             if isinstance(event, Completed):
                 completed = event
@@ -86,7 +102,7 @@ def run_turn(
                 yield event
         assert completed is not None
         if not completed.tool_calls or final:
-            answer = completed.content.strip() or "I could not find an answer in the data."
+            answer = completed.content.strip() or (_NO_ANSWER if calls_made else _NO_REPLY)
             turn.append({"role": "assistant", "content": answer})
             yield TurnFinished(answer, completed.model, turn)
             return

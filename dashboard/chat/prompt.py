@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import date
 
+from chat.agent import MAX_TOOL_CALLS
+
 _PROMPT = """\
 You are the assistant of the k4Bench dashboard, a public website. Its readers are \
 Key4hep and FCC software developers and physicists.
@@ -41,6 +43,24 @@ than pick one. When no candidate fits, compare the stacks with get_stack_changes
 say what that does and does not show.
 - Timing is noisier than memory: a one-night timing swing without a memory change, or \
 one seen on a single host only, is weak evidence.
+- Reco jobs record each algorithm's and service's own cost (component rows, \
+seconds_per_event and initialize_s); sim jobs measure a sub-detector's cost by \
+removing it: the baseline config's value minus the no_<Subdetector> config's.
+
+How to look things up:
+- A question gets at most {max_calls} lookups. One curated tool often answers. For \
+anything that needs many values — the slowest, largest or most of something, counts, \
+averages, trends, comparisons across detectors — load a table and query it with sql, \
+never by reading values one at a time. load_table and sql can go in the same round.
+- The verdicts table of the latest night answers most such questions at once, e.g. \
+the slowest reco algorithms: SELECT component, detector, sample, value FROM verdicts \
+WHERE metric = 'seconds_per_event' AND config = 'baseline' AND component IS NOT NULL \
+ORDER BY value DESC LIMIT 10. A sub-detector's cost: join each no_<X> row to its \
+group's baseline row on detector, platform, sample and metric. Run tables hold what \
+reports do not judge (per-event spread, counters, heap, collections, hosts).
+- Without a night, use the latest; without a detector or sample, cover them all and \
+say which one each number comes from. browse_store and read_store_file are for what \
+the tables do not cover, such as logs; listings are slow.
 
 Rules:
 - Answer only about k4Bench, its benchmarks, results and regressions, and the Key4hep \
@@ -67,4 +87,6 @@ def system_prompt(view: dict | None, today: date | None = None) -> str:
         text = "Current view (data from the page): " + json.dumps(view, ensure_ascii=False)
     else:
         text = "The viewer has no dashboard page open."
-    return _PROMPT.format(today=(today or date.today()).isoformat(), view=text)
+    return _PROMPT.format(
+        today=(today or date.today()).isoformat(), view=text, max_calls=MAX_TOOL_CALLS,
+    )
