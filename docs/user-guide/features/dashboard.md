@@ -1201,6 +1201,11 @@ links the dashboard views and pull requests it relied on, and names the model
 that wrote it. Answers are written by a language model and can be wrong; the
 links are there to check them.
 
+Drag the window's left edge, top edge or top-left corner to resize it; the
+browser remembers the size, and a double-click on any of them restores the
+default. A table wider than the window scrolls sideways inside it. Until an
+answer's first words arrive, three animated dots stand in its place.
+
 The model answers through read-only tools, never from memory:
 
 | Tool | Reads |

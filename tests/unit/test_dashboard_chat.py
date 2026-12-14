@@ -1163,6 +1163,35 @@ def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch
     assert any("1 questions this hour" in w.value for w in at.warning)
 
 
+def test_the_resize_script_survives_the_html_sanitiser():
+    # DOMPurify drops a whole <script> whose text holds "<" before a letter,
+    # "/" or "!", and the window then silently cannot be resized.
+    import re
+
+    from chat import ui
+
+    body = ui._JS.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+
+    assert body.strip() and not re.search(r"<[/\w!]", body)
+
+
+def test_the_busy_marker_is_gone_once_the_question_is_answered(monkeypatch):
+    from chat import ui
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    monkeypatch.setattr(ui, "DashboardStore", lambda url: _Store())
+    at = _window()
+    at.button(key="k4b_chat_bubble").click().run()
+
+    at.chat_input[0].set_value("Anything new?").run()
+
+    bodies = [e.proto.body for e in at.get("html")]
+    assert ui._JS.strip() in bodies
+    assert ui._BUSY not in bodies
+    assert not any(ui._TYPING in m.value for m in at.markdown)
+
+
 def test_an_overlong_question_is_refused_by_the_server(monkeypatch):
     from chat import ui
 
