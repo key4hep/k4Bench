@@ -9,7 +9,15 @@ told about is the one the viewer has in front of them.
 
 Streamlit has no floating element, so the window is ordinary keyed containers
 pinned in place by CSS on their ``st-key-*`` classes (the same hook the
-dashboard's global CSS uses), with colours following the viewer's theme.
+dashboard's global CSS uses), with colours following the viewer's theme
+through the ``color-scheme`` Streamlit sets on the app.
+
+The window's size is the browser's business, held in two CSS variables on the
+document root, outside anything Streamlit redraws: the viewer drags its left
+edge, top edge or top-left corner to resize it (anchored bottom right, it grows
+up and to the left), the browser remembers that size, and a double-click on a
+handle goes back to the default size. A table wider than the window scrolls
+sideways inside it.
 
 The model router (which models are down) and the rate limiter are process-wide
 state of their own, not Streamlit caches: the sidebar's "Refresh Data" clears
@@ -45,7 +53,8 @@ _MESSAGES = "chat_messages"
 MAX_QUESTION_CHARS = 2000
 #: Exchanges the window keeps showing; older ones scroll away for good.
 MAX_TRANSCRIPT = 40
-#: Height of the scrolling message area, in pixels.
+#: Makes the message area a scrolling one; the CSS then stretches it to fill
+#: whatever height the window has.
 MESSAGES_HEIGHT = 430
 
 SUGGESTIONS = (
@@ -66,20 +75,153 @@ _CSS = """
 }
 .st-key-k4b_chat_bubble button span { font-size: 1.7rem; }
 .st-key-k4b_chat_panel {
-    width: min(27rem, calc(100vw - 2rem)); gap: 0.4rem;
-    background: __BG__; border: 1px solid __BORDER__; border-radius: 1rem;
+    position: relative;
+    width: min(var(--k4b-chat-w, 27rem), calc(100vw - 2rem)) !important;
+    height: min(var(--k4b-chat-h, 38rem), calc(100vh - 3rem)) !important;
+    gap: 0.4rem; flex-wrap: nowrap;
+    --k4b-border: light-dark(rgba(49, 51, 63, 0.18), rgba(250, 250, 250, 0.18));
+    --k4b-muted: light-dark(rgba(49, 51, 63, 0.6), rgba(250, 250, 250, 0.6));
+    background: light-dark(#ffffff, #0e1117); border: 1px solid var(--k4b-border); border-radius: 1rem;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); padding: 0.7rem 0.9rem 0.6rem;
+    transition: width 0.2s ease, height 0.2s ease;
+}
+.st-key-k4b_chat_panel,
+.st-key-k4b_chat > [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_panel) {
+    flex: none !important;
+}
+.k4b-chat-resizing .st-key-k4b_chat_panel { transition: none; }
+.k4b-chat-resizing, .k4b-chat-resizing * { user-select: none !important; }
+.st-key-k4b_chat_panel > * { flex-shrink: 0; }
+.st-key-k4b_chat_panel > [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_messages) {
+    flex: 1 1 0 !important; height: auto !important; min-height: 5rem;
 }
 .st-key-k4b_chat_panel h4 { padding: 0; margin: 0; }
 .st-key-k4b_chat_panel [data-testid="stCaptionContainer"] { font-size: 0.72rem; }
-.st-key-k4b_chat_messages { border-radius: 0.6rem; }
+.st-key-k4b_chat_messages { border-radius: 0.6rem; height: 100% !important; }
+.st-key-k4b_chat_messages table {
+    display: block; width: max-content; max-width: 100%; overflow-x: auto;
+}
+.st-key-k4b_chat_messages :is(th, td) { white-space: nowrap; }
+.k4b-chat-edge { position: absolute; z-index: 2; touch-action: none; }
+.k4b-chat-edge-left { left: -4px; top: 1rem; bottom: 1rem; width: 9px; cursor: ew-resize; }
+.k4b-chat-edge-top { top: -4px; left: 1rem; right: 1rem; height: 9px; cursor: ns-resize; }
+.k4b-chat-edge-corner {
+    left: -3px; top: -3px; width: 1.3rem; height: 1.3rem; cursor: nwse-resize;
+    color: var(--k4b-border); transition: color 0.15s ease;
+}
+.k4b-chat-edge-corner::before {
+    content: ""; position: absolute; left: 7px; top: 7px; width: 7px; height: 7px;
+    border-left: 2px solid currentColor; border-top: 2px solid currentColor; border-top-left-radius: 3px;
+}
+.k4b-chat-edge-corner:hover, .k4b-chat-resizing .k4b-chat-edge-corner { color: var(--k4b-muted); }
+[data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_script),
+[data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_quiet),
+.st-key-k4b_chat_script, .st-key-k4b_chat_quiet { display: none !important; }
+body:has(.k4b-chat-busy) [data-testid="stStatusWidget"] { visibility: hidden; }
+.k4b-typing { display: inline-flex; gap: 0.3rem; align-items: center; height: 1.6rem; }
+.k4b-typing span {
+    width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--k4b-muted);
+    animation: k4b-typing 1.2s ease-in-out infinite;
+}
+.k4b-typing span:nth-child(2) { animation-delay: 0.15s; }
+.k4b-typing span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes k4b-typing {
+    0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+    30% { opacity: 1; transform: translateY(-0.25rem); }
+}
+@media (prefers-reduced-motion: reduce) { .k4b-typing span { animation: none; opacity: 0.6; } }
 </style>
 """
 
-_THEMES = {
-    "dark": {"__BG__": "#0e1117", "__BORDER__": "rgba(250, 250, 250, 0.18)"},
-    "light": {"__BG__": "#ffffff", "__BORDER__": "rgba(49, 51, 63, 0.18)"},
-}
+#: Shown in the answer's place until its first words arrive.
+_TYPING = '<div class="k4b-typing" aria-label="Thinking"><span></span><span></span><span></span></div>'
+#: Present while a question is being answered: hides the page's own "running"
+#: indicator, since the page behind the chat is not changing.
+_BUSY = '<span class="k4b-chat-busy"></span>'
+
+#: Runs in the page itself (``st.html`` does not iframe it) and installs itself
+#: once per browser tab: every redraw of the window finds it already there. The
+#: handles are added to the window wherever it is drawn anew. It must not hold
+#: a "<" before a letter or "/": the sanitiser drops such a script whole.
+_JS = """
+<script>
+(() => {
+  if (window.__k4bChatResize) return;
+  window.__k4bChatResize = true;
+  const STORE = "k4b-chat-size", PANEL = ".st-key-k4b_chat_panel";
+  const root = document.documentElement;
+  const rem = () => parseFloat(getComputedStyle(root).fontSize) || 16;
+  const load = () => {
+    try { const s = JSON.parse(localStorage.getItem(STORE)); return s && s.w > 0 && s.h > 0 ? s : null; }
+    catch (e) { return null; }
+  };
+  let chosen = load();  // the size the viewer dragged to, in pixels
+
+  const apply = () => {
+    for (const [name, value] of [["--k4b-chat-w", chosen && chosen.w], ["--k4b-chat-h", chosen && chosen.h]]) {
+      if (value) root.style.setProperty(name, value + "px");
+      else root.style.removeProperty(name);
+    }
+  };
+
+  const startDrag = (ev, dx, dy) => {
+    const panel = ev.currentTarget.closest(PANEL);
+    if (!panel || ev.button !== 0) return;
+    ev.preventDefault();
+    const x0 = ev.clientX, y0 = ev.clientY, w0 = panel.offsetWidth, h0 = panel.offsetHeight;
+    const grip = ev.currentTarget;
+    grip.setPointerCapture(ev.pointerId);
+    root.classList.add("k4b-chat-resizing");
+    const move = (e) => {
+      const maxW = window.innerWidth - 2 * rem(), maxH = window.innerHeight - 3 * rem();
+      chosen = {
+        w: Math.round(Math.max(18 * rem(), Math.min(maxW, w0 + dx * (x0 - e.clientX)))),
+        h: Math.round(Math.max(20 * rem(), Math.min(maxH, h0 + dy * (y0 - e.clientY)))),
+      };
+      apply();
+    };
+    const end = () => {
+      grip.removeEventListener("pointermove", move);
+      root.classList.remove("k4b-chat-resizing");
+      if (chosen) { try { localStorage.setItem(STORE, JSON.stringify(chosen)); } catch (e) {} }
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", end, { once: true });
+    grip.addEventListener("pointercancel", end, { once: true });
+  };
+
+  const reset = () => {
+    chosen = null;
+    try { localStorage.removeItem(STORE); } catch (e) {}
+    apply();
+  };
+
+  const addHandles = (panel) => {
+    if (panel.querySelector(":scope > .k4b-chat-edge")) return;
+    for (const [side, dx, dy] of [["left", 1, 0], ["top", 0, 1], ["corner", 1, 1]]) {
+      const el = document.createElement("div");
+      el.className = "k4b-chat-edge k4b-chat-edge-" + side;
+      el.title = "Drag to resize · double-click for the default size";
+      el.addEventListener("pointerdown", (ev) => startDrag(ev, dx, dy));
+      el.addEventListener("dblclick", reset);
+      panel.appendChild(el);
+    }
+  };
+
+  let pending = null;
+  const check = () => {
+    pending = null;
+    const panel = document.querySelector(PANEL);
+    if (panel) addHandles(panel);
+  };
+  const schedule = () => { if (!pending) pending = setTimeout(check, 120); };
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  apply();
+  schedule();
+})();
+</script>
+"""
+
 
 
 _SHARED_LOCK = threading.Lock()
@@ -109,16 +251,15 @@ def render_chat(config: Config) -> None:
     """The floating chat; nothing without a chat config or a store to read."""
     if config.chat is None or not config.data_url:
         return
-    css = _CSS
-    for token, value in _THEMES[_theme()].items():
-        css = css.replace(token, value)
-    st.markdown(css, unsafe_allow_html=True)
+    st.markdown(_CSS, unsafe_allow_html=True)
     _chat_window(config)
 
 
 @st.fragment
 def _chat_window(config: Config) -> None:
     with st.container(key="k4b_chat"):
+        with st.container(key="k4b_chat_script"):
+            st.html(_JS, unsafe_allow_javascript=True)
         if not st.session_state.get(_OPEN):
             st.button(
                 "", icon=":material/forum:", type="primary", key="k4b_chat_bubble",
@@ -133,12 +274,12 @@ def _panel(config: Config) -> None:
     chat: ChatConfig = config.chat
     transcript: list[dict] = st.session_state.setdefault(_TRANSCRIPT, [])
 
-    title, reset, close = st.columns([6, 1, 1], vertical_alignment="center", gap="small")
-    title.markdown("#### Ask k4Bench")
-    reset.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
-                 on_click=_reset, help="New chat")
-    close.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
-                 on_click=_set_open, args=(False,), help="Close")
+    header = st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False)
+    header.markdown("#### Ask k4Bench", width="stretch")
+    header.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
+                  on_click=_reset, help="New chat")
+    header.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
+                  on_click=_set_open, args=(False,), help="Close")
     view = current_view()
     if view is not None:
         where = " · ".join(filter(None, (view.page, view.section, view.detector, view.sample)))
@@ -212,34 +353,40 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
     with st.chat_message("assistant"):
         steps = st.empty()
         body = st.empty()
+        # The readers the tools call show the page's loading spinners where
+        # they are called from: here, out of sight; the dots speak for them.
+        quiet = st.empty()
+        body.markdown(_TYPING, unsafe_allow_html=True)
         status = None
         text, shown_at = "", 0.0
         try:
-            for event in run_turn(router, toolbox, system, compact_history(messages), question):
-                if isinstance(event, ModelSelected):
-                    text = ""
-                    body.empty()
-                elif isinstance(event, TextDelta):
-                    text += event.text
-                    if time.monotonic() - shown_at > 0.08:
-                        body.markdown(text + " ▌")
-                        shown_at = time.monotonic()
-                elif isinstance(event, ModelFailed):
-                    record["notes"].append(f"{event.model} did not answer; switched to the next model.")
-                    _log.warning("chat: %s failed — %s", event.model, event.reason)
-                elif isinstance(event, ToolStarted):
-                    if status is None:
-                        status = steps.status(event.label + "…", expanded=False)
-                    else:
-                        status.update(label=event.label + "…", state="running")
-                elif isinstance(event, ToolFinished):
-                    icon = ":material/check:" if event.ok else ":material/close:"
-                    record["lookups"].append((icon, event.label))
-                    status.write(f"{icon} {event.label}")
-                elif isinstance(event, TurnFinished):
-                    record["content"] = event.answer
-                    record["model"] = event.model
-                    new_messages = event.messages
+            with quiet.container(key="k4b_chat_quiet"):
+                st.html(_BUSY)
+                for event in run_turn(router, toolbox, system, compact_history(messages), question):
+                    if isinstance(event, ModelSelected):
+                        text = ""
+                        body.markdown(_TYPING, unsafe_allow_html=True)
+                    elif isinstance(event, TextDelta):
+                        text += event.text
+                        if time.monotonic() - shown_at > 0.08:
+                            body.markdown(text + " ▌")
+                            shown_at = time.monotonic()
+                    elif isinstance(event, ModelFailed):
+                        record["notes"].append(f"{event.model} did not answer; switched to the next model.")
+                        _log.warning("chat: %s failed — %s", event.model, event.reason)
+                    elif isinstance(event, ToolStarted):
+                        if status is None:
+                            status = steps.status(event.label + "…", expanded=False)
+                        else:
+                            status.update(label=event.label + "…", state="running")
+                    elif isinstance(event, ToolFinished):
+                        icon = ":material/check:" if event.ok else ":material/close:"
+                        record["lookups"].append((icon, event.label))
+                        status.write(f"{icon} {event.label}")
+                    elif isinstance(event, TurnFinished):
+                        record["content"] = event.answer
+                        record["model"] = event.model
+                        new_messages = event.messages
         except NoModelAvailable as exc:
             _log.error("chat: no model answered — %s", exc)
             if exc.rejected:
@@ -255,6 +402,7 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         except Exception:  # noqa: BLE001 - the window must survive anything a turn throws
             _log.exception("chat: turn failed")
             record["content"] = "Something went wrong while answering. Please try again."
+        quiet.empty()
         if status is not None:
             n = len(record["lookups"])
             status.update(label=f"{n} data lookup{'s' if n != 1 else ''}", state="complete")
@@ -287,12 +435,6 @@ def _footer(record: dict) -> None:
     if parts:
         st.caption(" · ".join(parts))
 
-
-def _theme() -> str:
-    try:
-        return "dark" if st.context.theme.type == "dark" else "light"
-    except Exception:  # noqa: BLE001 - no request context, e.g. in AppTest
-        return "light"
 
 
 def _client_id() -> str:
