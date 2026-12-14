@@ -444,6 +444,9 @@ class _Store:
     def report(self, suite, night):
         return self.reports.get(night)
 
+    def read_reports(self, suite, nights):
+        return {n: self.reports[n] for n in nights if n in self.reports}
+
     def blame(self, suite, night):
         return self.blames.get(night)
 
@@ -831,10 +834,13 @@ class _ScriptedRouter:
 
     def __init__(self, replies):
         self.replies = list(replies)
-        self.tool_choices: list[str] = []
+        #: Whether each completion was offered the tools.
+        self.offered: list[bool] = []
+        self.sent: list[list[dict]] = []
 
     def complete(self, messages, tools=None, *, tool_choice="auto"):
-        self.tool_choices.append(tool_choice)
+        self.offered.append(bool(tools))
+        self.sent.append(messages)
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         yield ModelSelected(reply.model)
         if reply.content:
@@ -862,15 +868,39 @@ def test_a_turn_calls_the_tools_then_answers():
     assert done.messages[2]["tool_call_id"] == "c1"
 
 
-def test_the_last_round_must_answer_without_tools():
+def test_the_last_round_is_offered_no_tools_and_asked_to_answer():
     tools, _ = _tools()
     looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
     router = _ScriptedRouter([looping])
 
     events = list(run_turn(router, tools, "sys", [], "?"))
 
-    assert router.tool_choices == ["auto"] * chat_agent.MAX_STEPS + ["none"]
-    assert isinstance(events[-1], TurnFinished)
+    assert router.offered == [True] * chat_agent.MAX_STEPS + [False]
+    assert router.sent[-1][-1] == {"role": "user", "content": chat_agent._ANSWER_NOW}
+    assert all(m["content"] != chat_agent._ANSWER_NOW for m in events[-1].messages)
+
+
+def test_a_last_round_that_still_writes_nothing_says_the_lookups_ran_out():
+    """A model that answers the last round with a tool call and no text — as
+    some do even when told not to call one — leaves the viewer a way on."""
+    tools, _ = _tools()
+    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+
+    done = list(run_turn(_ScriptedRouter([looping]), tools, "sys", [], "?"))[-1]
+
+    assert isinstance(done, TurnFinished) and done.answer == chat_agent._NO_ANSWER
+    assert "narrower question" in done.answer
+
+
+def test_the_last_round_answers_from_what_was_found():
+    tools, _ = _tools()
+    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+    partial = Completed("m", "From what I found: ...", (), "stop")
+    router = _ScriptedRouter([looping] * chat_agent.MAX_STEPS + [partial])
+
+    done = list(run_turn(router, tools, "sys", [], "?"))[-1]
+
+    assert done.answer == "From what I found: ..."
 
 
 def test_history_keeps_recent_questions_and_drops_old_tool_results():
@@ -903,7 +933,7 @@ def test_a_question_stops_calling_tools_once_its_budget_is_spent():
 
     ran = [e for e in events if isinstance(e, ToolFinished)]
     assert len(ran) == chat_agent.MAX_TOOL_CALLS
-    assert router.tool_choices[-1] == "none" and len(router.tool_choices) < chat_agent.MAX_STEPS + 1
+    assert router.offered[-1] is False and len(router.offered) < chat_agent.MAX_STEPS + 1
     spent = [m for m in events[-1].messages if m["role"] == "tool" and "budget is spent" in m["content"]]
     assert spent
 
@@ -961,7 +991,7 @@ def test_a_questions_tool_results_never_exceed_its_budget():
     results = [m["content"] for m in events[-1].messages if m["role"] == "tool"]
     assert sum(len(r) for r in results if "budget is spent: answer" not in r) <= chat_agent.MAX_TOOL_CHARS
     # Reached on a call: the very next round must answer.
-    assert router.tool_choices == ["auto", "none"]
+    assert router.offered == [True, False]
 
 
 def test_one_question_too_large_to_keep_loses_its_tool_results_not_its_answer():
@@ -1144,7 +1174,7 @@ def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch
 
     router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
     monkeypatch.setattr(ui, "_router", lambda *a: router)
-    monkeypatch.setattr(ui, "DashboardStore", lambda url: _Store())
+    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
     limiter = RateLimiter(per_client=1, total=10)
     monkeypatch.setattr(ui, "_limiter", lambda *a: limiter)
     at = _window()
@@ -1204,7 +1234,7 @@ def test_an_overlong_question_is_refused_by_the_server(monkeypatch):
     at.run()
 
     assert any("under 2000 characters" in w.value for w in at.warning)
-    assert router.tool_choices == []
+    assert router.offered == []
 
 
 def test_a_window_inside_one_release_has_no_stack_changes_link():
@@ -1297,3 +1327,688 @@ def test_the_chats_own_session_keys_are_not_view_parameters():
     assert kept == {"region_config"}
     assert view_mod.safe_query({"region_config": "no_VXD", "chat_open": "1", "k4b_chat_input": "x"},
                                widget_keys=kept) == {"region_config": "no_VXD"}
+
+
+# ── tables and SQL ───────────────────────────────────────────────────────────
+
+from chat import query as chat_query  # noqa: E402
+from chat.query import QueryDB, QueryError  # noqa: E402
+
+
+def _db(rows=((1, "a", 2.5), (2, "b", None), (3, "b", 7.0))):
+    db = QueryDB()
+    db.load("t", ["n", "s", "x"], rows, "test")
+    return db
+
+
+def test_a_query_reads_loaded_rows_with_column_types():
+    db = _db()
+
+    columns, rows, more = db.query("SELECT s, count(*), max(x) FROM t GROUP BY s ORDER BY s")
+
+    assert columns == ["s", "count(*)", "max(x)"]
+    assert rows == [("a", 1, 2.5), ("b", 2, 7.0)] and not more
+    assert db.tables["t"].columns == (("n", "INTEGER"), ("s", "TEXT"), ("x", "REAL"))
+
+
+def test_a_query_hands_back_at_most_max_rows_and_says_there_were_more():
+    db = _db()
+
+    _, rows, more = db.query("SELECT n FROM t ORDER BY n", max_rows=2)
+
+    assert rows == [(1,), (2,)] and more
+
+
+def test_median_stdev_and_percentile_aggregate():
+    db = _db([(i, "a", float(i)) for i in range(1, 6)])
+
+    _, [(med, sd, p90)], _ = db.query("SELECT median(x), stdev(x), percentile(x, 90) FROM t")
+
+    assert med == 3.0 and round(sd, 4) == 1.5811 and p90 == pytest.approx(4.6)
+
+
+@pytest.mark.parametrize("sql", [
+    "INSERT INTO t VALUES (9, 'z', 1.0)",
+    "UPDATE t SET x = 0",
+    "DELETE FROM t",
+    "DROP TABLE t",
+    "CREATE TABLE u(x)",
+    "ATTACH DATABASE 'x.db' AS x",
+    "PRAGMA hard_heap_limit = 0",
+    "SELECT load_extension('x')",
+    "SELECT 1; DROP TABLE t",
+])
+def test_a_query_may_only_read(sql):
+    db = _db()
+
+    with pytest.raises(QueryError):
+        db.query(sql)
+
+    assert db.query("SELECT count(*) FROM t")[1] == [(3,)]
+
+
+def test_a_query_running_too_long_is_interrupted(monkeypatch):
+    monkeypatch.setattr(chat_query, "QUERY_SECONDS", 0.2)
+    db = _db()
+
+    with pytest.raises(QueryError, match="longer than"):
+        db.query("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r) SELECT max(i) FROM r")
+
+    assert db.query("SELECT count(*) FROM t")[1] == [(3,)]
+
+
+def test_a_query_cannot_build_a_huge_value():
+    with pytest.raises(QueryError, match="too big"):
+        _db().query("SELECT length(zeroblob(100000000))")
+
+
+def test_a_query_naming_something_missing_is_told_what_is_loaded():
+    with pytest.raises(QueryError, match=r"Loaded: t\(n, s, x\)"):
+        _db().query("SELECT nope FROM t")
+
+
+def test_a_questions_tables_hold_a_bounded_number_of_values(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    db = _db()  # 9 values
+
+    with pytest.raises(QueryError, match="too much data"):
+        db.load("u", ["a", "b"], [(1, 2)], "test")
+    # Replacing a table counts only the new one.
+    db.load("t", ["a"], [(i,) for i in range(10)], "test")
+
+
+def test_dates_numpy_values_and_missing_values_load_as_sql_values():
+    import numpy as np
+    import pandas as pd
+
+    db = QueryDB()
+    db.load("t", ["d", "ts", "i", "f", "na", "b"], [(
+        pd.Timestamp("2026-12-14"), pd.Timestamp("2026-12-14 10:30"), np.int64(3),
+        np.float64("nan"), pd.NA, True,
+    )], "test")
+
+    _, [row], _ = db.query("SELECT * FROM t")
+
+    assert row == ("2026-12-14", "2026-12-14T10:30:00", 3, None, None, 1)
+
+
+def _with_components(store):
+    """Tonight's ALLEGRO group with two reco components' seconds_per_event."""
+    group = store.reports["2026-09-25"].groups[0]
+    base = group.verdicts[2]
+    group.verdicts += [
+        dataclasses.replace(base, metric="seconds_per_event", sub_detector=name, value=value)
+        for name, value in (("GGTFTrackFinder", 5.8), ("Refit", 2.1))
+    ]
+
+
+def test_verdicts_load_as_a_table_the_model_can_rank():
+    tools, store = _tools()
+    _with_components(store)
+
+    out, ok = _call(tools, "load_table", table="verdicts", suite="sim")
+
+    assert ok and out["rows"] == 6
+    assert "component TEXT" in out["columns"] and len(out["example"]) == 2
+    out, ok = _call(tools, "sql", query=(
+        "SELECT component, detector, value FROM verdicts WHERE metric = 'seconds_per_event' "
+        "AND component IS NOT NULL ORDER BY value DESC"))
+    assert ok and out["rows"] == [["GGTFTrackFinder", "ALLEGRO_o2_v01", 5.8], ["Refit", "ALLEGRO_o2_v01", 2.1]]
+
+
+def test_verdicts_span_the_newest_nights_and_filter_by_group():
+    tools, store = _tools()
+
+    out, _ = _call(tools, "load_table", table="verdicts", suite="sim", nights=5, detector="ILD_FCCee_v02")
+
+    assert out["rows"] == 2 and "2026-09-24..2026-09-25" in out["source"]
+    out, _ = _call(tools, "sql", query="SELECT night, severity, change_pct FROM verdicts ORDER BY night")
+    assert out["rows"] == [["2026-09-24", "WATCH", 10.0], ["2026-09-25", "WATCH", 10.0]]
+
+
+def test_report_groups_carry_failures_and_reliability():
+    tools, _ = _tools()
+
+    _call(tools, "load_table", table="report_groups", suite="sim")
+    out, _ = _call(tools, "sql", query="SELECT detector, reliable, n_confirmed, job_failures FROM report_groups ORDER BY detector")
+
+    assert out["rows"] == [["ALLEGRO_o2_v01", 1, 2, None], ["ILD_FCCee_v02", 0, 0, "config 'no_TPC' crashed"]]
+
+
+def _run_tables(store, frame):
+    calls = []
+
+    def run_table(table, suite, detector, platform, sample, releases):
+        calls.append((table, detector, releases))
+        return frame.copy(), {"releases": ["2026-09-24"] * releases, "runs_listed": releases,
+                              "runs_read": releases}
+
+    store.run_table = run_table
+    return calls
+
+
+def test_run_tables_lead_with_their_group_and_rename_a_sub_detector():
+    import pandas as pd
+
+    tools, store = _tools()
+    calls = _run_tables(store, pd.DataFrame({
+        "run_id": ["2026-09-25"], "label": ["baseline"], "detector": ["ECalBarrel"],
+        "mean_time_s": [2.3], "x_date": [pd.Timestamp("2026-09-24")],
+        "k4h_release_date": [pd.Timestamp("2026-09-24")],
+    }))
+
+    out, ok = _call(tools, "load_table", table="regions", suite="sim", releases=4)
+
+    assert ok and out["rows"] == 2
+    assert [c.split()[0] for c in out["columns"]] == [
+        "suite", "detector", "platform", "sample", "run_id", "config", "subdetector", "mean_time_s",
+        "release"]
+    assert out["releases"] == ["2026-09-24"]
+    assert calls == [("regions", "ALLEGRO_o2_v01", 4), ("regions", "ILD_FCCee_v02", 4)]
+
+
+def test_run_tables_refuse_a_scope_too_costly_to_download():
+    import pandas as pd
+
+    tools, store = _tools()
+    calls = _run_tables(store, pd.DataFrame({"run_id": ["r"]}))
+
+    out, ok = _call(tools, "load_table", table="results", suite="sim", releases=15)
+
+    assert not ok and "group-releases" in out["error"] and calls == []
+
+
+def test_run_tables_exist_only_for_their_suites():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "load_table", table="heap", suite="sim")
+
+    assert not ok and "reco runs only" in out["error"]
+
+
+def test_a_store_csv_or_json_file_loads_as_a_table():
+    tools, store = _tools()
+    store.files["runs/sim/x/baseline_results.csv"] = b"label,wall_time_s\nbaseline,12.5\nno_X,10\n"
+    store.files["runs/sim/x/info.json"] = json.dumps(
+        {"configs": {"baseline": {"n": 1}, "no_X": {"n": 2}}}).encode()
+
+    tools.run("load_table", {"table": "file", "path": "runs/sim/x/baseline_results.csv", "name": "res"})
+    out, ok = _call(tools, "load_table", table="file", path="runs/sim/x/info.json", json_path="configs")
+
+    assert ok and out["columns"] == ["key TEXT", "n INTEGER"]
+    out, _ = _call(tools, "sql", query="SELECT res.label, wall_time_s, n FROM res JOIN file ON file.key = res.label ORDER BY n")
+    assert out["rows"] == [["baseline", 12.5, 1], ["no_X", 10, 2]]
+
+
+def test_sql_before_any_load_says_to_load_first():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "sql", query="SELECT 1")
+
+    assert not ok and "load_table" in out["error"]
+
+
+def test_a_large_sql_result_drops_rows_rather_than_cutting_text():
+    tools, store = _tools()
+    store.files["runs/wide.csv"] = ("v\n" + "\n".join("y" * 500 for _ in range(200))).encode()
+    _call(tools, "load_table", table="file", path="runs/wide.csv")
+
+    text, ok = tools.run("sql", json.dumps({"query": "SELECT v FROM file", "max_rows": 200}))
+
+    out = json.loads(text)
+    assert ok and len(text) <= MAX_RESULT_CHARS and out["more_rows"] is True
+    assert 0 < out["n_rows"] == len(out["rows"]) < 200
+
+
+def test_closing_the_toolbox_drops_its_tables():
+    tools, _ = _tools()
+    _call(tools, "load_table", table="verdicts", suite="sim")
+
+    tools.close()
+
+    out, ok = _call(tools, "sql", query="SELECT count(*) FROM verdicts")
+    assert not ok and "load_table" in out["error"]
+
+
+def test_metric_history_shows_a_night_the_group_failed_rather_than_skipping_it():
+    tools, store = _tools()
+    failed = dataclasses.replace(store.reports["2026-09-24"].groups[0], verdicts=[],
+                                 job_failures=["ECAL noise file 404"])
+    store.reports["2026-09-24"].groups[0] = failed
+    del store.reports["2026-09-24"].groups[1]
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb", nights=5)
+
+    assert ok
+    (series,) = out["series"]
+    assert series["points"][0] == {"night": "2026-09-24", "release": "2026-09-24", "missing": "ECAL noise file 404"}
+    assert series["points"][1]["value"] == 80.0
+
+
+def test_run_tables_name_release_and_config_as_the_report_tables_do():
+    """So a run table joins verdicts on them; a column the group columns
+    already give (results' own platform) is not repeated."""
+    import pandas as pd
+
+    tools, store = _tools()
+    _run_tables(store, pd.DataFrame({
+        "label": ["baseline"], "run_id": ["2026-09-25"], "run_date": [pd.Timestamp("2026-09-25")],
+        "platform": ["x86_64-el9-gcc16-opt"], "k4h_release": ["key4hep-2026-09-24"],
+        "k4h_release_date": [pd.Timestamp("2026-09-24")], "wall_time_s": [12.0],
+    }))
+
+    out, ok = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01")
+
+    assert ok and [c.split()[0] for c in out["columns"]] == [
+        "suite", "detector", "platform", "sample", "config", "run_id", "run_date", "release", "wall_time_s"]
+    assert out["example"][0]["release"] == "2026-09-24"
+
+
+def test_run_table_groups_keep_every_column_any_of_them_has():
+    import pandas as pd
+
+    tools, store = _tools()
+    frames = iter([pd.DataFrame({"run_id": ["a"], "x": [1.0]}),
+                   pd.DataFrame({"run_id": ["b"], "x": [2.0], "y": [3.0]})])
+    store.run_table = lambda *a: (next(frames), {"releases": ["2026-09-24"] * 3, "runs_listed": 3,
+                                                 "runs_read": 3})
+
+    _call(tools, "load_table", table="results", suite="sim")
+    out, _ = _call(tools, "sql", query="SELECT detector, x, y FROM results ORDER BY x")
+
+    assert out["rows"] == [["ALLEGRO_o2_v01", 1.0, None], ["ILD_FCCee_v02", 2.0, 3.0]]
+
+
+def test_a_csv_loads_despite_blank_lines_and_short_rows_but_not_long_ones():
+    tools, store = _tools()
+    store.files["runs/a.csv"] = b"a,b,c\n1,2,3\n\n4,5\n"
+    store.files["runs/b.csv"] = b"a,b\n1,2,3\n"
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/a.csv")
+    assert ok and out["rows"] == 2
+    out, _ = _call(tools, "sql", query="SELECT a, c FROM file ORDER BY a")
+    assert out["rows"] == [[1, 3], [4, None]]
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/b.csv")
+    assert not ok and "line 2" in out["error"]
+
+
+def test_columns_differing_only_in_case_are_told_apart():
+    db = QueryDB()
+
+    db.load("t", ["Name", "name"], [("A", "a")], "test")
+
+    assert [c for c, _ in db.tables["t"].columns] == ["Name", "name_2"]
+
+
+def test_a_table_without_columns_or_with_ragged_rows_is_refused():
+    db = QueryDB()
+
+    with pytest.raises(QueryError, match="no columns"):
+        db.load("t", [], [], "file x.json")
+    with pytest.raises(QueryError, match="other widths"):
+        db.load("t", ["a", "b"], [(1, 2), (3,)], "test")
+
+
+def test_an_empty_json_file_says_it_has_nothing_to_load():
+    tools, store = _tools()
+    store.files["runs/empty.json"] = b"[]"
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/empty.json")
+
+    assert not ok and "no columns" in out["error"]
+
+
+def test_an_empty_query_result_still_has_its_rows():
+    tools, _ = _tools()
+    _call(tools, "load_table", table="verdicts", suite="sim")
+
+    out, ok = _call(tools, "sql", query="SELECT metric FROM verdicts WHERE metric = 'nope'")
+
+    assert ok and out == {"columns": ["metric"], "rows": [], "n_rows": 0}
+
+
+def test_an_aggregate_keeps_a_bounded_number_of_values(monkeypatch):
+    db = QueryDB()
+    db.load("t", ["x"], [(1.0,)], "test")
+
+    monkeypatch.setattr(chat_query, "MAX_AGGREGATE_VALUES", 100)
+
+    with pytest.raises(QueryError, match="at most 100 values"):
+        db.query("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r LIMIT 1000) "
+                 "SELECT median(i) FROM r")
+
+
+def test_an_empty_reply_before_the_last_round_is_not_called_running_out():
+    tools, _ = _tools()
+    router = _ScriptedRouter([
+        Completed("m", "", (ToolCall("c1", "get_night_summary", '{"suite": "sim"}'),), "tool_calls"),
+        Completed("m", "  ", (), "stop"),
+    ])
+
+    done = list(run_turn(router, tools, "sys", [], "?"))[-1]
+
+    assert done.answer == chat_agent._NO_REPLY
+
+
+def test_metric_history_of_a_group_failing_every_night_shows_why():
+    tools, store = _tools()
+    for night, report in store.reports.items():
+        report.groups[0] = dataclasses.replace(report.groups[0], verdicts=[],
+                                               job_failures=[f"crash on {night}"])
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert ok
+    assert [p["missing"] for p in out["series"][0]["points"]] == ["crash on 2026-09-24", "crash on 2026-09-25"]
+
+
+def test_metric_history_of_a_name_nothing_measured_asks_to_check_it():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="no_such_metric")
+
+    assert not ok and "check the names" in out["error"]
+
+
+def test_a_table_past_its_budget_is_refused_before_it_is_all_read(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    read = []
+
+    def rows():
+        for i in range(1000):
+            read.append(i)
+            yield (i, i)
+
+    with pytest.raises(QueryError, match="too much data"):
+        QueryDB().load("t", ["a", "b"], rows(), "test")
+    assert len(read) == 6
+
+
+def test_a_result_is_fetched_within_a_byte_budget_and_long_values_are_cut(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_RESULT_BYTES", 5000)
+    db = _db([(i, "a", 1.0) for i in range(100)])
+
+    _, rows, more = db.query("SELECT printf('%.*c', 3000, 'x') FROM t")
+
+    assert more and 1 <= len(rows) <= 3
+    assert len(rows[0][0]) == chat_query.MAX_RESULT_VALUE_CHARS + 1
+
+
+def test_run_tables_tell_totals_from_parts_and_drop_rows_without_a_measurement():
+    import pandas as pd
+
+    tools, store = _tools()
+    frames = {
+        "phases": pd.DataFrame({"run_id": ["r"] * 3, "label": ["baseline"] * 3,
+                                "phase": ["initialize"] * 3, "component": [None, "A", "B"],
+                                "seconds": [3.9, 1.0, 2.9]}),
+        "components": pd.DataFrame({"run_id": ["r"] * 2, "label": ["baseline"] * 2,
+                                    "component": [None, "A"], "seconds": [None, 1.0]}),
+    }
+    store.run_table = lambda table, *a: (frames[table].copy(), {"releases": ["x"], "runs_listed": 1,
+                                                                "runs_read": 1})
+    store.report_nights = lambda suite: sorted(store.reports, reverse=True)
+
+    _call(tools, "load_table", table="phases", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+    out, _ = _call(tools, "sql", query="SELECT row_kind, sum(seconds) FROM phases GROUP BY row_kind ORDER BY 1")
+    assert out["rows"] == [["component", 3.9], ["phase_total", 3.9]]
+
+    out, ok = _call(tools, "load_table", table="components", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+    assert ok and out["rows"] == 1 and "row_kind" not in " ".join(out["columns"])
+
+
+def test_a_run_table_says_when_it_holds_fewer_releases_or_runs_than_asked():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.run_table = lambda *a: (
+        pd.DataFrame({"run_id": ["r1", "r2", "r3"], "x": [1.0, 2.0, 3.0],
+                      "k4h_release_date": [pd.Timestamp("2026-09-24")] * 3}),
+        {"releases": ["2026-09-24"], "runs_listed": 4, "runs_read": 3})
+
+    out, ok = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01", releases=2)
+
+    assert ok and out["incomplete"] == [
+        {"group": "ALLEGRO_o2_v01/x86_64-el9-gcc16-opt/single_e-_10GeV", "releases": "1 of 2",
+         "runs": "3 of 4 with results data (3 downloaded)"}]
+    assert "say so" in out["incomplete_note"]
+
+
+def test_the_prompts_sub_detector_join_pairs_rows_of_the_same_night_only():
+    import re as _re
+
+    tools, store = _tools()
+    for night, report in store.reports.items():
+        base = report.groups[0].verdicts[2]
+        report.groups[0].verdicts += [
+            dataclasses.replace(base, metric="mean_time_s", label="baseline", value=10.0),
+            dataclasses.replace(base, metric="mean_time_s", label="no_EMEC",
+                                value=7.0 if night == "2026-09-25" else 8.0),
+            # A crashed config's leftover value is no cost.
+            dataclasses.replace(base, metric="mean_time_s", label="no_TPC", value=0.1,
+                                severity=Severity.FAILURE),
+        ]
+    example = _re.search(r"A sub-detector's cost: (SELECT .*? DESC)\.", " ".join(system_prompt(None).split()))
+    _call(tools, "load_table", table="verdicts", suite="sim", nights=2)
+
+    out, ok = _call(tools, "sql", query=example.group(1))
+
+    assert ok
+    assert sorted((r[0], r[3], r[4]) for r in out["rows"]) == [
+        ("2026-09-24", "EMEC", 2.0), ("2026-09-25", "EMEC", 3.0)]
+
+
+def test_metric_history_tells_an_unread_night_from_one_without_the_group():
+    tools, store = _tools()
+    store.read_reports = lambda suite, nights: {"2026-09-25": store.reports["2026-09-25"]}
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert ok and out["nights_not_read"] == ["2026-09-24"] and "nights_without_this_group" not in out
+
+
+
+def _rerun_night(store):
+    """The 09-25 night re-measuring release 09-24, as the report builder
+    writes it: the group's run_date is the night, its k4h_release the release."""
+    for g in store.reports["2026-09-25"].groups:
+        g.run_date = "2026-09-25"
+        g.k4h_release = "key4hep-2026-09-24"
+
+
+def test_report_groups_carry_the_release_measured_not_the_night_it_ran():
+    tools, store = _tools()
+    _rerun_night(store)
+    _call(tools, "load_table", table="verdicts", suite="sim")
+    _call(tools, "load_table", table="report_groups", suite="sim")
+
+    out, _ = _call(tools, "sql", query=(
+        "SELECT g.release, count(*) FROM report_groups g JOIN verdicts v "
+        "ON v.run_id = g.run_id AND v.release = g.release AND v.detector = g.detector GROUP BY 1"))
+
+    assert out["rows"] == [["2026-09-24", 4]]
+
+
+def test_the_curated_tools_name_the_release_measured_not_the_night():
+    tools, store = _tools()
+    _rerun_night(store)
+
+    summary, _ = _call(tools, "get_night_summary", suite="sim")
+    flagged, _ = _call(tools, "get_regressions", suite="sim", detector="ALLEGRO_o2_v01")
+
+    assert summary["confirmed_by_group"][0]["release"] == "2026-09-24"
+    assert flagged["groups"][0]["release"] == "2026-09-24"
+
+
+def test_verdicts_keep_two_run_windows_of_one_release_apart():
+    tools, store = _tools()
+    group = store.reports["2026-09-25"].groups[0]
+    group.verdicts[0] = dataclasses.replace(
+        group.verdicts[0], last_accepted_run_date="2026-09-24", onset_run_date="2026-09-24",
+        last_accepted_run_id="2026-09-24", onset_run_id="2026-09-25")
+    group.verdicts[1] = dataclasses.replace(
+        group.verdicts[1], last_accepted_run_date="2026-09-24", onset_run_date="2026-09-24",
+        last_accepted_run_id="2026-09-23", onset_run_id="2026-09-24")
+    _call(tools, "load_table", table="verdicts", suite="sim")
+
+    out, _ = _call(tools, "sql", query="SELECT window, window_base_run, window_onset_run FROM verdicts "
+                                       "WHERE severity = 'CONFIRMED' ORDER BY window")
+
+    assert out["rows"] == [["2026-09-24..2026-09-24@2026-09-23..2026-09-24", "2026-09-23", "2026-09-24"],
+                           ["2026-09-24..2026-09-24@2026-09-24..2026-09-25", "2026-09-24", "2026-09-25"]]
+
+
+def test_coverage_counts_only_runs_that_produced_rows():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.run_table = lambda *a: (
+        pd.DataFrame({"run_id": ["r1"], "x": [1.0], "k4h_release_date": [pd.Timestamp("2026-09-24")]}),
+        {"releases": ["2026-09-24", "2026-09-23"], "runs_listed": 2, "runs_read": 2})
+
+    out, _ = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01", releases=2)
+
+    assert out["incomplete"][0]["releases"] == "1 of 2"
+    assert out["incomplete"][0]["runs"] == "1 of 2 with results data (2 downloaded)"
+
+
+def test_a_group_with_only_marker_rows_has_no_data():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.report_nights = lambda suite: sorted(store.reports, reverse=True)
+    store.run_table = lambda *a: (pd.DataFrame({"run_id": ["r"], "component": [None]}),
+                                  {"releases": ["x"], "runs_listed": 1, "runs_read": 1})
+
+    out, ok = _call(tools, "load_table", table="components", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+
+    assert not ok and "no components data" in out["error"]
+
+
+def test_a_failed_replacement_leaves_the_table_it_was_to_replace():
+    db = _db()
+
+    with pytest.raises(QueryError, match="other widths"):
+        db.load("t", ["n", "s", "x"], [(9, "z", 1.0), (9, "z")], "test")
+
+    assert db.query("SELECT count(*), max(n) FROM t")[1] == [(3, 3)]
+    assert db.tables["t"].rows == 3
+
+
+def test_an_integer_too_large_for_sqlite_loads_as_a_number():
+    db = QueryDB()
+
+    db.load("t", ["n"], [(2**70,)], "test")
+
+    assert db.query("SELECT n FROM t")[1] == [(float(2**70),)]
+
+
+def test_a_querys_aggregates_share_one_budget(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_AGGREGATE_VALUES", 50)
+    db = _db([(i, f"g{i % 10}", float(i)) for i in range(100)])
+
+    with pytest.raises(QueryError, match="at most 50 values"):
+        db.query("SELECT s, median(x) FROM t GROUP BY s")
+    # A query within it runs, and each query has the budget anew.
+    assert len(db.query("SELECT s, median(x) FROM t WHERE n < 40 GROUP BY s")[1]) == 10
+    assert len(db.query("SELECT s, median(x) FROM t WHERE n < 40 GROUP BY s")[1]) == 10
+
+
+def test_a_report_table_too_large_is_refused_before_its_rows_are_built(monkeypatch):
+    from chat.tools import sql as sql_tools
+
+    tools, _ = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    monkeypatch.setattr(sql_tools, "verdict_rows", lambda *a: pytest.fail("rows were built"))
+
+    out, ok = _call(tools, "load_table", table="verdicts", suite="sim")
+
+    assert not ok and "more than this question's tables may hold" in out["error"]
+
+
+def test_a_json_table_too_large_is_refused_before_it_is_built(monkeypatch):
+    tools, store = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    store.files["runs/big.json"] = json.dumps([{"a": i, "b": i} for i in range(20)]).encode()
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/big.json")
+
+    assert not ok and "json_path" in out["error"]
+
+
+def test_metric_history_of_reports_none_could_read_says_so():
+    tools, store = _tools()
+    store.read_reports = lambda suite, nights: {}
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert not ok and "could be read" in out["error"]
+
+
+
+def test_declared_column_types_make_sql_compute_on_numbers():
+    tools, store = _tools()
+    store.files["runs/t.csv"] = b"time_s,n_events\n3,2\n3.5,2\n"
+    out, _ = _call(tools, "load_table", table="file", path="runs/t.csv")
+    assert out["columns"] == ["time_s REAL", "n_events INTEGER"]
+
+    out, _ = _call(tools, "sql", query="SELECT time_s / n_events, time_s > '2' FROM file")
+
+    assert out["rows"] == [[1.5, 1], [1.75, 1]]
+
+
+def test_a_column_of_numbers_and_text_keeps_each_value_as_it_is():
+    db = QueryDB()
+
+    db.load("t", ["v"], [(1,), ("n/a",), (2.5,)], "test")
+
+    assert db.tables["t"].columns == (("v", "MIXED"),)
+    assert db.query("SELECT typeof(v) FROM t")[1] == [("integer",), ("text",), ("real",)]
+
+
+def test_a_json_tables_nested_objects_count_against_the_budget(monkeypatch):
+    tools, store = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    store.files["runs/nested.json"] = json.dumps([{"a": {"x": 1, "y": 2, "z": 3}}] * 4).encode()
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/nested.json")
+
+    assert not ok and "4 records of 3 keys" in out["error"]
+
+
+def test_the_store_keeps_failed_configs_out_of_derived_run_tables(monkeypatch):
+    """As the pages do: a crashed baseline's partial component times never
+    reach a table, its healthy sibling config's do; results keeps both."""
+    import pandas as pd
+
+    from chat import store as chat_store
+
+    day = pd.Timestamp("2026-09-24")
+    results = pd.DataFrame({"run_id": ["r", "r"], "label": ["baseline", "variant"],
+                            "returncode": [139, 0], "x_date": [day, day], "wall_time_s": [5.0, 9.0]})
+    components = pd.DataFrame({"run_id": ["r"] * 4, "label": ["baseline", "baseline", "variant", "variant"],
+                               "component": ["A", "B", "A", "B"], "seconds": [1.0, 2.0, 3.0, 4.0],
+                               "x_date": [day] * 4})
+    fetched = []
+    monkeypatch.setattr(chat_store, "cached_list_stacks", lambda *a: ["key4hep-2026-09-24"])
+    monkeypatch.setattr(chat_store, "cached_list_runs", lambda *a: ["r"])
+    monkeypatch.setattr(chat_store, "cached_fetch_runs_windowed",
+                        lambda *a: fetched.append(a[-1]) or ("dir/r",))
+    monkeypatch.setitem(chat_store._RUN_TABLES, "components", (("c",), lambda dirs: components))
+    monkeypatch.setitem(chat_store._RUN_TABLES, "results", (("r",), lambda dirs: results))
+    monkeypatch.setattr(chat_store.data, "cached_load_trend_results", lambda dirs: results)
+    store = chat_store.DashboardStore("https://data", "/cache")
+
+    frame, _ = store.run_table("components", "reco", "D", "P", "S", 1)
+    raw, _ = store.run_table("results", "reco", "D", "P", "S", 1)
+
+    assert sorted(frame["label"]) == ["variant", "variant"]
+    assert sorted(raw["label"]) == ["baseline", "variant"]
+    # The results a derived table is judged by come with its files.
+    assert "*_results.csv" in fetched[0] and fetched[1] == ("r",)

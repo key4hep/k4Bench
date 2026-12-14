@@ -380,7 +380,7 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
     router = _router(chat.url, chat.api_key, chat.models)
     view = current_view()
     toolbox = Toolbox(
-        DashboardStore(config.data_url), dashboard_url=config.dashboard_url,
+        DashboardStore(config.data_url, config.cache_dir), dashboard_url=config.dashboard_url,
         view=lambda: view.as_dict() if view else None,
     )
     system = system_prompt(view.as_dict() if view else None)
@@ -440,6 +440,8 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         except Exception:  # noqa: BLE001 - the window must survive anything a turn throws
             _log.exception("chat: turn failed")
             record["content"] = "Something went wrong while answering. Please try again."
+        finally:
+            toolbox.close()
         quiet.empty()
         if status is not None:
             n = len(record["lookups"])

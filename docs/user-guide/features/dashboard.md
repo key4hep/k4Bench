@@ -1216,7 +1216,51 @@ The model answers through read-only tools, never from memory:
 | `get_metric_history` | one metric across the last nights' reports, one series per platform, since each platform has its own baseline |
 | `get_blame` | each confirmed regression joined to the blame entry for its exact window, grouped as blame ranks them (a window inside one release keeps its run window): the real-or-noise assessment and the candidates in blame's own order, or none named when blame withheld its ranking |
 | `get_stack_changes` | the stack diff between two releases, chosen as the Stack Changes view chooses it: whole measured stacks, externals such as Geant4 and ROOT included, only when both ends were captured completely, else only the git commits both ends recorded; it says which parts were compared, and lists a package whose revision one end did not record as not compared rather than as added or removed, and then never calls the releases identical (the Stack Changes view does the same) |
+| `load_table`, `sql` | data loaded as SQL tables and queried, for questions that need many values at once (the slowest algorithm, counts, averages, trends, comparisons across detectors); see below |
 | `browse_store`, `read_store_file` | any directory or file of the store: a slice of a JSON file, the lines of a log containing some text, the head of a CSV |
+
+**Tables and SQL.** A question such as "which reco algorithm is the slowest
+overall?" needs hundreds of numbers, far more than a model can read, and an
+exact sort over them. So the model loads the data it needs as tables and asks
+for only the rows that answer:
+
+| Table | One row per | Built from |
+| --- | --- | --- |
+| `verdicts` | judged metric of a run group on a night: value, baseline, change, severity, change window; reco components included | the newest 1–14 nightly reports |
+| `report_groups` | run group on a night: reliability, counts, job failures, notes, CI run | the newest 1–14 nightly reports |
+| `results`, `event_timing`, `regions` (sim), `components`, `algorithm_timing`, `phases`, `heap` (reco), `collections`, `machine` | run and config (and region, component, phase or collection), with `release` and `config` named as in `verdicts` | the trend views' own tables, over a run group's newest releases that ran its sample |
+| `file` | record of any `.csv` or `.json` file of the store | that file |
+
+The tables live in an in-memory SQLite database of the question's own, dropped
+once it is answered. The SQL comes from a model anyone can talk to, so it may
+only read: writes, `ATTACH` and `PRAGMA` are refused, one statement runs per
+call, a query is stopped after 5 s, no value it builds exceeds 1 MB, SQLite never
+holds more than 256 MB in the whole dashboard, and a question's tables hold at
+most 3 million values. What the process holds outside SQLite is bounded too:
+rows are converted one at a time and a load stops at that cap, a result is
+fetched row by row up to 200 rows and 200 kB with long values cut, and
+`median`, `stdev` and `percentile` take at most a million values each. A run
+table spans at most 8 run groups and 24 group-releases, since each run is
+downloaded the first time it is read (one to three seconds); report tables read
+the nightly reports the pages already cache.
+
+Where a run table keeps a whole beside its parts — a phase and the components
+in it, a job's heap and its components', an event's size and its collections' —
+a `row_kind` column tells them apart, so a sum never counts one twice; `regions`
+holds every time once per attribution. A run table says when it holds fewer
+releases than asked for, runs that could not be downloaded, or runs without its
+data (a missing file, a run older than the measurement), and the model is told
+to say so. `verdicts` carries each change window as the dashboard writes it, so
+two windows inside one release stay apart, and every table's `release` is the
+Key4hep release measured, never the night it was measured. A load that fails
+leaves the table it was to replace as it was, and columns are declared with the
+types their values have, so SQL divides and compares numbers as numbers.
+
+As on the pages, run tables other than `results` keep only the configs whose
+result says they ran to the end: a crashed config's partial measurements never
+reach a ranking, while `results` keeps them with their return code. The model is
+told to leave FAILURE values out of every sum, average and difference, and to
+say when it uses values that were not judged.
 
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside
@@ -1247,8 +1291,8 @@ not in it.
 so **Refresh Data** does not reset them), declines questions that are not
 about k4Bench, and takes questions of up to 2000 characters. One question may
 make at most 12 data lookups reading at most 80,000 characters before it must
-answer, and a log is searched for plain text only, so no question can tie up
-the dashboard; a conversation keeps its last six questions, trimmed to a fixed
+answer from what it found, and a log is searched for plain text only, so no
+question can tie up the dashboard; a conversation keeps its last six questions, trimmed to a fixed
 size. Questions, and
 the data the tools return for them, are sent to the AI Gateway to be answered.
 Without `K4BENCH_CHAT_API_KEY`, or with `K4BENCH_CHAT_ENABLED=0`, there is no
