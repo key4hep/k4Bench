@@ -77,7 +77,8 @@ _CSS = """
 .st-key-k4b_chat_panel {
     position: relative;
     width: min(var(--k4b-chat-w, 27rem), calc(100vw - 2rem)) !important;
-    height: min(var(--k4b-chat-h, 38rem), calc(100vh - 3rem)) !important;
+    --k4b-panel-h: min(var(--k4b-chat-h, 38rem), calc(100vh - 3rem));
+    height: var(--k4b-panel-h) !important;
     gap: 0.4rem; flex-wrap: nowrap;
     --k4b-border: light-dark(rgba(49, 51, 63, 0.18), rgba(250, 250, 250, 0.18));
     --k4b-muted: light-dark(rgba(49, 51, 63, 0.6), rgba(250, 250, 250, 0.6));
@@ -93,7 +94,12 @@ _CSS = """
 .k4b-chat-resizing, .k4b-chat-resizing * { user-select: none !important; }
 .st-key-k4b_chat_panel > * { flex-shrink: 0; }
 .st-key-k4b_chat_panel > [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_messages) {
-    flex: 1 1 0 !important; height: auto !important; min-height: 5rem;
+    flex: 1 1 0 !important; height: auto !important; min-height: 3rem;
+}
+/* A long question scrolls inside its box rather than pushing the send button
+   out of the window. */
+.st-key-k4b_chat_panel textarea {
+    max-height: calc(var(--k4b-panel-h) * 0.3) !important; overflow-y: auto !important;
 }
 .st-key-k4b_chat_panel h4 { padding: 0; margin: 0; }
 .st-key-k4b_chat_panel [data-testid="stCaptionContainer"] { font-size: 0.72rem; }
@@ -151,48 +157,66 @@ _JS = """
   const STORE = "k4b-chat-size", PANEL = ".st-key-k4b_chat_panel";
   const root = document.documentElement;
   const rem = () => parseFloat(getComputedStyle(root).fontSize) || 16;
+  const size = (v) => (typeof v === "number" && v > 0 ? v : null);
   const load = () => {
-    try { const s = JSON.parse(localStorage.getItem(STORE)); return s && s.w > 0 && s.h > 0 ? s : null; }
-    catch (e) { return null; }
+    try {
+      const s = JSON.parse(localStorage.getItem(STORE)) || {};
+      return { w: size(s.w), h: size(s.h) };
+    } catch (e) { return { w: null, h: null }; }
   };
-  let chosen = load();  // the size the viewer dragged to, in pixels
+  // The size the viewer dragged to, in pixels, each side on its own: null is
+  // the default. Dragging one edge keeps what was chosen for the other.
+  let chosen = load();
 
   const apply = () => {
-    for (const [name, value] of [["--k4b-chat-w", chosen && chosen.w], ["--k4b-chat-h", chosen && chosen.h]]) {
+    for (const [name, value] of [["--k4b-chat-w", chosen.w], ["--k4b-chat-h", chosen.h]]) {
       if (value) root.style.setProperty(name, value + "px");
       else root.style.removeProperty(name);
     }
   };
+  const save = () => {
+    try {
+      if (chosen.w || chosen.h) localStorage.setItem(STORE, JSON.stringify(chosen));
+      else localStorage.removeItem(STORE);
+    } catch (e) {}
+  };
 
   const startDrag = (ev, dx, dy) => {
-    const panel = ev.currentTarget.closest(PANEL);
+    const grip = ev.currentTarget, panel = grip.closest(PANEL);
     if (!panel || ev.button !== 0) return;
     ev.preventDefault();
     const x0 = ev.clientX, y0 = ev.clientY, w0 = panel.offsetWidth, h0 = panel.offsetHeight;
-    const grip = ev.currentTarget;
-    grip.setPointerCapture(ev.pointerId);
-    root.classList.add("k4b-chat-resizing");
+    const clamp = (v, lo, hi) => Math.round(Math.max(lo, Math.min(hi, v)));
     const move = (e) => {
-      const maxW = window.innerWidth - 2 * rem(), maxH = window.innerHeight - 3 * rem();
       chosen = {
-        w: Math.round(Math.max(18 * rem(), Math.min(maxW, w0 + dx * (x0 - e.clientX)))),
-        h: Math.round(Math.max(20 * rem(), Math.min(maxH, h0 + dy * (y0 - e.clientY)))),
+        w: dx ? clamp(w0 + x0 - e.clientX, 18 * rem(), window.innerWidth - 2 * rem()) : chosen.w,
+        h: dy ? clamp(h0 + y0 - e.clientY, 20 * rem(), window.innerHeight - 3 * rem()) : chosen.h,
       };
       apply();
     };
+    // However the drag ends (released, cancelled, the window closed under
+    // the pointer, the tab losing focus), it ends once and leaves nothing behind.
+    const ENDS = ["pointerup", "pointercancel", "blur"];
+    let done = false;
     const end = () => {
-      grip.removeEventListener("pointermove", move);
+      if (done) return;
+      done = true;
+      window.removeEventListener("pointermove", move);
+      for (const type of ENDS) window.removeEventListener(type, end);
+      grip.removeEventListener("lostpointercapture", end);
       root.classList.remove("k4b-chat-resizing");
-      if (chosen) { try { localStorage.setItem(STORE, JSON.stringify(chosen)); } catch (e) {} }
+      save();
     };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", end, { once: true });
-    grip.addEventListener("pointercancel", end, { once: true });
+    window.addEventListener("pointermove", move);
+    for (const type of ENDS) window.addEventListener(type, end);
+    grip.addEventListener("lostpointercapture", end);
+    root.classList.add("k4b-chat-resizing");
+    grip.setPointerCapture(ev.pointerId);
   };
 
   const reset = () => {
-    chosen = null;
-    try { localStorage.removeItem(STORE); } catch (e) {}
+    chosen = { w: null, h: null };
+    save();
     apply();
   };
 
