@@ -1248,8 +1248,12 @@ Where a run table keeps a whole beside its parts — a phase and the components
 in it, a job's heap and its components', an event's size and its collections' —
 a `row_kind` column tells them apart, so a sum never counts one twice; `regions`
 holds every time once per attribution. A run table says when it holds fewer
-releases than asked for, or runs that could not be downloaded, and the model is
-told to say so.
+releases than asked for, runs that could not be downloaded, or runs without its
+data (a missing file, a run older than the measurement), and the model is told
+to say so. `verdicts` carries each change window as the dashboard writes it, so
+two windows inside one release stay apart, and every table's `release` is the
+Key4hep release measured, never the night it was measured. A load that fails
+leaves the table it was to replace as it was.
 
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside

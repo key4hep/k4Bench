@@ -1494,13 +1494,15 @@ def test_run_tables_lead_with_their_group_and_rename_a_sub_detector():
     calls = _run_tables(store, pd.DataFrame({
         "run_id": ["2026-09-25"], "label": ["baseline"], "detector": ["ECalBarrel"],
         "mean_time_s": [2.3], "x_date": [pd.Timestamp("2026-09-24")],
+        "k4h_release_date": [pd.Timestamp("2026-09-24")],
     }))
 
     out, ok = _call(tools, "load_table", table="regions", suite="sim", releases=4)
 
     assert ok and out["rows"] == 2
     assert [c.split()[0] for c in out["columns"]] == [
-        "suite", "detector", "platform", "sample", "run_id", "config", "subdetector", "mean_time_s"]
+        "suite", "detector", "platform", "sample", "run_id", "config", "subdetector", "mean_time_s",
+        "release"]
     assert out["releases"] == ["2026-09-24"]
     assert calls == [("regions", "ALLEGRO_o2_v01", 4), ("regions", "ILD_FCCee_v02", 4)]
 
@@ -1763,14 +1765,16 @@ def test_a_run_table_says_when_it_holds_fewer_releases_or_runs_than_asked():
     import pandas as pd
 
     tools, store = _tools()
-    store.run_table = lambda *a: (pd.DataFrame({"run_id": ["r"], "x": [1.0]}),
-                                  {"releases": ["2026-09-24"], "runs_listed": 4, "runs_read": 3})
+    store.run_table = lambda *a: (
+        pd.DataFrame({"run_id": ["r1", "r2", "r3"], "x": [1.0, 2.0, 3.0],
+                      "k4h_release_date": [pd.Timestamp("2026-09-24")] * 3}),
+        {"releases": ["2026-09-24"], "runs_listed": 4, "runs_read": 3})
 
     out, ok = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01", releases=2)
 
     assert ok and out["incomplete"] == [
         {"group": "ALLEGRO_o2_v01/x86_64-el9-gcc16-opt/single_e-_10GeV", "releases": "1 of 2",
-         "runs": "3 of 4 read"}]
+         "runs": "3 of 4 with results data (3 downloaded)"}]
     assert "say so" in out["incomplete_note"]
 
 
@@ -1803,3 +1807,142 @@ def test_metric_history_tells_an_unread_night_from_one_without_the_group():
                     sample="single_e-_10GeV", metric="peak_vmem_mb")
 
     assert ok and out["nights_not_read"] == ["2026-09-24"] and "nights_without_this_group" not in out
+
+
+
+def _rerun_night(store):
+    """The 09-25 night re-measuring release 09-24, as the report builder
+    writes it: the group's run_date is the night, its k4h_release the release."""
+    for g in store.reports["2026-09-25"].groups:
+        g.run_date = "2026-09-25"
+        g.k4h_release = "key4hep-2026-09-24"
+
+
+def test_report_groups_carry_the_release_measured_not_the_night_it_ran():
+    tools, store = _tools()
+    _rerun_night(store)
+    _call(tools, "load_table", table="verdicts", suite="sim")
+    _call(tools, "load_table", table="report_groups", suite="sim")
+
+    out, _ = _call(tools, "sql", query=(
+        "SELECT g.release, count(*) FROM report_groups g JOIN verdicts v "
+        "ON v.run_id = g.run_id AND v.release = g.release AND v.detector = g.detector GROUP BY 1"))
+
+    assert out["rows"] == [["2026-09-24", 4]]
+
+
+def test_the_curated_tools_name_the_release_measured_not_the_night():
+    tools, store = _tools()
+    _rerun_night(store)
+
+    summary, _ = _call(tools, "get_night_summary", suite="sim")
+    flagged, _ = _call(tools, "get_regressions", suite="sim", detector="ALLEGRO_o2_v01")
+
+    assert summary["confirmed_by_group"][0]["release"] == "2026-09-24"
+    assert flagged["groups"][0]["release"] == "2026-09-24"
+
+
+def test_verdicts_keep_two_run_windows_of_one_release_apart():
+    tools, store = _tools()
+    group = store.reports["2026-09-25"].groups[0]
+    group.verdicts[0] = dataclasses.replace(
+        group.verdicts[0], last_accepted_run_date="2026-09-24", onset_run_date="2026-09-24",
+        last_accepted_run_id="2026-09-24", onset_run_id="2026-09-25")
+    group.verdicts[1] = dataclasses.replace(
+        group.verdicts[1], last_accepted_run_date="2026-09-24", onset_run_date="2026-09-24",
+        last_accepted_run_id="2026-09-23", onset_run_id="2026-09-24")
+    _call(tools, "load_table", table="verdicts", suite="sim")
+
+    out, _ = _call(tools, "sql", query="SELECT window, window_base_run, window_onset_run FROM verdicts "
+                                       "WHERE severity = 'CONFIRMED' ORDER BY window")
+
+    assert out["rows"] == [["2026-09-24..2026-09-24@2026-09-23..2026-09-24", "2026-09-23", "2026-09-24"],
+                           ["2026-09-24..2026-09-24@2026-09-24..2026-09-25", "2026-09-24", "2026-09-25"]]
+
+
+def test_coverage_counts_only_runs_that_produced_rows():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.run_table = lambda *a: (
+        pd.DataFrame({"run_id": ["r1"], "x": [1.0], "k4h_release_date": [pd.Timestamp("2026-09-24")]}),
+        {"releases": ["2026-09-24", "2026-09-23"], "runs_listed": 2, "runs_read": 2})
+
+    out, _ = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01", releases=2)
+
+    assert out["incomplete"][0]["releases"] == "1 of 2"
+    assert out["incomplete"][0]["runs"] == "1 of 2 with results data (2 downloaded)"
+
+
+def test_a_group_with_only_marker_rows_has_no_data():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.report_nights = lambda suite: sorted(store.reports, reverse=True)
+    store.run_table = lambda *a: (pd.DataFrame({"run_id": ["r"], "component": [None]}),
+                                  {"releases": ["x"], "runs_listed": 1, "runs_read": 1})
+
+    out, ok = _call(tools, "load_table", table="components", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+
+    assert not ok and "no components data" in out["error"]
+
+
+def test_a_failed_replacement_leaves_the_table_it_was_to_replace():
+    db = _db()
+
+    with pytest.raises(QueryError, match="other widths"):
+        db.load("t", ["n", "s", "x"], [(9, "z", 1.0), (9, "z")], "test")
+
+    assert db.query("SELECT count(*), max(n) FROM t")[1] == [(3, 3)]
+    assert db.tables["t"].rows == 3
+
+
+def test_an_integer_too_large_for_sqlite_loads_as_a_number():
+    db = QueryDB()
+
+    db.load("t", ["n"], [(2**70,)], "test")
+
+    assert db.query("SELECT n FROM t")[1] == [(float(2**70),)]
+
+
+def test_a_querys_aggregates_share_one_budget(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_AGGREGATE_VALUES", 50)
+    db = _db([(i, f"g{i % 10}", float(i)) for i in range(100)])
+
+    with pytest.raises(QueryError, match="at most 50 values"):
+        db.query("SELECT s, median(x) FROM t GROUP BY s")
+    # A query within it runs, and each query has the budget anew.
+    assert len(db.query("SELECT s, median(x) FROM t WHERE n < 40 GROUP BY s")[1]) == 10
+    assert len(db.query("SELECT s, median(x) FROM t WHERE n < 40 GROUP BY s")[1]) == 10
+
+
+def test_a_report_table_too_large_is_refused_before_its_rows_are_built(monkeypatch):
+    from chat.tools import sql as sql_tools
+
+    tools, _ = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    monkeypatch.setattr(sql_tools, "verdict_rows", lambda *a: pytest.fail("rows were built"))
+
+    out, ok = _call(tools, "load_table", table="verdicts", suite="sim")
+
+    assert not ok and "more than this question's tables may hold" in out["error"]
+
+
+def test_a_json_table_too_large_is_refused_before_it_is_built(monkeypatch):
+    tools, store = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    store.files["runs/big.json"] = json.dumps([{"a": i, "b": i} for i in range(20)]).encode()
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/big.json")
+
+    assert not ok and "json_path" in out["error"]
+
+
+def test_metric_history_of_reports_none_could_read_says_so():
+    tools, store = _tools()
+    store.read_reports = lambda suite, nights: {}
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert not ok and "could be read" in out["error"]

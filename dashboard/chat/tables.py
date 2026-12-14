@@ -18,13 +18,15 @@ from __future__ import annotations
 import csv
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import pandas as pd
 
+from k4bench.labels import RELEASE_PREFIX
 from k4bench.layout import RECO, SIM
-from k4bench.regression.models import NightlyReport
+from k4bench.regression.models import NightlyReport, RunGroupReport
+from k4bench.regression.render import window_token
 
 
 @dataclass(frozen=True)
@@ -108,8 +110,8 @@ _DROPPED = frozenset({"x_date", "k4h_release"})
 VERDICT_COLUMNS = (
     "suite", "night", "detector", "platform", "sample", "release", "run_id", "config",
     "metric", "family", "component", "value", "baseline_median", "baseline_mad",
-    "change_pct", "z_score", "severity", "direction", "window_base", "window_onset",
-    "group_reliable", "reason",
+    "change_pct", "z_score", "severity", "direction", "window", "window_base",
+    "window_onset", "window_base_run", "window_onset_run", "group_reliable", "reason",
 )
 GROUP_COLUMNS = (
     "suite", "night", "detector", "platform", "sample", "release", "run_id", "reliable",
@@ -123,39 +125,64 @@ def _val(x):
     return getattr(x, "value", x)
 
 
-def verdict_rows(suite: str, night: str, report: NightlyReport) -> list[tuple]:
-    """Every verdict of *report*, in :data:`VERDICT_COLUMNS` order."""
-    rows = []
+def release_of(group: RunGroupReport) -> str | None:
+    """The Key4hep release *group* measured, as a date. Not its ``run_date``:
+    that is the night the benchmark ran, which re-measures a release whenever
+    no new one was published."""
+    return group.k4h_release.removeprefix(RELEASE_PREFIX) or None
+
+
+def verdict_rows(suite: str, night: str, report: NightlyReport, keep=lambda g: True) -> Iterator[tuple]:
+    """Every verdict of *report*'s groups that *keep* keeps, in
+    :data:`VERDICT_COLUMNS` order. ``window`` is the change window as the
+    dashboard writes it (``REL..REL@RUN..RUN`` inside one release), so two
+    windows of one release stay apart."""
     for g in report.groups:
+        if not keep(g):
+            continue
         for v in g.verdicts:
-            rows.append((
+            window = (window_token(v.last_accepted_run_date, v.onset_run_date,
+                                   v.last_accepted_run_id, v.onset_run_id)
+                      if v.onset_run_date else None)
+            yield (
                 suite, night, g.detector, g.platform, g.sample, v.run_date, v.run_id, v.label,
                 v.metric, v.metric_family, v.sub_detector, v.value, v.baseline_median,
                 v.baseline_mad, None if v.pct_change is None else v.pct_change * 100,
-                v.z_score, _val(v.severity), _val(v.direction),
-                v.last_accepted_run_date, v.onset_run_date, g.reliable,
-                (v.reason or "")[:REASON_CHARS] or None,
-            ))
-    return rows
+                v.z_score, _val(v.severity), _val(v.direction), window,
+                v.last_accepted_run_date, v.onset_run_date, v.last_accepted_run_id,
+                v.onset_run_id, g.reliable, (v.reason or "")[:REASON_CHARS] or None,
+            )
 
 
-def group_rows(suite: str, night: str, report: NightlyReport) -> list[tuple]:
-    """Every run group of *report*, in :data:`GROUP_COLUMNS` order."""
-    return [(
-        suite, night, g.detector, g.platform, g.sample, g.run_date, g.run_id, g.reliable,
-        len(g.regressions), len(g.watches), len(g.failures),
-        " | ".join(m[:300] for m in g.job_failures[:5]) or None,
-        " | ".join(m[:300] for m in g.notes[:5]) or None,
-        g.github_run_url,
-    ) for g in report.groups]
+def group_rows(suite: str, night: str, report: NightlyReport, keep=lambda g: True) -> Iterator[tuple]:
+    """Every run group of *report* that *keep* keeps, in :data:`GROUP_COLUMNS` order."""
+    for g in report.groups:
+        if keep(g):
+            yield (
+                suite, night, g.detector, g.platform, g.sample, release_of(g), g.run_id,
+                g.reliable, len(g.regressions), len(g.watches), len(g.failures),
+                " | ".join(m[:300] for m in g.job_failures[:5]) or None,
+                " | ".join(m[:300] for m in g.notes[:5]) or None,
+                g.github_run_url,
+            )
 
 
-def frame_rows(
-    table: RunTable, frame: pd.DataFrame, group: dict[str, str],
-) -> tuple[list[str], list[tuple]]:
+@dataclass(frozen=True)
+class FrameRows:
+    """One run group's part of a run table, its rows not yet read."""
+
+    columns: list[str]
+    n_rows: int
+    #: Runs, and releases, with at least one row.
+    n_runs: int
+    releases: frozenset[str]
+    rows: Iterator[tuple]
+
+
+def frame_rows(table: RunTable, frame: pd.DataFrame, group: dict[str, str]) -> FrameRows:
     """*frame*, a run table *table*, as columns and rows: led by the *group*
     columns that say which run group they are of, with its totals told from
-    its parts (:class:`Totals`)."""
+    its parts (:class:`Totals`). The rows are read only when iterated."""
     totals = table.totals
     if totals is not None and totals.column in frame.columns:
         whole = frame[totals.column].isna()
@@ -167,31 +194,44 @@ def frame_rows(
     frame = frame.rename(columns={c: _RENAMED[c] for c in frame.columns if c in _RENAMED})
     # A column the group columns already give (``results`` has ``platform``).
     frame = frame.drop(columns=[c for c in frame.columns if c in group])
+    keys = [c for c in ("release", "run_id") if c in frame.columns]
+    runs = frame[keys].drop_duplicates() if keys and len(frame) else frame.iloc[0:0]
+    releases = (frozenset(str(_date(r)) for r in frame["release"].dropna().unique())
+                if "release" in frame.columns else frozenset())
     lead = tuple(group.values())
-    columns = [*group, *map(str, frame.columns)]
-    return columns, [lead + tuple(r) for r in frame.itertuples(index=False, name=None)]
+    return FrameRows(
+        [*group, *map(str, frame.columns)], len(frame), len(runs), releases,
+        (lead + tuple(r) for r in frame.itertuples(index=False, name=None)),
+    )
+
+
+def _date(v):
+    return v.date().isoformat() if isinstance(v, pd.Timestamp) else v
 
 
 def file_rows(
-    data: bytes, path: str, select=None,
-) -> tuple[list[str], list[tuple]]:
+    data: bytes, path: str, select=None, max_cells: int | None = None,
+) -> tuple[list[str], Iterator[tuple]]:
     """A store file as a table: a CSV as it is; a JSON document — or the part
     *select* picks of it — as a list of records (one row each), an object of
-    records (one row each, its key in ``key``), or one object (one row)."""
+    records (one row each, its key in ``key``), or one object (one row). Rows
+    are read as they are iterated; a JSON table past *max_cells* values is
+    refused before it is built."""
     if path.endswith((".csv", ".tsv")):
         text = data.decode("utf-8", errors="replace")
         reader = csv.reader(io.StringIO(text), delimiter="\t" if path.endswith(".tsv") else ",")
         header = next(reader, None)
         if not header:
             raise ValueError(f"{path} is empty")
-        rows = []
-        for n, r in enumerate(reader, 2):
-            if not r:
-                continue  # a blank line
-            if len(r) > len(header):
-                raise ValueError(f"line {n} of {path} has {len(r)} cells for {len(header)} columns")
-            rows.append(_typed(r + [""] * (len(header) - len(r))))
-        return header, rows
+
+        def rows() -> Iterator[tuple]:
+            for n, r in enumerate(reader, 2):
+                if not r:
+                    continue  # a blank line
+                if len(r) > len(header):
+                    raise ValueError(f"line {n} of {path} has {len(r)} cells for {len(header)} columns")
+                yield _typed(r + [""] * (len(header) - len(r)))
+        return header, rows()
     if not path.endswith(".json"):
         raise ValueError("only .csv, .tsv and .json files load as tables; read others with "
                          "read_store_file")
@@ -205,9 +245,14 @@ def file_rows(
         records = [doc]
     else:
         raise ValueError("that part of the document is a single value, not a table")
+    if max_cells is not None:
+        keys = {k for r in records for k in r}
+        if len(records) * max(1, len(keys)) > max_cells:
+            raise ValueError(f"{path}: {len(records):,} records of {len(keys)} keys are more than "
+                             f"this question's tables may hold; select a part with json_path")
     frame = pd.json_normalize(records, max_level=1)
     frame = frame.map(lambda v: json.dumps(v) if isinstance(v, (list, dict)) else v)
-    return [str(c) for c in frame.columns], list(frame.itertuples(index=False, name=None))
+    return [str(c) for c in frame.columns], frame.itertuples(index=False, name=None)
 
 
 def _typed(row: Sequence[str]) -> tuple:

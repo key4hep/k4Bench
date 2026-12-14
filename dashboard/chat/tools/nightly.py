@@ -22,6 +22,7 @@ from chat.tools.base import (
     val,
     window_of,
 )
+from chat.tables import release_of
 from chat.tools.blame import windows_digest
 from k4bench.regression.models import MetricVerdict
 from k4bench.regression.render import regression_href, window_href
@@ -51,7 +52,7 @@ def get_night_summary(ctx: Context, suite: str, night: str | None = None) -> dic
         biggest = sorted(regs, key=lambda v: -abs(v.pct_change or 0))
         groups.append({
             "detector": g.detector, "platform": g.platform, "sample": g.sample,
-            "release": g.run_date, "n_confirmed": len(regs), "n_new": len(g.new_regressions),
+            "release": release_of(g), "n_confirmed": len(regs), "n_new": len(g.new_regressions),
             "directions": dict(Counter(val(v.direction) for v in regs)),
             "metrics": dict(Counter(v.metric for v in regs).most_common(8)),
             "largest": [brief(v) for v in biggest[:5]],
@@ -130,7 +131,7 @@ def get_regressions(
         out.append(row)
     return clean({
         "suite": suite, "night": night, "detector": detector,
-        "groups": [{"sample": g.sample, "platform": g.platform, "release": g.run_date,
+        "groups": [{"sample": g.sample, "platform": g.platform, "release": release_of(g),
                     "reliable": g.reliable, "job_failures": g.job_failures[:5],
                     "notes": g.notes[:5], "ci_run": g.github_run_url} for g in groups],
         "n_matching": len(rows), "verdicts": out,
@@ -153,6 +154,8 @@ def get_metric_history(
     no_run: list[str] = []
     unreadable: list[str] = []
     reports = ctx.store.read_reports(suite, tuple(chosen))
+    if not reports:
+        raise ToolError(f"none of the {suite} reports {list(chosen)} could be read")
     for night in reversed(chosen):
         report = reports.get(night)
         if report is None:
@@ -182,7 +185,7 @@ def get_metric_history(
                 # The group ran but has no value: say why, so a gap is
                 # never read as a night without a report.
                 why = g.job_failures[:1] or g.notes[:1] or [_NOT_MEASURED]
-                point = {"night": night, "release": g.run_date, "missing": why[0][:200]}
+                point = {"night": night, "release": release_of(g), "missing": why[0][:200]}
             series.setdefault(g.platform, []).append(clean(point))
     points = [p for pts in series.values() for p in pts]
     # Nothing measured and nothing that says why: most likely a name that

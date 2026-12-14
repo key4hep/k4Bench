@@ -8,6 +8,7 @@ import json
 from chat.query import MAX_ROWS
 from chat.tables import (
     GROUP_COLUMNS,
+    FrameRows,
     RUN_TABLE_NAMES,
     RUN_TABLES,
     VERDICT_COLUMNS,
@@ -57,7 +58,8 @@ def load_table(
         if truncated:
             raise ToolError(f"{path} is larger than {MAX_FILE_BYTES // 2**20} MB")
         try:
-            columns, rows = file_rows(data, path, lambda d: select(d, json_path))
+            columns, rows = file_rows(data, path, lambda d: select(d, json_path),
+                                      max_cells=ctx.db.room(name))
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         return _loaded(ctx, name, columns, rows, f"file {path}")
@@ -81,12 +83,18 @@ def _load_report_table(
         raise ToolError(f"none of the {suite} reports {list(chosen)} could be read")
     columns, build = ((VERDICT_COLUMNS, verdict_rows) if table == "verdicts"
                       else (GROUP_COLUMNS, group_rows))
-    rows = [
-        r for night in chosen if night in reports
-        for r in build(suite, night, reports[night])
-        if (not detector or r[2] == detector) and (not platform or r[3] == platform)
-        and (not sample or r[4] == sample)
-    ]
+
+    def keep(g) -> bool:
+        return ((not detector or g.detector == detector) and (not platform or g.platform == platform)
+                and (not sample or g.sample == sample))
+
+    # Counted before a row is built, so a load too large is refused at once.
+    n = sum(len(g.verdicts) if table == "verdicts" else 1
+            for night in chosen if night in reports for g in reports[night].groups if keep(g))
+    if n * len(columns) > ctx.db.room(name):
+        raise ToolError(f"{n:,} rows of {len(columns)} columns are more than this question's "
+                        "tables may hold: ask for fewer nights or narrow the groups")
+    rows = (r for night in chosen if night in reports for r in build(suite, night, reports[night], keep))
     unread = [n for n in chosen if n not in reports]
     scope = f"{suite} {table}, nights {chosen[-1]}..{chosen[0]}"
     out = _loaded(ctx, name, columns, rows, scope)
@@ -128,49 +136,69 @@ def _load_run_table(
             f"{MAX_GROUP_RELEASES} group-releases per table: ask for fewer releases or "
             "narrow the groups"
         )
-    parts: list[tuple[list[str], list[tuple]]] = []
+    parts: list[FrameRows] = []
     empty: list[str] = []
     incomplete: list[dict] = []
     read: set[str] = set()
+    group_columns = {"suite": suite}
     for det, plat, smp in groups:
         frame, coverage = ctx.store.run_table(table, suite, det, plat, smp, releases)
         group = f"{det}/{plat}/{smp}"
-        got = coverage.get("releases", [])
-        if len(got) < releases or coverage.get("runs_read", 0) < coverage.get("runs_listed", 0):
+        part = (frame_rows(spec, frame, {**group_columns, "detector": det, "platform": plat, "sample": smp})
+                if frame is not None else None)
+        # Coverage as the rows built show it: a run downloaded but without
+        # this table's data (a missing or malformed file, a run older than the
+        # measurement) is not counted as covered.
+        with_data = part.n_runs if part else 0
+        listed = coverage.get("runs_listed", 0)
+        got = len(part.releases) if part else 0
+        if got < releases or with_data < listed:
             incomplete.append({
-                "group": group, "releases": f"{len(got)} of {releases}",
-                "runs": f"{coverage.get('runs_read', 0)} of {coverage.get('runs_listed', 0)} read",
+                "group": group, "releases": f"{got} of {releases}",
+                "runs": f"{with_data} of {listed} with {table} data "
+                        f"({coverage.get('runs_read', 0)} downloaded)",
             })
-        if frame is None or len(frame) == 0:
+        if part is None or part.n_rows == 0:
             empty.append(group)
             continue
-        read.update(got)
-        parts.append(frame_rows(spec, frame, {"suite": suite, "detector": det, "platform": plat, "sample": smp}))
+        read.update(part.releases)
+        parts.append(part)
     if not parts:
         raise ToolError(f"no {table} data in the newest {releases} releases of {', '.join(empty)}")
     # Groups of one table can differ in columns (a counter some runs lack):
     # every group is aligned on all of them, NULL where it has none.
-    columns = list(dict.fromkeys(c for cols, _ in parts for c in cols))
-    rows: list[tuple] = []
-    for cols, part in parts:
-        if cols != columns:
-            at = {c: i for i, c in enumerate(cols)}
-            part = [tuple(r[at[c]] if c in at else None for c in columns) for r in part]
-        rows.extend(part)
-    out = _loaded(ctx, name, columns, rows, f"{suite} {table} runs, newest {releases} releases")
+    columns = list(dict.fromkeys(c for p in parts for c in p.columns))
+    n = sum(p.n_rows for p in parts)
+    if n * len(columns) > ctx.db.room(name):
+        raise ToolError(f"{n:,} rows of {len(columns)} columns are more than this question's "
+                        "tables may hold: ask for fewer releases or narrow the groups")
+    out = _loaded(ctx, name, columns, _aligned(parts, columns),
+                  f"{suite} {table} runs, newest {releases} releases")
     out["releases"] = sorted(read, reverse=True)
     if empty:
         out["groups_without_data"] = empty
     if incomplete:
-        # Fewer releases than asked (the sample ran in fewer), or runs that
-        # could not be downloaded: an answer must say what it stands on.
+        # Fewer releases than asked (the sample ran in fewer), runs that could
+        # not be downloaded, or runs without this table's data: an answer must
+        # say what it stands on.
         out["incomplete"] = incomplete
         out["incomplete_note"] = ("These groups have less data than asked for: say so, "
                                   "with the numbers, in the answer.")
     return out
 
 
-def _loaded(ctx: Context, name: str, columns, rows: list, source: str) -> dict:
+def _aligned(parts: list[FrameRows], columns: list[str]):
+    """Every part's rows, as they are read, in the order of *columns*."""
+    for part in parts:
+        if part.columns == columns:
+            yield from part.rows
+            continue
+        at = [part.columns.index(c) if c in part.columns else None for c in columns]
+        for r in part.rows:
+            yield tuple(None if i is None else r[i] for i in at)
+
+
+def _loaded(ctx: Context, name: str, columns, rows, source: str) -> dict:
     info = ctx.db.load(name, columns, rows, source)
     example = ctx.db.query(f'SELECT * FROM "{info.name}" LIMIT 2')[1] if info.rows else []
     return clean({
@@ -210,7 +238,10 @@ LOAD_TABLE = Tool(
     "nights: night, detector, platform, sample, release, config ('baseline', "
     "'no_<Subdetector>', reco 'variant_*'), metric, component (reco algorithm or "
     "service; NULL for the whole job), value, baseline_median, change_pct, z_score, "
-    "severity, direction, window_base, window_onset, group_reliable, reason. Metrics "
+    "severity, direction, window (the change window as the dashboard writes it: "
+    "BASE..ONSET, or REL..REL@RUN..RUN inside one release; group by it to keep windows "
+    "apart), window_base, window_onset, window_base_run, window_onset_run, "
+    "group_reliable, reason. Metrics "
     "include wall_time_s, mean_time_s (per event), peak_vmem_mb, mean_rss_anon_mb, "
     "event_size_kb, initialize_s and, per reco component, seconds_per_event.\n"
     "- report_groups: one row per run group and night: release, reliable, n_confirmed, "

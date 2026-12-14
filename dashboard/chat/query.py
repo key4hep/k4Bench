@@ -25,8 +25,9 @@ import math
 import re
 import sqlite3
 import statistics
+import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 import pandas as pd
@@ -46,8 +47,9 @@ MAX_TABLES = 12
 MAX_ROWS = 200
 MAX_RESULT_BYTES = 200_000
 MAX_RESULT_VALUE_CHARS = 2000
-#: Values one median, stdev or percentile may gather. These aggregates keep
-#: their values in Python, outside SQLite's heap limit: about 32 MB at most.
+#: Values the median, stdev and percentile aggregates of one query may gather
+#: between them. They keep their values in Python, outside SQLite's heap
+#: limit: about 32 MB at most.
 MAX_AGGREGATE_VALUES = 1_000_000
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -103,39 +105,55 @@ class QueryDB:
         columns = _column_names(columns)
         if not columns:
             raise QueryError(f"{source} has no columns: nothing to load")
-        budget = MAX_CELLS - sum(t.rows * len(t.columns) for n, t in self.tables.items() if n != name)
-        # Converted one row at a time, so data past the budget is never held.
         width = len(columns)
-        plain: list[tuple] = []
+        budget = [self.room(name)]
         kinds = [""] * width
-        for r in rows:
-            if len(r) != width:
-                raise QueryError(f"{source} has rows of other widths than its {width} columns")
-            budget -= width
-            if budget < 0:
-                raise QueryError(
-                    f"too much data: more than {len(plain):,} rows of {width} columns would pass "
-                    f"this question's {MAX_CELLS:,} values; load a narrower scope"
-                )
-            row = tuple(_plain(v) for v in r)
-            for i, v in enumerate(row):
-                kinds[i] = _kind(kinds[i], v)
-            plain.append(row)
-        rows = plain
-        types = tuple(k or "TEXT" for k in kinds)
-        quoted = ", ".join(f'"{c}" {t}' for c, t in zip(columns, types))
-        marks = ", ".join("?" * len(columns))
+        count = [0]
+
+        def converted() -> Iterator[tuple]:
+            # One row at a time, straight into the table: no copy of the
+            # input is held, and a load past the budget stops there.
+            for r in rows:
+                if len(r) != width:
+                    raise QueryError(f"{source} has rows of other widths than its {width} columns")
+                budget[0] -= width
+                if budget[0] < 0:
+                    raise QueryError(
+                        f"too much data: more than {count[0]:,} rows of {width} columns would "
+                        f"pass this question's {MAX_CELLS:,} values; load a narrower scope"
+                    )
+                row = tuple(_plain(v) for v in r)
+                for i, v in enumerate(row):
+                    kinds[i] = _kind(kinds[i], v)
+                count[0] += 1
+                yield row
+
+        quoted = ", ".join(f'"{c}"' for c in columns)
+        marks = ", ".join("?" * width)
+        # All or nothing: a load that fails leaves the table it was to replace
+        # as it was, never half replaced.
+        self._db.execute("SAVEPOINT load")
         try:
             self._db.execute(f'DROP TABLE IF EXISTS "{name}"')
             self._db.execute(f'CREATE TABLE "{name}" ({quoted})')
-            self._db.executemany(f'INSERT INTO "{name}" VALUES ({marks})', rows)
-        except sqlite3.Error as exc:
-            self._db.execute(f'DROP TABLE IF EXISTS "{name}"')
-            self.tables.pop(name, None)
-            raise QueryError(f"could not load {name}: {exc}") from exc
-        info = TableInfo(name, tuple(zip(columns, types)), len(rows), source)
+            self._db.executemany(f'INSERT INTO "{name}" VALUES ({marks})', converted())
+        except BaseException as exc:
+            self._db.execute("ROLLBACK TO load")
+            self._db.execute("RELEASE load")
+            if isinstance(exc, QueryError):
+                raise
+            if isinstance(exc, (sqlite3.Error, OverflowError, ValueError, TypeError)):
+                raise QueryError(f"could not load {name}: {exc}") from exc
+            raise
+        self._db.execute("RELEASE load")
+        info = TableInfo(name, tuple(zip(columns, (k or "TEXT" for k in kinds))), count[0], source)
         self.tables[name] = info
         return info
+
+    def room(self, name: str) -> int:
+        """The values a table loaded as *name* may still hold: the question's
+        budget less every other table's."""
+        return MAX_CELLS - sum(t.rows * len(t.columns) for n, t in self.tables.items() if n != name)
 
     # ── querying ─────────────────────────────────────────────────────────────
 
@@ -150,6 +168,7 @@ class QueryDB:
         if not self.tables:
             raise QueryError("no table is loaded yet: call load_table first")
         deadline = time.monotonic() + QUERY_SECONDS
+        _AGGREGATE.left = MAX_AGGREGATE_VALUES
         self._db.set_authorizer(_authorize)
         self._db.set_progress_handler(lambda: int(time.monotonic() > deadline), 20_000)
         try:
@@ -181,7 +200,7 @@ class QueryDB:
         named something that is not there: a model fixes its query from that."""
         text = str(exc)
         if "user-defined aggregate" in text:
-            return f"{text}: an aggregate takes at most {MAX_AGGREGATE_VALUES:,} values; aggregate fewer rows"
+            return f"{text}: a query's aggregates take at most {MAX_AGGREGATE_VALUES:,} values; aggregate fewer rows"
         if "no such" in text or "not authorized" in text:
             known = "; ".join(
                 f"{t.name}({', '.join(c for c, _ in t.columns)})" for t in self.tables.values()
@@ -217,7 +236,8 @@ def _plain(v):
     if isinstance(v, bool):
         return int(v)
     if isinstance(v, int):
-        return v
+        # SQLite's integers are 64-bit: a larger one is kept as a number.
+        return v if -(2**63) <= v < 2**63 else float(v)
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, pd.Timestamp):
@@ -256,17 +276,25 @@ def _clip(v):
     return v
 
 
+#: What the aggregates of the query running in this thread may still keep:
+#: one budget for all of them — every aggregate of a query, in every group —
+#: set when a query starts (:meth:`QueryDB.query`).
+_AGGREGATE = threading.local()
+
+
 class _Values:
     """An aggregate that keeps its values: in Python, outside SQLite's heap
-    limit, so it keeps at most :data:`MAX_AGGREGATE_VALUES` of them."""
+    limit, so a query's aggregates keep :data:`MAX_AGGREGATE_VALUES` at most
+    between them."""
 
     def __init__(self) -> None:
         self.values: list[float] = []
 
     def step(self, value, *_):
         if isinstance(value, (int, float)) and math.isfinite(value):
-            if len(self.values) >= MAX_AGGREGATE_VALUES:
-                raise ValueError("too many values for one aggregate")
+            _AGGREGATE.left = getattr(_AGGREGATE, "left", MAX_AGGREGATE_VALUES) - 1
+            if _AGGREGATE.left < 0:
+                raise ValueError("too many values for this query's aggregates")
             self.values.append(float(value))
 
 
