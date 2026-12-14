@@ -28,11 +28,25 @@ from k4bench.regression.models import NightlyReport
 
 
 @dataclass(frozen=True)
+class Totals:
+    """How a run table keeps a whole beside its parts: its rows with *column*
+    NULL are totals. They get a ``row_kind`` column — *total* or *part* — so
+    a query never adds the two up together; with *drop*, they hold no
+    measurement and are left out."""
+
+    column: str
+    total: str = ""
+    part: str = ""
+    drop: bool = False
+
+
+@dataclass(frozen=True)
 class RunTable:
     name: str
     suites: tuple[str, ...]
     #: What one row is and its main columns, for the model.
     description: str
+    totals: Totals | None = None
 
 
 #: The per-run tables, as the dashboard store builds them
@@ -45,38 +59,51 @@ RUN_TABLES: tuple[RunTable, ...] = (
              "one row per run and config: per-event time (mean/median/p95/std/trimmed_mean"
              "_time_s) and RSS statistics"),
     RunTable("regions", (SIM,),
-             "one row per run, config and sub-detector: Geant4 time per event spent in "
-             "each sub-detector (median_time_s, mean_time_s)"),
+             "one row per run, config, attribution and sub-detector: Geant4 time per event "
+             "spent in each sub-detector (median_time_s, mean_time_s). Every time appears "
+             "twice, once per attribution ('at_location': where the step happened, "
+             "'by_birth': where its track was born): always filter on one"),
     RunTable("components", (RECO,),
              "one row per run, config and component (algorithm or service): seconds_per_"
              "event, seconds, coverage, p50_s, p95_s, cpu_s_per_event, instructions_per_"
              "event, cycles_per_event; heap allocation traffic: allocations_per_event, "
-             "allocated_bytes_per_event (bytes allocated, most freed again) ..."),
+             "allocated_bytes_per_event (bytes allocated, most freed again) ...",
+             Totals("component", drop=True)),
     RunTable("algorithm_timing", (RECO,),
              "one row per run, config and algorithm: its per-event time distribution "
              "(mean/median/p95/std_time_s)"),
     RunTable("phases", (RECO,),
-             "one row per run, config, phase (initialize/execute/finalize) and component: "
-             "seconds"),
+             "per run, config and phase (configure/initialize/start/execute/finalize ...): "
+             "row_kind 'phase_total' (component NULL, the whole phase) and, for some phases, "
+             "row_kind 'component' rows with each component's own seconds in it. Never sum "
+             "both kinds: a phase total already contains its components",
+             Totals("component", "phase_total", "component")),
     RunTable("heap", (RECO,),
-             "one row per run, config and component: the heap it holds, not what it "
-             "allocates (that is in components): typical_mb, largest_mb, working_set_"
-             "median/p95/max_mb, growth_mb_per_event (held heap growing per event), "
-             "retained_mb, leak, stepped_mb"),
+             "the heap held, not what is allocated (that is in components): per run and "
+             "config, row_kind 'job_total' (component NULL, the whole job) and row_kind "
+             "'component' rows: typical_mb, largest_mb, working_set_median/p95/max_mb, "
+             "growth_mb_per_event (held heap growing per event), retained_mb, leak, "
+             "stepped_mb. Never sum both kinds",
+             Totals("component", "job_total", "component")),
     RunTable("collections", (SIM, RECO),
-             "one row per run, config, output file and collection: compressed_kb, "
-             "uncompressed_kb, type"),
+             "per run, config and output file: row_kind 'file_total' (collection NULL, the "
+             "whole event) and row_kind 'collection' rows: compressed_kb, uncompressed_kb, "
+             "type. Never sum both kinds",
+             Totals("collection", "file_total", "collection")),
     RunTable("machine", (SIM, RECO),
              "one row per run: hostname, cpu_model, cores, load averages, RAM, swap, "
              "cpu_steal_pct, thermal_throttle_events"),
 )
 RUN_TABLE_NAMES = tuple(t.name for t in RUN_TABLES)
 
-#: Columns a run table names its own way, renamed beside the added group
-#: columns: a sim region table's ``detector`` is a sub-detector.
-_RENAMED = {"detector": "subdetector"}
-#: Frame columns that only serve the dashboard's plots.
-_DROPPED = frozenset({"x_date"})
+#: Columns a run table names its own way, renamed to the names the report
+#: tables use, so the two join: a sim region table's ``detector`` is a
+#: sub-detector, ``k4h_release_date`` the release a run measured, ``label`` its
+#: config.
+_RENAMED = {"detector": "subdetector", "k4h_release_date": "release", "label": "config"}
+#: Frame columns that only serve the dashboard's plots, or repeat another:
+#: ``k4h_release`` is ``release`` with its prefix.
+_DROPPED = frozenset({"x_date", "k4h_release"})
 
 VERDICT_COLUMNS = (
     "suite", "night", "detector", "platform", "sample", "release", "run_id", "config",
@@ -123,11 +150,23 @@ def group_rows(suite: str, night: str, report: NightlyReport) -> list[tuple]:
     ) for g in report.groups]
 
 
-def frame_rows(frame: pd.DataFrame, group: dict[str, str]) -> tuple[list[str], list[tuple]]:
-    """*frame*'s columns and rows, led by the *group* columns that say which
-    run group they are of."""
+def frame_rows(
+    table: RunTable, frame: pd.DataFrame, group: dict[str, str],
+) -> tuple[list[str], list[tuple]]:
+    """*frame*, a run table *table*, as columns and rows: led by the *group*
+    columns that say which run group they are of, with its totals told from
+    its parts (:class:`Totals`)."""
+    totals = table.totals
+    if totals is not None and totals.column in frame.columns:
+        whole = frame[totals.column].isna()
+        if totals.drop:
+            frame = frame[~whole]
+        else:
+            frame = frame.assign(row_kind=whole.map({True: totals.total, False: totals.part}))
     frame = frame.drop(columns=[c for c in frame.columns if c in _DROPPED])
     frame = frame.rename(columns={c: _RENAMED[c] for c in frame.columns if c in _RENAMED})
+    # A column the group columns already give (``results`` has ``platform``).
+    frame = frame.drop(columns=[c for c in frame.columns if c in group])
     lead = tuple(group.values())
     columns = [*group, *map(str, frame.columns)]
     return columns, [lead + tuple(r) for r in frame.itertuples(index=False, name=None)]
@@ -145,7 +184,14 @@ def file_rows(
         header = next(reader, None)
         if not header:
             raise ValueError(f"{path} is empty")
-        return header, [_typed(r) for r in reader]
+        rows = []
+        for n, r in enumerate(reader, 2):
+            if not r:
+                continue  # a blank line
+            if len(r) > len(header):
+                raise ValueError(f"line {n} of {path} has {len(r)} cells for {len(header)} columns")
+            rows.append(_typed(r + [""] * (len(header) - len(r))))
+        return header, rows
     if not path.endswith(".json"):
         raise ValueError("only .csv, .tsv and .json files load as tables; read others with "
                          "read_store_file")

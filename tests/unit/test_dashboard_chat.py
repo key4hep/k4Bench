@@ -1480,7 +1480,8 @@ def _run_tables(store, frame):
 
     def run_table(table, suite, detector, platform, sample, releases):
         calls.append((table, detector, releases))
-        return frame.copy(), ["2026-09-24"]
+        return frame.copy(), {"releases": ["2026-09-24"] * releases, "runs_listed": releases,
+                              "runs_read": releases}
 
     store.run_table = run_table
     return calls
@@ -1499,7 +1500,8 @@ def test_run_tables_lead_with_their_group_and_rename_a_sub_detector():
 
     assert ok and out["rows"] == 2
     assert [c.split()[0] for c in out["columns"]] == [
-        "suite", "detector", "platform", "sample", "run_id", "label", "subdetector", "mean_time_s"]
+        "suite", "detector", "platform", "sample", "run_id", "config", "subdetector", "mean_time_s"]
+    assert out["releases"] == ["2026-09-24"]
     assert calls == [("regions", "ALLEGRO_o2_v01", 4), ("regions", "ILD_FCCee_v02", 4)]
 
 
@@ -1580,3 +1582,224 @@ def test_metric_history_shows_a_night_the_group_failed_rather_than_skipping_it()
     (series,) = out["series"]
     assert series["points"][0] == {"night": "2026-09-24", "release": "2026-09-24", "missing": "ECAL noise file 404"}
     assert series["points"][1]["value"] == 80.0
+
+
+def test_run_tables_name_release_and_config_as_the_report_tables_do():
+    """So a run table joins verdicts on them; a column the group columns
+    already give (results' own platform) is not repeated."""
+    import pandas as pd
+
+    tools, store = _tools()
+    _run_tables(store, pd.DataFrame({
+        "label": ["baseline"], "run_id": ["2026-09-25"], "run_date": [pd.Timestamp("2026-09-25")],
+        "platform": ["x86_64-el9-gcc16-opt"], "k4h_release": ["key4hep-2026-09-24"],
+        "k4h_release_date": [pd.Timestamp("2026-09-24")], "wall_time_s": [12.0],
+    }))
+
+    out, ok = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01")
+
+    assert ok and [c.split()[0] for c in out["columns"]] == [
+        "suite", "detector", "platform", "sample", "config", "run_id", "run_date", "release", "wall_time_s"]
+    assert out["example"][0]["release"] == "2026-09-24"
+
+
+def test_run_table_groups_keep_every_column_any_of_them_has():
+    import pandas as pd
+
+    tools, store = _tools()
+    frames = iter([pd.DataFrame({"run_id": ["a"], "x": [1.0]}),
+                   pd.DataFrame({"run_id": ["b"], "x": [2.0], "y": [3.0]})])
+    store.run_table = lambda *a: (next(frames), {"releases": ["2026-09-24"] * 3, "runs_listed": 3,
+                                                 "runs_read": 3})
+
+    _call(tools, "load_table", table="results", suite="sim")
+    out, _ = _call(tools, "sql", query="SELECT detector, x, y FROM results ORDER BY x")
+
+    assert out["rows"] == [["ALLEGRO_o2_v01", 1.0, None], ["ILD_FCCee_v02", 2.0, 3.0]]
+
+
+def test_a_csv_loads_despite_blank_lines_and_short_rows_but_not_long_ones():
+    tools, store = _tools()
+    store.files["runs/a.csv"] = b"a,b,c\n1,2,3\n\n4,5\n"
+    store.files["runs/b.csv"] = b"a,b\n1,2,3\n"
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/a.csv")
+    assert ok and out["rows"] == 2
+    out, _ = _call(tools, "sql", query="SELECT a, c FROM file ORDER BY a")
+    assert out["rows"] == [[1, 3], [4, None]]
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/b.csv")
+    assert not ok and "line 2" in out["error"]
+
+
+def test_columns_differing_only_in_case_are_told_apart():
+    db = QueryDB()
+
+    db.load("t", ["Name", "name"], [("A", "a")], "test")
+
+    assert [c for c, _ in db.tables["t"].columns] == ["Name", "name_2"]
+
+
+def test_a_table_without_columns_or_with_ragged_rows_is_refused():
+    db = QueryDB()
+
+    with pytest.raises(QueryError, match="no columns"):
+        db.load("t", [], [], "file x.json")
+    with pytest.raises(QueryError, match="other widths"):
+        db.load("t", ["a", "b"], [(1, 2), (3,)], "test")
+
+
+def test_an_empty_json_file_says_it_has_nothing_to_load():
+    tools, store = _tools()
+    store.files["runs/empty.json"] = b"[]"
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/empty.json")
+
+    assert not ok and "no columns" in out["error"]
+
+
+def test_an_empty_query_result_still_has_its_rows():
+    tools, _ = _tools()
+    _call(tools, "load_table", table="verdicts", suite="sim")
+
+    out, ok = _call(tools, "sql", query="SELECT metric FROM verdicts WHERE metric = 'nope'")
+
+    assert ok and out == {"columns": ["metric"], "rows": [], "n_rows": 0}
+
+
+def test_an_aggregate_keeps_a_bounded_number_of_values(monkeypatch):
+    db = QueryDB()
+    db.load("t", ["x"], [(1.0,)], "test")
+
+    monkeypatch.setattr(chat_query, "MAX_AGGREGATE_VALUES", 100)
+
+    with pytest.raises(QueryError, match="at most 100 values"):
+        db.query("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r LIMIT 1000) "
+                 "SELECT median(i) FROM r")
+
+
+def test_an_empty_reply_before_the_last_round_is_not_called_running_out():
+    tools, _ = _tools()
+    router = _ScriptedRouter([
+        Completed("m", "", (ToolCall("c1", "get_night_summary", '{"suite": "sim"}'),), "tool_calls"),
+        Completed("m", "  ", (), "stop"),
+    ])
+
+    done = list(run_turn(router, tools, "sys", [], "?"))[-1]
+
+    assert done.answer == chat_agent._NO_REPLY
+
+
+def test_metric_history_of_a_group_failing_every_night_shows_why():
+    tools, store = _tools()
+    for night, report in store.reports.items():
+        report.groups[0] = dataclasses.replace(report.groups[0], verdicts=[],
+                                               job_failures=[f"crash on {night}"])
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert ok
+    assert [p["missing"] for p in out["series"][0]["points"]] == ["crash on 2026-09-24", "crash on 2026-09-25"]
+
+
+def test_metric_history_of_a_name_nothing_measured_asks_to_check_it():
+    tools, _ = _tools()
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="no_such_metric")
+
+    assert not ok and "check the names" in out["error"]
+
+
+def test_a_table_past_its_budget_is_refused_before_it_is_all_read(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    read = []
+
+    def rows():
+        for i in range(1000):
+            read.append(i)
+            yield (i, i)
+
+    with pytest.raises(QueryError, match="too much data"):
+        QueryDB().load("t", ["a", "b"], rows(), "test")
+    assert len(read) == 6
+
+
+def test_a_result_is_fetched_within_a_byte_budget_and_long_values_are_cut(monkeypatch):
+    monkeypatch.setattr(chat_query, "MAX_RESULT_BYTES", 5000)
+    db = _db([(i, "a", 1.0) for i in range(100)])
+
+    _, rows, more = db.query("SELECT printf('%.*c', 3000, 'x') FROM t")
+
+    assert more and 1 <= len(rows) <= 3
+    assert len(rows[0][0]) == chat_query.MAX_RESULT_VALUE_CHARS + 1
+
+
+def test_run_tables_tell_totals_from_parts_and_drop_rows_without_a_measurement():
+    import pandas as pd
+
+    tools, store = _tools()
+    frames = {
+        "phases": pd.DataFrame({"run_id": ["r"] * 3, "label": ["baseline"] * 3,
+                                "phase": ["initialize"] * 3, "component": [None, "A", "B"],
+                                "seconds": [3.9, 1.0, 2.9]}),
+        "components": pd.DataFrame({"run_id": ["r"] * 2, "label": ["baseline"] * 2,
+                                    "component": [None, "A"], "seconds": [None, 1.0]}),
+    }
+    store.run_table = lambda table, *a: (frames[table].copy(), {"releases": ["x"], "runs_listed": 1,
+                                                                "runs_read": 1})
+    store.report_nights = lambda suite: sorted(store.reports, reverse=True)
+
+    _call(tools, "load_table", table="phases", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+    out, _ = _call(tools, "sql", query="SELECT row_kind, sum(seconds) FROM phases GROUP BY row_kind ORDER BY 1")
+    assert out["rows"] == [["component", 3.9], ["phase_total", 3.9]]
+
+    out, ok = _call(tools, "load_table", table="components", suite="reco", detector="ALLEGRO_o2_v01", releases=1)
+    assert ok and out["rows"] == 1 and "row_kind" not in " ".join(out["columns"])
+
+
+def test_a_run_table_says_when_it_holds_fewer_releases_or_runs_than_asked():
+    import pandas as pd
+
+    tools, store = _tools()
+    store.run_table = lambda *a: (pd.DataFrame({"run_id": ["r"], "x": [1.0]}),
+                                  {"releases": ["2026-09-24"], "runs_listed": 4, "runs_read": 3})
+
+    out, ok = _call(tools, "load_table", table="results", suite="sim", detector="ALLEGRO_o2_v01", releases=2)
+
+    assert ok and out["incomplete"] == [
+        {"group": "ALLEGRO_o2_v01/x86_64-el9-gcc16-opt/single_e-_10GeV", "releases": "1 of 2",
+         "runs": "3 of 4 read"}]
+    assert "say so" in out["incomplete_note"]
+
+
+def test_the_prompts_sub_detector_join_pairs_rows_of_the_same_night_only():
+    import re as _re
+
+    tools, store = _tools()
+    for night, report in store.reports.items():
+        base = report.groups[0].verdicts[2]
+        report.groups[0].verdicts += [
+            dataclasses.replace(base, metric="mean_time_s", label="baseline", value=10.0),
+            dataclasses.replace(base, metric="mean_time_s", label="no_EMEC",
+                                value=7.0 if night == "2026-09-25" else 8.0),
+        ]
+    example = _re.search(r"A sub-detector's cost: (SELECT .*? DESC)\.", " ".join(system_prompt(None).split()))
+    _call(tools, "load_table", table="verdicts", suite="sim", nights=2)
+
+    out, ok = _call(tools, "sql", query=example.group(1))
+
+    assert ok
+    assert sorted((r[0], r[3], r[4]) for r in out["rows"]) == [
+        ("2026-09-24", "EMEC", 2.0), ("2026-09-25", "EMEC", 3.0)]
+
+
+def test_metric_history_tells_an_unread_night_from_one_without_the_group():
+    tools, store = _tools()
+    store.read_reports = lambda suite, nights: {"2026-09-25": store.reports["2026-09-25"]}
+
+    out, ok = _call(tools, "get_metric_history", suite="sim", detector="ALLEGRO_o2_v01",
+                    sample="single_e-_10GeV", metric="peak_vmem_mb")
+
+    assert ok and out["nights_not_read"] == ["2026-09-24"] and "nights_without_this_group" not in out

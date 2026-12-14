@@ -40,8 +40,15 @@ HEAP_LIMIT_BYTES = 256 * 1024 * 1024
 #: Values (rows times columns) one question's tables may hold together.
 MAX_CELLS = 3_000_000
 MAX_TABLES = 12
-#: Rows a query hands back.
+#: Rows a query hands back, the characters they may take together, and the
+#: most of one text value kept: a result is fetched row by row against these,
+#: so no query can make the process hold more than a small result.
 MAX_ROWS = 200
+MAX_RESULT_BYTES = 200_000
+MAX_RESULT_VALUE_CHARS = 2000
+#: Values one median, stdev or percentile may gather. These aggregates keep
+#: their values in Python, outside SQLite's heap limit: about 32 MB at most.
+MAX_AGGREGATE_VALUES = 1_000_000
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 #: What a query may do: read tables, call functions, recurse in a CTE.
@@ -94,14 +101,28 @@ class QueryDB:
         if name not in self.tables and len(self.tables) >= MAX_TABLES:
             raise QueryError(f"at most {MAX_TABLES} tables per question; reuse a name to replace one")
         columns = _column_names(columns)
-        rows = [tuple(_plain(v) for v in r) for r in rows]
-        held = sum(t.rows * len(t.columns) for n, t in self.tables.items() if n != name)
-        if held + len(rows) * len(columns) > MAX_CELLS:
-            raise QueryError(
-                f"too much data: {len(rows)} rows of {len(columns)} columns would pass this "
-                f"question's {MAX_CELLS:,} values; load a narrower scope"
-            )
-        types = tuple(_affinity(r[i] for r in rows) for i in range(len(columns)))
+        if not columns:
+            raise QueryError(f"{source} has no columns: nothing to load")
+        budget = MAX_CELLS - sum(t.rows * len(t.columns) for n, t in self.tables.items() if n != name)
+        # Converted one row at a time, so data past the budget is never held.
+        width = len(columns)
+        plain: list[tuple] = []
+        kinds = [""] * width
+        for r in rows:
+            if len(r) != width:
+                raise QueryError(f"{source} has rows of other widths than its {width} columns")
+            budget -= width
+            if budget < 0:
+                raise QueryError(
+                    f"too much data: more than {len(plain):,} rows of {width} columns would pass "
+                    f"this question's {MAX_CELLS:,} values; load a narrower scope"
+                )
+            row = tuple(_plain(v) for v in r)
+            for i, v in enumerate(row):
+                kinds[i] = _kind(kinds[i], v)
+            plain.append(row)
+        rows = plain
+        types = tuple(k or "TEXT" for k in kinds)
         quoted = ", ".join(f'"{c}" {t}' for c, t in zip(columns, types))
         marks = ", ".join("?" * len(columns))
         try:
@@ -134,7 +155,14 @@ class QueryDB:
         try:
             cursor = self._db.execute(sql)
             columns = [d[0] for d in cursor.description or ()]
-            rows = cursor.fetchmany(max_rows + 1)
+            rows, size, more = [], 0, False
+            for row in cursor:
+                row = tuple(_clip(v) for v in row)
+                size += sum(len(v) if isinstance(v, str) else 8 for v in row)
+                if len(rows) == max_rows or size > MAX_RESULT_BYTES:
+                    more = True
+                    break
+                rows.append(row)
         except sqlite3.OperationalError as exc:
             if time.monotonic() > deadline:
                 raise QueryError(f"the query ran longer than {QUERY_SECONDS:.0f} s: simplify it") from exc
@@ -146,12 +174,14 @@ class QueryDB:
             self._db.set_authorizer(None)
         if not columns:
             raise QueryError("only a SELECT returns rows")
-        return columns, rows[:max_rows], len(rows) > max_rows
+        return columns, rows, more
 
     def _explain(self, exc: Exception) -> str:
         """SQLite's message, and the loaded tables' columns when the query
         named something that is not there: a model fixes its query from that."""
         text = str(exc)
+        if "user-defined aggregate" in text:
+            return f"{text}: an aggregate takes at most {MAX_AGGREGATE_VALUES:,} values; aggregate fewer rows"
         if "no such" in text or "not authorized" in text:
             known = "; ".join(
                 f"{t.name}({', '.join(c for c, _ in t.columns)})" for t in self.tables.values()
@@ -166,14 +196,17 @@ def _authorize(action: int, *_args) -> int:
 
 
 def _column_names(columns: Sequence[str]) -> list[str]:
-    """*columns* as SQL can name them: ``"`` cannot occur, and repeats are numbered."""
+    """*columns* as SQL can name them: ``"`` cannot occur, and repeats — which
+    SQL tells apart regardless of case — are numbered."""
     out: list[str] = []
+    seen: set[str] = set()
     for c in columns:
         name = str(c).replace('"', "'") or "column"
         base, n = name, 2
-        while name in out:
+        while name.lower() in seen:
             name, n = f"{base}_{n}", n + 1
         out.append(name)
+        seen.add(name.lower())
     return out
 
 
@@ -203,25 +236,37 @@ def _plain(v):
     return str(v)
 
 
-def _affinity(values: Iterable) -> str:
-    """The column type of *values*: INTEGER or REAL when every non-null one is
-    a number, else TEXT."""
-    kind = ""
-    for v in values:
-        if v is None:
-            continue
-        if isinstance(v, str):
-            return "TEXT"
-        kind = "REAL" if isinstance(v, float) or kind == "REAL" else "INTEGER"
-    return kind or "TEXT"
+def _kind(kind: str, v) -> str:
+    """A column's type so far, *kind*, given one more value *v*: INTEGER or
+    REAL while every non-null value is a number, else TEXT."""
+    if v is None or kind == "TEXT":
+        return kind
+    if isinstance(v, str):
+        return "TEXT"
+    return "REAL" if isinstance(v, float) or kind == "REAL" else "INTEGER"
+
+
+def _clip(v):
+    """*v* as a result hands it back: a text value cut to
+    :data:`MAX_RESULT_VALUE_CHARS`."""
+    if isinstance(v, bytes):
+        return f"<{len(v)} bytes>"
+    if isinstance(v, str) and len(v) > MAX_RESULT_VALUE_CHARS:
+        return v[:MAX_RESULT_VALUE_CHARS] + "…"
+    return v
 
 
 class _Values:
+    """An aggregate that keeps its values: in Python, outside SQLite's heap
+    limit, so it keeps at most :data:`MAX_AGGREGATE_VALUES` of them."""
+
     def __init__(self) -> None:
         self.values: list[float] = []
 
     def step(self, value, *_):
         if isinstance(value, (int, float)) and math.isfinite(value):
+            if len(self.values) >= MAX_AGGREGATE_VALUES:
+                raise ValueError("too many values for one aggregate")
             self.values.append(float(value))
 
 

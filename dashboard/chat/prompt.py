@@ -55,9 +55,15 @@ never by reading values one at a time. load_table and sql can go in the same rou
 - The verdicts table of the latest night answers most such questions at once, e.g. \
 the slowest reco algorithms: SELECT component, detector, sample, value FROM verdicts \
 WHERE metric = 'seconds_per_event' AND config = 'baseline' AND component IS NOT NULL \
-ORDER BY value DESC LIMIT 10. A sub-detector's cost: join each no_<X> row to its \
-group's baseline row on detector, platform, sample and metric. Run tables hold what \
-reports do not judge (per-event spread, counters, heap, collections, hosts).
+ORDER BY value DESC LIMIT 10. A sub-detector's cost: SELECT b.night, b.detector, \
+b.sample, substr(n.config, 4) AS subdetector, b.value - n.value AS cost FROM verdicts b \
+JOIN verdicts n ON n.night = b.night AND n.detector = b.detector AND n.platform = \
+b.platform AND n.sample = b.sample AND n.metric = b.metric WHERE b.config = 'baseline' \
+AND n.config LIKE 'no_%' AND b.metric = 'mean_time_s' AND b.component IS NULL AND \
+n.component IS NULL ORDER BY cost DESC. Run tables hold what reports do not judge \
+(per-event spread, counters, heap, collections, hosts); where one keeps totals beside \
+their parts, row_kind tells them apart: never add the two together. When a load says \
+it is incomplete, say so in the answer.
 - Without a night, use the latest; without a detector or sample, cover them all and \
 say which one each number comes from. browse_store and read_store_file are for what \
 the tables do not cover, such as logs; listings are slow.

@@ -40,7 +40,7 @@ class StoreAccess(Protocol):
     def read_file(self, path: str, max_bytes: int) -> tuple[bytes, bool]: ...
     def run_table(
         self, table: str, suite: str, detector: str, platform: str, sample: str, releases: int,
-    ) -> tuple[object, list[str]]: ...  # (DataFrame | None, releases read)
+    ) -> tuple[object, dict]: ...  # (DataFrame | None, coverage: releases, runs_listed, runs_read)
 
 
 @dataclass(frozen=True)

@@ -83,27 +83,34 @@ class DashboardStore:
 
     def run_table(
         self, table: str, suite: str, detector: str, platform: str, sample: str, releases: int,
-    ) -> tuple[pd.DataFrame | None, list[str]]:
-        """The run table *table* of one run group's newest *releases*, built as
-        the trend views build it — from only the files it reads, downloaded
-        into the pages' run cache — and those releases. The listings and the
-        downloads are the pages' own cached ones."""
+    ) -> tuple[pd.DataFrame | None, dict]:
+        """The run table *table* of one run group's newest *releases* releases
+        that ran *sample*, built as the trend views build it — from only the
+        files it reads, downloaded into the pages' run cache — and what it
+        covers: ``releases`` read, ``runs_listed`` and ``runs_read``. A
+        download that failed leaves runs out, which ``runs_read`` shows; the
+        listings and the downloads are the pages' own cached ones."""
         artifacts, build = _RUN_TABLES[table]
-        stacks = cached_list_stacks(self.data_url, suite, detector, platform)[:releases]
-        # One listing after another, as every listing of the store is made.
-        window = tuple(
-            (stack, tuple(sorted(dates)))
-            for stack in stacks
-            if (dates := self._runs(suite, detector, platform, stack, sample))
-        )
-        if not window:
-            return None, []
+        stacks = cached_list_stacks(self.data_url, suite, detector, platform)
+        window: list[tuple[str, tuple[str, ...]]] = []
+        # One listing after another, as every listing of the store is made;
+        # a release without the sample is passed over, within a bound.
+        for stack in stacks[: releases * 2 + 3]:
+            dates = self._runs(suite, detector, platform, stack, sample)
+            if dates:
+                window.append((stack, tuple(sorted(dates))))
+                if len(window) == releases:
+                    break
+        listed = sum(len(dates) for _, dates in window)
         run_dirs = cached_fetch_runs_windowed(
-            self.data_url, suite, detector, platform, sample, self.cache_dir, window,
+            self.data_url, suite, detector, platform, sample, self.cache_dir, tuple(window),
             tuple(artifacts),
-        )
-        released = [stack.removeprefix(RELEASE_PREFIX) for stack, _ in window]
-        return (build(run_dirs) if run_dirs else None), released
+        ) if window else ()
+        coverage = {
+            "releases": [stack.removeprefix(RELEASE_PREFIX) for stack, _ in window],
+            "runs_listed": listed, "runs_read": len(run_dirs),
+        }
+        return (build(run_dirs) if run_dirs else None), coverage
 
     def _runs(self, suite: str, detector: str, platform: str, stack: str, sample: str) -> list[str]:
         try:

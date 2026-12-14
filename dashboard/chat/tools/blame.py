@@ -105,7 +105,7 @@ def windows_digest(ctx: Context, suite: str, verdicts: list[MetricVerdict]) -> l
 def blame_digest(entries: list[BlameEntry | None]) -> dict:
     """A group's blame at a glance, for the night summary: how many of its
     regressions blame examined, what it judged them, and its top judged
-    candidates (none when it withheld the ranking). :meth:`Toolbox._get_blame`
+    candidates (none when it withheld the ranking). :func:`get_blame`
     has the detail."""
     found = [e for e in entries if e is not None]
     if not found:

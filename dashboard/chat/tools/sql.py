@@ -128,28 +128,45 @@ def _load_run_table(
             f"{MAX_GROUP_RELEASES} group-releases per table: ask for fewer releases or "
             "narrow the groups"
         )
-    columns: list[str] | None = None
-    rows: list[tuple] = []
+    parts: list[tuple[list[str], list[tuple]]] = []
     empty: list[str] = []
+    incomplete: list[dict] = []
+    read: set[str] = set()
     for det, plat, smp in groups:
-        frame, read = ctx.store.run_table(table, suite, det, plat, smp, releases)
+        frame, coverage = ctx.store.run_table(table, suite, det, plat, smp, releases)
+        group = f"{det}/{plat}/{smp}"
+        got = coverage.get("releases", [])
+        if len(got) < releases or coverage.get("runs_read", 0) < coverage.get("runs_listed", 0):
+            incomplete.append({
+                "group": group, "releases": f"{len(got)} of {releases}",
+                "runs": f"{coverage.get('runs_read', 0)} of {coverage.get('runs_listed', 0)} read",
+            })
         if frame is None or len(frame) == 0:
-            empty.append(f"{det}/{plat}/{smp}")
+            empty.append(group)
             continue
-        cols, part = frame_rows(frame, {"suite": suite, "detector": det, "platform": plat, "sample": smp})
-        if columns is None:
-            columns = cols
-        elif cols != columns:
-            # Groups of one table can differ in columns (a counter one run
-            # lacks): align each on the first group's.
+        read.update(got)
+        parts.append(frame_rows(spec, frame, {"suite": suite, "detector": det, "platform": plat, "sample": smp}))
+    if not parts:
+        raise ToolError(f"no {table} data in the newest {releases} releases of {', '.join(empty)}")
+    # Groups of one table can differ in columns (a counter some runs lack):
+    # every group is aligned on all of them, NULL where it has none.
+    columns = list(dict.fromkeys(c for cols, _ in parts for c in cols))
+    rows: list[tuple] = []
+    for cols, part in parts:
+        if cols != columns:
             at = {c: i for i, c in enumerate(cols)}
             part = [tuple(r[at[c]] if c in at else None for c in columns) for r in part]
         rows.extend(part)
-    if columns is None:
-        raise ToolError(f"no {table} data in the newest {releases} releases of {', '.join(empty)}")
     out = _loaded(ctx, name, columns, rows, f"{suite} {table} runs, newest {releases} releases")
+    out["releases"] = sorted(read, reverse=True)
     if empty:
         out["groups_without_data"] = empty
+    if incomplete:
+        # Fewer releases than asked (the sample ran in fewer), or runs that
+        # could not be downloaded: an answer must say what it stands on.
+        out["incomplete"] = incomplete
+        out["incomplete_note"] = ("These groups have less data than asked for: say so, "
+                                  "with the numbers, in the answer.")
     return out
 
 
@@ -178,7 +195,9 @@ def run_sql(ctx: Context, query: str, max_rows: int = 50) -> dict:
             rows.clear()
         out["more_rows"] = True
     out["n_rows"] = len(rows)
-    return clean(out)
+    if not out["more_rows"]:
+        del out["more_rows"]
+    return out
 
 
 LOAD_TABLE = Tool(
@@ -200,7 +219,8 @@ LOAD_TABLE = Tool(
     + "Run tables read every run of the newest `releases` releases of the run groups "
     "matching detector/platform/sample (at most " + str(MAX_RUN_GROUPS) + " groups and "
     + str(MAX_GROUP_RELEASES) + " group-releases; the first load of a run takes seconds), "
-    "and carry detector, platform, sample, release, run_id, config (label) columns.\n"
+    "and carry suite, detector, platform, sample, run_id, run_date (the night it ran), "
+    "release (the Key4hep release it measured) and, except machine, config columns.\n"
     "- file: any .csv or .json store file by path (json_path selects a part).",
     obj({
         "table": {"type": "string", "enum": ["verdicts", "report_groups", *RUN_TABLE_NAMES, "file"]},

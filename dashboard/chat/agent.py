@@ -102,7 +102,7 @@ def run_turn(
                 yield event
         assert completed is not None
         if not completed.tool_calls or final:
-            answer = completed.content.strip() or (_NO_ANSWER if calls_made else _NO_REPLY)
+            answer = completed.content.strip() or (_NO_ANSWER if final else _NO_REPLY)
             turn.append({"role": "assistant", "content": answer})
             yield TurnFinished(answer, completed.model, turn)
             return

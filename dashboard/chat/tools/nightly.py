@@ -137,6 +137,9 @@ def get_regressions(
     })
 
 
+_NOT_MEASURED = "not measured"
+
+
 def get_metric_history(
     ctx: Context, suite: str, detector: str, sample: str, metric: str, label: str = "baseline",
     sub_detector: str | None = None, platform: str | None = None, nights: int = 7,
@@ -148,10 +151,16 @@ def get_metric_history(
     chosen = all_nights[start: start + max(1, min(int(nights), MAX_HISTORY_NIGHTS))]
     series: dict[str, list[dict]] = {}
     no_run: list[str] = []
+    unreadable: list[str] = []
+    reports = ctx.store.read_reports(suite, tuple(chosen))
     for night in reversed(chosen):
-        report = ctx.store.report(suite, night)
+        report = reports.get(night)
+        if report is None:
+            # Not read: whether the group ran that night is unknown.
+            unreadable.append(night)
+            continue
         matched = [
-            g for g in (report.groups if report else [])
+            g for g in report.groups
             if g.detector == detector and g.sample == sample
             and (not platform or g.platform == platform)
         ]
@@ -172,10 +181,13 @@ def get_metric_history(
             else:
                 # The group ran but has no value: say why, so a gap is
                 # never read as a night without a report.
-                why = g.job_failures[:1] or g.notes[:1] or ["not measured"]
+                why = g.job_failures[:1] or g.notes[:1] or [_NOT_MEASURED]
                 point = {"night": night, "release": g.run_date, "missing": why[0][:200]}
             series.setdefault(g.platform, []).append(clean(point))
-    if not any("value" in p for pts in series.values() for p in pts):
+    points = [p for pts in series.values() for p in pts]
+    # Nothing measured and nothing that says why: most likely a name that
+    # does not exist, rather than a series that failed every night.
+    if all(p.get("missing") == _NOT_MEASURED for p in points):
         raise ToolError(
             f"no {metric} verdict for {detector}/{sample}/{label} in those nights; check the "
             "names with get_regressions or get_night_summary"
@@ -185,6 +197,7 @@ def get_metric_history(
         "metric": metric, "sub_detector": sub_detector,
         "series": [{"platform": p, "points": pts} for p, pts in sorted(series.items())],
         "nights_without_this_group": no_run,
+        "nights_not_read": unreadable,
         "note": "Each platform is a separate series with its own baseline."
         if len(series) > 1 else None,
     })
