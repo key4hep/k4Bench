@@ -60,10 +60,16 @@ b.sample, substr(n.config, 4) AS subdetector, b.value - n.value AS cost FROM ver
 JOIN verdicts n ON n.night = b.night AND n.detector = b.detector AND n.platform = \
 b.platform AND n.sample = b.sample AND n.metric = b.metric WHERE b.config = 'baseline' \
 AND n.config LIKE 'no_%' AND b.metric = 'mean_time_s' AND b.component IS NULL AND \
-n.component IS NULL ORDER BY cost DESC. Run tables hold what reports do not judge \
+n.component IS NULL AND b.severity != 'FAILURE' AND n.severity != 'FAILURE' AND \
+b.value IS NOT NULL AND n.value IS NOT NULL ORDER BY cost DESC. Run tables hold what reports do not judge \
 (per-event spread, counters, heap, collections, hosts); where one keeps totals beside \
 their parts, row_kind tells them apart: never add the two together. When a load says \
 it is incomplete, say so in the answer.
+- A FAILURE verdict's value is what a crashed job left behind: leave it out of every \
+ranking, sum, average and difference, and name the failure instead. Values of an \
+unreliable group (group_reliable = 0) or UNKNOWN severity were not judged: say so when \
+you use them. Run tables hold only configs that ran to the end, except results, whose \
+returncode shows failures.
 - Without a night, use the latest; without a detector or sample, cover them all and \
 say which one each number comes from. browse_store and read_store_file are for what \
 the tables do not cover, such as logs; listings are slow.

@@ -246,7 +246,11 @@ def file_rows(
     else:
         raise ValueError("that part of the document is a single value, not a table")
     if max_cells is not None:
-        keys = {k for r in records for k in r}
+        # The columns json_normalize(max_level=1) makes: an object's keys
+        # become columns of their own.
+        keys = {f"{k}.{kk}" if isinstance(v, dict) and v else k
+                for r in records for k, v in r.items()
+                for kk in (v if isinstance(v, dict) and v else (None,))}
         if len(records) * max(1, len(keys)) > max_cells:
             raise ValueError(f"{path}: {len(records):,} records of {len(keys)} keys are more than "
                              f"this question's tables may hold; select a part with json_path")

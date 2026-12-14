@@ -1253,7 +1253,14 @@ data (a missing file, a run older than the measurement), and the model is told
 to say so. `verdicts` carries each change window as the dashboard writes it, so
 two windows inside one release stay apart, and every table's `release` is the
 Key4hep release measured, never the night it was measured. A load that fails
-leaves the table it was to replace as it was.
+leaves the table it was to replace as it was, and columns are declared with the
+types their values have, so SQL divides and compares numbers as numbers.
+
+As on the pages, run tables other than `results` keep only the configs whose
+result says they ran to the end: a crashed config's partial measurements never
+reach a ranking, while `results` keeps them with their return code. The model is
+told to leave FAILURE values out of every sum, average and difference, and to
+say when it uses values that were not judged.
 
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside

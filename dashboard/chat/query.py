@@ -128,15 +128,23 @@ class QueryDB:
                 count[0] += 1
                 yield row
 
-        quoted = ", ".join(f'"{c}"' for c in columns)
+        bare = ", ".join(f'"{c}"' for c in columns)
         marks = ", ".join("?" * width)
         # All or nothing: a load that fails leaves the table it was to replace
-        # as it was, never half replaced.
+        # as it was, never half replaced. The rows stream into a staging table
+        # without types, since a column's type is known only once every value
+        # is seen, and are then copied into one declaring them: SQL on a REAL
+        # column then divides and compares as on numbers.
         self._db.execute("SAVEPOINT load")
         try:
+            self._db.execute(f'DROP TABLE IF EXISTS "{_STAGING}"')
+            self._db.execute(f'CREATE TABLE "{_STAGING}" ({bare})')
+            self._db.executemany(f'INSERT INTO "{_STAGING}" VALUES ({marks})', converted())
+            typed = ", ".join(f'"{c}" {_AFFINITY[k]}' for c, k in zip(columns, kinds))
             self._db.execute(f'DROP TABLE IF EXISTS "{name}"')
-            self._db.execute(f'CREATE TABLE "{name}" ({quoted})')
-            self._db.executemany(f'INSERT INTO "{name}" VALUES ({marks})', converted())
+            self._db.execute(f'CREATE TABLE "{name}" ({typed})')
+            self._db.execute(f'INSERT INTO "{name}" SELECT * FROM "{_STAGING}"')
+            self._db.execute(f'DROP TABLE "{_STAGING}"')
         except BaseException as exc:
             self._db.execute("ROLLBACK TO load")
             self._db.execute("RELEASE load")
@@ -256,13 +264,23 @@ def _plain(v):
     return str(v)
 
 
+#: Where a load first puts its rows; never a table name (see :data:`_NAME`).
+_STAGING = "_staging"
+#: The column type each kind of column is declared with. A column of numbers
+#: and text both declares none, so each value keeps its own type.
+_AFFINITY = {"": "TEXT", "INTEGER": "INTEGER", "REAL": "REAL", "TEXT": "TEXT", "MIXED": ""}
+
+
 def _kind(kind: str, v) -> str:
-    """A column's type so far, *kind*, given one more value *v*: INTEGER or
-    REAL while every non-null value is a number, else TEXT."""
-    if v is None or kind == "TEXT":
+    """A column's kind so far, *kind*, given one more value *v*: INTEGER or
+    REAL while every non-null value is a number, TEXT while every one is
+    text, else MIXED."""
+    if v is None or kind == "MIXED":
         return kind
     if isinstance(v, str):
-        return "TEXT"
+        return "TEXT" if kind in ("", "TEXT") else "MIXED"
+    if kind == "TEXT":
+        return "MIXED"
     return "REAL" if isinstance(v, float) or kind == "REAL" else "INTEGER"
 
 

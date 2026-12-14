@@ -1788,6 +1788,9 @@ def test_the_prompts_sub_detector_join_pairs_rows_of_the_same_night_only():
             dataclasses.replace(base, metric="mean_time_s", label="baseline", value=10.0),
             dataclasses.replace(base, metric="mean_time_s", label="no_EMEC",
                                 value=7.0 if night == "2026-09-25" else 8.0),
+            # A crashed config's leftover value is no cost.
+            dataclasses.replace(base, metric="mean_time_s", label="no_TPC", value=0.1,
+                                severity=Severity.FAILURE),
         ]
     example = _re.search(r"A sub-detector's cost: (SELECT .*? DESC)\.", " ".join(system_prompt(None).split()))
     _call(tools, "load_table", table="verdicts", suite="sim", nights=2)
@@ -1946,3 +1949,66 @@ def test_metric_history_of_reports_none_could_read_says_so():
                     sample="single_e-_10GeV", metric="peak_vmem_mb")
 
     assert not ok and "could be read" in out["error"]
+
+
+
+def test_declared_column_types_make_sql_compute_on_numbers():
+    tools, store = _tools()
+    store.files["runs/t.csv"] = b"time_s,n_events\n3,2\n3.5,2\n"
+    out, _ = _call(tools, "load_table", table="file", path="runs/t.csv")
+    assert out["columns"] == ["time_s REAL", "n_events INTEGER"]
+
+    out, _ = _call(tools, "sql", query="SELECT time_s / n_events, time_s > '2' FROM file")
+
+    assert out["rows"] == [[1.5, 1], [1.75, 1]]
+
+
+def test_a_column_of_numbers_and_text_keeps_each_value_as_it_is():
+    db = QueryDB()
+
+    db.load("t", ["v"], [(1,), ("n/a",), (2.5,)], "test")
+
+    assert db.tables["t"].columns == (("v", "MIXED"),)
+    assert db.query("SELECT typeof(v) FROM t")[1] == [("integer",), ("text",), ("real",)]
+
+
+def test_a_json_tables_nested_objects_count_against_the_budget(monkeypatch):
+    tools, store = _tools()
+    monkeypatch.setattr(chat_query, "MAX_CELLS", 10)
+    store.files["runs/nested.json"] = json.dumps([{"a": {"x": 1, "y": 2, "z": 3}}] * 4).encode()
+
+    out, ok = _call(tools, "load_table", table="file", path="runs/nested.json")
+
+    assert not ok and "4 records of 3 keys" in out["error"]
+
+
+def test_the_store_keeps_failed_configs_out_of_derived_run_tables(monkeypatch):
+    """As the pages do: a crashed baseline's partial component times never
+    reach a table, its healthy sibling config's do; results keeps both."""
+    import pandas as pd
+
+    from chat import store as chat_store
+
+    day = pd.Timestamp("2026-09-24")
+    results = pd.DataFrame({"run_id": ["r", "r"], "label": ["baseline", "variant"],
+                            "returncode": [139, 0], "x_date": [day, day], "wall_time_s": [5.0, 9.0]})
+    components = pd.DataFrame({"run_id": ["r"] * 4, "label": ["baseline", "baseline", "variant", "variant"],
+                               "component": ["A", "B", "A", "B"], "seconds": [1.0, 2.0, 3.0, 4.0],
+                               "x_date": [day] * 4})
+    fetched = []
+    monkeypatch.setattr(chat_store, "cached_list_stacks", lambda *a: ["key4hep-2026-09-24"])
+    monkeypatch.setattr(chat_store, "cached_list_runs", lambda *a: ["r"])
+    monkeypatch.setattr(chat_store, "cached_fetch_runs_windowed",
+                        lambda *a: fetched.append(a[-1]) or ("dir/r",))
+    monkeypatch.setitem(chat_store._RUN_TABLES, "components", (("c",), lambda dirs: components))
+    monkeypatch.setitem(chat_store._RUN_TABLES, "results", (("r",), lambda dirs: results))
+    monkeypatch.setattr(chat_store.data, "cached_load_trend_results", lambda dirs: results)
+    store = chat_store.DashboardStore("https://data", "/cache")
+
+    frame, _ = store.run_table("components", "reco", "D", "P", "S", 1)
+    raw, _ = store.run_table("results", "reco", "D", "P", "S", 1)
+
+    assert sorted(frame["label"]) == ["variant", "variant"]
+    assert sorted(raw["label"]) == ["baseline", "variant"]
+    # The results a derived table is judged by come with its files.
+    assert "*_results.csv" in fetched[0] and fetched[1] == ("r",)

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 import data
+from k4bench.analysis.loader import judgeable_config_rows
 from k4bench.labels import RELEASE_PREFIX
 from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import NightlyReport
@@ -89,8 +90,16 @@ class DashboardStore:
         files it reads, downloaded into the pages' run cache — and what it
         covers: ``releases`` read, ``runs_listed`` and ``runs_read``. A
         download that failed leaves runs out, which ``runs_read`` shows; the
-        listings and the downloads are the pages' own cached ones."""
+        listings and the downloads are the pages' own cached ones.
+
+        As on the pages (:func:`judgeable_config_rows`), a table built from
+        other files keeps only the configs whose result says they ran to the
+        end: a crashed config's partial measurements, and files no result
+        backs, never reach a ranking. ``results`` itself keeps every config,
+        so a failure stays visible with its return code."""
         artifacts, build = _RUN_TABLES[table]
+        if table != "results":
+            artifacts = tuple(dict.fromkeys((*artifacts, *data.RESULTS)))
         stacks = cached_list_stacks(self.data_url, suite, detector, platform)
         window: list[tuple[str, tuple[str, ...]]] = []
         # One listing after another, as every listing of the store is made;
@@ -110,7 +119,12 @@ class DashboardStore:
             "releases": [stack.removeprefix(RELEASE_PREFIX) for stack, _ in window],
             "runs_listed": listed, "runs_read": len(run_dirs),
         }
-        return (build(run_dirs) if run_dirs else None), coverage
+        if not run_dirs:
+            return None, coverage
+        frame = build(run_dirs)
+        if table != "results":
+            frame = judgeable_config_rows(frame, data.cached_load_trend_results(run_dirs))
+        return frame, coverage
 
     def _runs(self, suite: str, detector: str, platform: str, stack: str, sample: str) -> list[str]:
         try:
