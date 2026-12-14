@@ -1228,7 +1228,7 @@ for only the rows that answer:
 | --- | --- | --- |
 | `verdicts` | judged metric of a run group on a night: value, baseline, change, severity, change window; reco components included | the newest 1–14 nightly reports |
 | `report_groups` | run group on a night: reliability, counts, job failures, notes, CI run | the newest 1–14 nightly reports |
-| `results`, `event_timing`, `regions` (sim), `components`, `algorithm_timing`, `phases`, `heap` (reco), `collections`, `machine` | run and config (and region, component, phase or collection) | the trend views' own tables, over a run group's newest releases |
+| `results`, `event_timing`, `regions` (sim), `components`, `algorithm_timing`, `phases`, `heap` (reco), `collections`, `machine` | run and config (and region, component, phase or collection), with `release` and `config` named as in `verdicts` | the trend views' own tables, over a run group's newest releases that ran its sample |
 | `file` | record of any `.csv` or `.json` file of the store | that file |
 
 The tables live in an in-memory SQLite database of the question's own, dropped
@@ -1236,9 +1236,20 @@ once it is answered. The SQL comes from a model anyone can talk to, so it may
 only read: writes, `ATTACH` and `PRAGMA` are refused, one statement runs per
 call, a query is stopped after 5 s, no value it builds exceeds 1 MB, SQLite never
 holds more than 256 MB in the whole dashboard, and a question's tables hold at
-most 3 million values. A run table spans at most 8 run groups and 24
-group-releases, since each run is downloaded the first time it is read (one to
-three seconds); report tables read the nightly reports the pages already cache.
+most 3 million values. What the process holds outside SQLite is bounded too:
+rows are converted one at a time and a load stops at that cap, a result is
+fetched row by row up to 200 rows and 200 kB with long values cut, and
+`median`, `stdev` and `percentile` take at most a million values each. A run
+table spans at most 8 run groups and 24 group-releases, since each run is
+downloaded the first time it is read (one to three seconds); report tables read
+the nightly reports the pages already cache.
+
+Where a run table keeps a whole beside its parts — a phase and the components
+in it, a job's heap and its components', an event's size and its collections' —
+a `row_kind` column tells them apart, so a sum never counts one twice; `regions`
+holds every time once per attribution. A run table says when it holds fewer
+releases than asked for, or runs that could not be downloaded, and the model is
+told to say so.
 
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside
