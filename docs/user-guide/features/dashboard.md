@@ -1288,7 +1288,9 @@ not in it.
 **Limits.** The dashboard needs no login, so the chat answers at most
 `K4BENCH_CHAT_PER_CLIENT_HOURLY` questions per client address and
 `K4BENCH_CHAT_GLOBAL_HOURLY` in total per hour (kept outside Streamlit's caches,
-so **Refresh Data** does not reset them), declines questions that are not
+so **Refresh Data** does not reset them). They are set against floods, such as a
+script hammering the chat, not to ration people: an answer takes tens of
+seconds, so no one asking by hand comes near them. The chat declines questions that are not
 about k4Bench, and takes questions of up to 2000 characters. One question may
 make at most 12 data lookups reading at most 80,000 characters before it must
 answer from what it found, and a log is searched for plain text only, so no
@@ -1314,8 +1316,8 @@ endpoint, via environment variables read by
 | `K4BENCH_CHAT_API_KEY` | *(unset)* | CERN AI Gateway key; the chat is shown only with one |
 | `K4BENCH_CHAT_MODELS` | `glm-5.3-flash-int4,qwen3.8-27b-fp16,qwen3.8-flash-next-int4` | the chat's models, best first |
 | `K4BENCH_CHAT_URL` | `https://aigw.cern.ch/v1` | the chat's OpenAI-compatible endpoint |
-| `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `30` | questions one client address may ask per hour |
-| `K4BENCH_CHAT_GLOBAL_HOURLY` | `300` | questions answered per hour across all clients |
+| `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `300` | questions one client address may ask per hour |
+| `K4BENCH_CHAT_GLOBAL_HOURLY` | `3000` | questions answered per hour across all clients |
 | `K4BENCH_CHAT_ENABLED` | `1` | `0` hides the chat whatever else is set |
 
 === "Against your own runs"

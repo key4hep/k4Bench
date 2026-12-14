@@ -1102,7 +1102,7 @@ def test_a_key_alone_uses_the_ranked_defaults(chat_env):
     chat = ChatConfig.from_env()
 
     assert chat.url == DEFAULT_CHAT_URL and chat.models == DEFAULT_CHAT_MODELS
-    assert (chat.per_client_hourly, chat.global_hourly) == (30, 300)
+    assert (chat.per_client_hourly, chat.global_hourly) == (300, 3000)
 
 
 def test_models_and_limits_can_be_overridden(chat_env):
@@ -1114,7 +1114,7 @@ def test_models_and_limits_can_be_overridden(chat_env):
     chat = ChatConfig.from_env()
 
     assert chat.models == ("a", "b")
-    assert (chat.per_client_hourly, chat.global_hourly) == (5, 300)
+    assert (chat.per_client_hourly, chat.global_hourly) == (5, 3000)
 
 
 @pytest.mark.parametrize("off", ["0", "false", "False", "NO", " off "])

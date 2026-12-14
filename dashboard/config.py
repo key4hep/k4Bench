@@ -24,6 +24,13 @@ DEFAULT_CHAT_URL = "https://aigw.cern.ch/v1"
 DEFAULT_CHAT_MODELS = ("glm-5.3-flash-int4", "qwen3.8-27b-fp16", "qwen3.8-flash-next-int4")
 
 
+#: Questions per hour one client, and every client together, may ask: against
+#: floods only (see :mod:`chat.limits`). An answer takes 20-60 s, so a person
+#: would have to ask a new question every 12 s for an hour to reach the first.
+DEFAULT_PER_CLIENT_HOURLY = 300
+DEFAULT_GLOBAL_HOURLY = 3000
+
+
 @dataclass(frozen=True)
 class ChatConfig:
     """The chat drawer's model endpoint and its abuse limits."""
@@ -55,8 +62,8 @@ class ChatConfig:
             url=os.environ.get("K4BENCH_CHAT_URL", DEFAULT_CHAT_URL).rstrip("/"),
             api_key=key,
             models=models,
-            per_client_hourly=_positive_int("K4BENCH_CHAT_PER_CLIENT_HOURLY", 30),
-            global_hourly=_positive_int("K4BENCH_CHAT_GLOBAL_HOURLY", 300),
+            per_client_hourly=_positive_int("K4BENCH_CHAT_PER_CLIENT_HOURLY", DEFAULT_PER_CLIENT_HOURLY),
+            global_hourly=_positive_int("K4BENCH_CHAT_GLOBAL_HOURLY", DEFAULT_GLOBAL_HOURLY),
         )
 
 
