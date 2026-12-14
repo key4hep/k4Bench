@@ -80,6 +80,8 @@ _CSS = """
     --k4b-panel-h: min(var(--k4b-chat-h, 38rem), calc(100vh - 3rem));
     height: var(--k4b-panel-h) !important;
     gap: 0.4rem; flex-wrap: nowrap;
+    /* Only a window squeezed below what its controls need ever scrolls. */
+    overflow-x: hidden; overflow-y: auto;
     --k4b-border: light-dark(rgba(49, 51, 63, 0.18), rgba(250, 250, 250, 0.18));
     --k4b-muted: light-dark(rgba(49, 51, 63, 0.6), rgba(250, 250, 250, 0.6));
     background: light-dark(#ffffff, #0e1117); border: 1px solid var(--k4b-border); border-radius: 1rem;
@@ -97,26 +99,34 @@ _CSS = """
     flex: 1 1 0 !important; height: auto !important; min-height: 3rem;
 }
 /* A long question scrolls inside its box rather than pushing the send button
-   out of the window. */
+   out of the window: the box gets at most what the header, captions, the
+   input's own controls and a few lines of messages (16rem together) leave. */
 .st-key-k4b_chat_panel textarea {
-    max-height: calc(var(--k4b-panel-h) * 0.3) !important; overflow-y: auto !important;
+    max-height: max(1.5rem, min(calc(var(--k4b-panel-h) * 0.3), calc(var(--k4b-panel-h) - 16rem))) !important;
+    overflow-y: auto !important;
 }
 .st-key-k4b_chat_panel h4 { padding: 0; margin: 0; }
 .st-key-k4b_chat_panel [data-testid="stCaptionContainer"] { font-size: 0.72rem; }
+.st-key-k4b_chat_panel > [data-testid="stElementContainer"] [data-testid="stCaptionContainer"] {
+    margin: 0;
+}
+.st-key-k4b_chat_panel > [data-testid="stElementContainer"] [data-testid="stCaptionContainer"] p {
+    margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .st-key-k4b_chat_messages { border-radius: 0.6rem; height: 100% !important; }
 .st-key-k4b_chat_messages table {
     display: block; width: max-content; max-width: 100%; overflow-x: auto;
 }
 .st-key-k4b_chat_messages :is(th, td) { white-space: nowrap; }
 .k4b-chat-edge { position: absolute; z-index: 2; touch-action: none; }
-.k4b-chat-edge-left { left: -4px; top: 1rem; bottom: 1rem; width: 9px; cursor: ew-resize; }
-.k4b-chat-edge-top { top: -4px; left: 1rem; right: 1rem; height: 9px; cursor: ns-resize; }
+.k4b-chat-edge-left { left: 0; top: 1rem; bottom: 1rem; width: 7px; cursor: ew-resize; }
+.k4b-chat-edge-top { top: 0; left: 1rem; right: 1rem; height: 7px; cursor: ns-resize; }
 .k4b-chat-edge-corner {
-    left: -3px; top: -3px; width: 1.3rem; height: 1.3rem; cursor: nwse-resize;
+    left: 0; top: 0; width: 1.3rem; height: 1.3rem; cursor: nwse-resize;
     color: var(--k4b-border); transition: color 0.15s ease;
 }
 .k4b-chat-edge-corner::before {
-    content: ""; position: absolute; left: 7px; top: 7px; width: 7px; height: 7px;
+    content: ""; position: absolute; left: 6px; top: 6px; width: 7px; height: 7px;
     border-left: 2px solid currentColor; border-top: 2px solid currentColor; border-top-left-radius: 3px;
 }
 .k4b-chat-edge-corner:hover, .k4b-chat-resizing .k4b-chat-edge-corner { color: var(--k4b-muted); }
@@ -181,13 +191,16 @@ _JS = """
     } catch (e) {}
   };
 
+  let dragging = false;  // one drag at a time, by the pointer that started it
   const startDrag = (ev, dx, dy) => {
-    const grip = ev.currentTarget, panel = grip.closest(PANEL);
-    if (!panel || ev.button !== 0) return;
+    const grip = ev.currentTarget, panel = grip.closest(PANEL), id = ev.pointerId;
+    if (!panel || ev.button !== 0 || dragging) return;
     ev.preventDefault();
+    dragging = true;
     const x0 = ev.clientX, y0 = ev.clientY, w0 = panel.offsetWidth, h0 = panel.offsetHeight;
     const clamp = (v, lo, hi) => Math.round(Math.max(lo, Math.min(hi, v)));
     const move = (e) => {
+      if (e.pointerId !== id) return;
       chosen = {
         w: dx ? clamp(w0 + x0 - e.clientX, 18 * rem(), window.innerWidth - 2 * rem()) : chosen.w,
         h: dy ? clamp(h0 + y0 - e.clientY, 20 * rem(), window.innerHeight - 3 * rem()) : chosen.h,
@@ -198,9 +211,10 @@ _JS = """
     // the pointer, the tab losing focus), it ends once and leaves nothing behind.
     const ENDS = ["pointerup", "pointercancel", "blur"];
     let done = false;
-    const end = () => {
-      if (done) return;
+    const end = (e) => {
+      if (done || (e && e.pointerId !== undefined && e.pointerId !== id)) return;
       done = true;
+      dragging = false;
       window.removeEventListener("pointermove", move);
       for (const type of ENDS) window.removeEventListener(type, end);
       grip.removeEventListener("lostpointercapture", end);
