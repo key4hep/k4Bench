@@ -1,8 +1,9 @@
 """How many questions the public chat answers: per client and in total.
 
-The dashboard needs no login, so the limits are what keeps the chat from
-becoming a free model endpoint for anyone who finds it. Sliding windows of one
-hour, held in the process and shared by every session.
+The dashboard needs no login. The limits are there against floods — a script
+hammering the chat, a denial of service — not to ration people: an answer
+takes tens of seconds, so no one asking questions by hand comes near them.
+Sliding windows of one hour, held in the process and shared by every session.
 """
 
 from __future__ import annotations
