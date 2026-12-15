@@ -16,6 +16,7 @@ sent.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -80,9 +81,14 @@ Event = ModelSelected | TextDelta | ModelFailed | ToolStarted | ToolFinished | T
 
 def run_turn(
     router: ModelRouter, toolbox: Toolbox, system: str, history: list[dict], question: str,
+    *, cancelled: threading.Event | None = None,
 ) -> Iterator[Event]:
     """Answer *question* given the earlier *history* (see the module docstring).
-    Raises :class:`chat.llm.NoModelAvailable` when no model answers."""
+    Raises :class:`chat.llm.NoModelAvailable` when no model answers.
+
+    Once *cancelled* is set, the model's stream ends at its next line (see
+    :meth:`chat.llm.ModelRouter.complete`) and no further lookup starts: the
+    turn ends without :class:`TurnFinished`."""
     turn: list[dict] = [{"role": "user", "content": question}]
     calls_made, chars_read = 0, 0
     spent = False
@@ -96,13 +102,18 @@ def run_turn(
         # tool_choice "none" may still call one, and then leave no answer.
         # Closed however this turn ends, so a stopped turn stops its stream
         # at once rather than whenever the garbage collector gets to it.
-        with closing(router.complete(messages, None if final else toolbox.schemas)) as events:
+        with closing(router.complete(
+            messages, None if final else toolbox.schemas, cancelled=cancelled,
+        )) as events:
             for event in events:
                 if isinstance(event, Completed):
                     completed = event
                 else:
                     yield event
-        assert completed is not None
+        if completed is None:
+            # Only a cancelled completion ends without a reply.
+            assert cancelled is not None and cancelled.is_set()
+            return
         if not completed.tool_calls or final:
             answer = completed.content.strip() or (_NO_ANSWER if final else _NO_REPLY)
             turn.append({"role": "assistant", "content": answer})
@@ -122,6 +133,8 @@ def run_turn(
             if spent:
                 turn.append({"role": "tool", "tool_call_id": call_id, "content": _SPENT})
                 continue
+            if cancelled is not None and cancelled.is_set():
+                return
             yield ToolStarted(call_id, call.name, label)
             result, ok = toolbox.run(call.name, call.arguments)
             result = _clip(result, MAX_TOOL_CHARS - chars_read)

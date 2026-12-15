@@ -29,13 +29,11 @@ import itertools
 import json
 import logging
 import math
-import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TypeVar
 
 import requests
 
@@ -56,10 +54,6 @@ MAX_TOKENS = 8192
 DRAIN_LINES = 8
 #: Sessions kept for the next call; more are closed once their call is over.
 MAX_IDLE_SESSIONS = 8
-#: Seconds :func:`in_background` waits for an event before calling its *wait*.
-POLL_INTERVAL = 0.1
-
-_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -206,11 +200,11 @@ class ModelRouter:
     @contextmanager
     def _session(self) -> Iterator[requests.Session]:
         """A session for one call: an idle one, else a new one, given back once
-        the call is over. One router serves every viewer, and each completion
-        is read on a thread of its own (:func:`in_background`), so sessions
+        the call is over. One router serves every viewer, and each question is
+        answered on a thread of its own (:mod:`chat.answering`), so sessions
         are shared by calls, not threads: a session is not thread-safe, and a
         new one per call would open a new connection to the gateway for every
-        round of a question."""
+        question."""
         if self.session is not None:
             yield self.session
             return
@@ -415,54 +409,3 @@ def _drain(lines: Iterator[str]) -> None:
             pass
     except requests.RequestException:
         pass
-
-
-def in_background(
-    events: Iterator[_T], wait: Callable[[], None], poll: float = POLL_INTERVAL,
-    stop: threading.Event | None = None,
-) -> Iterator[_T]:
-    """*events*, produced on a thread of their own, with *wait* called whenever
-    none has arrived for *poll* seconds.
-
-    A model can think for many seconds before its first word, and whatever
-    reads its stream blocks all that time. Here a thread of its own blocks, and
-    the caller's thread keeps calling *wait*: for the chat window, a point where
-    Streamlit can stop the answer. Closing this iterator, as a stop does, sets
-    *stop*, and the producer then ends at its next event; pass the same event
-    to :meth:`ModelRouter.complete` as *cancelled*, and the model's stream ends
-    at its next line, or once the model has been silent for
-    :data:`READ_TIMEOUT` seconds, without counting against the model.
-    """
-    channel: queue.SimpleQueue = queue.SimpleQueue()
-    stop = stop if stop is not None else threading.Event()
-
-    def produce() -> None:
-        try:
-            for event in events:
-                if stop.is_set():
-                    break
-                channel.put(("event", event))
-        except BaseException as exc:  # noqa: BLE001 - handed to the caller's thread
-            channel.put(("error", exc))
-        else:
-            channel.put(("end", None))
-        finally:
-            close = getattr(events, "close", None)
-            if close is not None:
-                close()
-
-    threading.Thread(target=produce, name="k4b-chat-stream", daemon=True).start()
-    try:
-        while True:
-            try:
-                kind, item = channel.get(timeout=poll)
-            except queue.Empty:
-                wait()
-                continue
-            if kind == "end":
-                return
-            if kind == "error":
-                raise item
-            yield item
-    finally:
-        stop.set()
