@@ -2,11 +2,14 @@
 
 The Regressions tab is scoped to one detector, so this is where the
 cross-detector regression picture lives: a report-night picker, that night's
-verdict banner and per-detector roster, and its worst flag's trend. Everything is
-built from the cached nightly reports; nothing here downloads a run.
+verdict banner and per-detector roster, and its worst flag's trend. The picker and
+the trend are built from the night summaries, the banner and roster from the
+report of the night picked; nothing here downloads a run.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -16,7 +19,6 @@ from k4bench.analysis.plots._theme import PALETTE, _TEMPLATE
 from k4bench.metrics import metric_title
 from k4bench.regression.engine import Z_THRESHOLD
 from k4bench.regression.models import RunGroupReport, Severity
-from k4bench.regression.render import detector_badge
 from tabs.reports import _blame
 from tabs.reports._night_picker import render_night_picker
 from tabs.reports.overview._data import (
@@ -29,7 +31,6 @@ from tabs.reports.overview._data import (
 from tabs._regression_flags import (
     add_severity_markers,
     attention_key,
-    failed_config_labels,
     failed_metric_options,
 )
 from tabs.reports._metric_trend import render_metric_picker
@@ -128,7 +129,7 @@ def _flag_choices(groups: list[RunGroupReport]) -> list:
     the Regression Status view's trend preview."""
     choices = []
     for group in groups:
-        failures = failed_config_labels(group.verdicts)
+        failures = group.failed_labels
         choices.extend(
             v for v in group.verdicts
             if v.severity in (Severity.WATCH, Severity.CONFIRMED)
@@ -320,7 +321,7 @@ _NIGHT_KEY = "det_ov_report_night"
 
 
 def _select_report_night(
-    scoped_groups: dict[str, list[RunGroupReport]],
+    scope_badges: dict[str, str],
     latest_night: str,
     platform: str,
     sample: str,
@@ -329,17 +330,18 @@ def _select_report_night(
     """The report night the status view describes — newest by default, with
     every already-fetched night that covers the scope on offer.
 
-    The options are the nights this tab has loaded anyway (the sidebar's trend
-    window plus the newest report), so picking one costs no download. The
+    The options are the nights whose summaries this tab has loaded anyway (the
+    sidebar's trend window plus the newest report); picking one loads that
+    night's report. The
     picker re-defaults when the sidebar scope changes (see
     :func:`tabs.reports._night_picker.render_night_picker` for why a carried-over
     night must not survive one).
     """
-    nights = sorted(scoped_groups, reverse=True)
+    nights = sorted(scope_badges, reverse=True)
     return render_night_picker(
         nights,
         key=f"{key_prefix}{_NIGHT_KEY}",
-        badge=lambda n: detector_badge(scoped_groups[n]),
+        badge=scope_badges.__getitem__,
         default=nights[0],
         latest=latest_night,
         reset_scope=(platform, sample),
@@ -351,13 +353,14 @@ def _select_report_night(
 
 
 def render(
-    scoped_groups: dict[str, list[RunGroupReport]],
+    scope_badges: dict[str, str],
     night_frames: list[tuple[str, pd.DataFrame]],
     window_nights: list[str],
     latest_night: str,
     platform: str,
     sample: str,
     rel_hist: pd.DataFrame,
+    load_groups: Callable[[str], list[RunGroupReport] | None],
     key_prefix: str = "",
 ) -> None:
     """The Regression Status view: the report-night picker, that night's
@@ -366,24 +369,31 @@ def render(
     longer carries. *key_prefix* prefixes every widget key, as the Overview's
     figure toolbar does, so each page keeps its own choices.
 
-    *night_frames* spans the nights the picker offers (the trend window plus
-    the newest report); *window_nights* names the window within them, which is
-    what the flag trend is drawn over (see :func:`_flag_trend_frames`).
+    *scope_badges* are the nights the picker offers, those with a run group of
+    the scope, each with the badge of those groups. *load_groups* reads the
+    scope's run groups of the night picked from its report, ``None`` when it
+    could not be read. *night_frames* spans the nights the picker offers (the
+    trend window plus the newest report); *window_nights* names the window
+    within them, which is what the flag trend is drawn over (see
+    :func:`_flag_trend_frames`).
 
     Only the trend is filtered by *rel_hist*: the banner and roster report what
     the selected night's report *says*, including that a detector was too
     contended to judge, and a filter that hid those rows would hide the very
     runs it excluded."""
-    if not scoped_groups:
+    if not scope_badges:
         st.info(
             f"No detector has a run group for **{sample}** on **{platform}** "
             f"in the reports in view (newest: {latest_night})."
         )
         return
     night = _select_report_night(
-        scoped_groups, latest_night, platform, sample, key_prefix,
+        scope_badges, latest_night, platform, sample, key_prefix,
     )
-    groups = scoped_groups[night]
+    groups = load_groups(night)
+    if not groups:
+        st.warning(f"Could not load the {night} report from EOS. Reload the page to try again.")
+        return
     _render_regression_banner(groups, night)
     _render_detector_status(groups, night, platform, sample)
     _render_flag_trend(

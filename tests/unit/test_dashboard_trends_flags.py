@@ -30,6 +30,7 @@ from k4bench.regression.models import (  # noqa: E402
     RunGroupReport,
     Severity,
 )
+from k4bench.regression.summary import NightSummary  # noqa: E402
 
 _DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 
@@ -69,6 +70,11 @@ def _group(run_id: str, verdicts: list[MetricVerdict], **kw) -> RunGroupReport:
     return RunGroupReport(**base, verdicts=verdicts)
 
 
+def _summaries(reports: dict[str, NightlyReport]) -> dict:
+    """*reports* as the summaries the flag lookup reads."""
+    return {night: NightSummary.of(report) for night, report in reports.items()}
+
+
 # ── _severity_lookup ──────────────────────────────────────────────────────────
 
 def test_severity_lookup_scopes_and_keys(monkeypatch):
@@ -84,8 +90,8 @@ def test_severity_lookup_scopes_and_keys(monkeypatch):
                detector="IDEA"),
     ])
     # The suite's own reports, and no other's.
-    monkeypatch.setattr(tr, "cached_fetch_reports",
-                        lambda url, suite, ids: {"2026-05-21": report} if suite == "sim" else {})
+    monkeypatch.setattr(tr, "cached_fetch_summaries",
+                        lambda url, suite, ids: _summaries({"2026-05-21": report}) if suite == "sim" else {})
     assert tr._severity_lookup(
         "https://x.invalid", "reco", "CLD", "PLAT", "single_e", ("2026-05-21",)
     ) == {}
@@ -156,7 +162,7 @@ def test_a_flag_stays_on_its_release_when_another_is_filed_under_its_date(monkey
         "wall_time_s", Severity.CONFIRMED, run_id="2026-07-21", run_date="2026-07-21",
     )
     report = NightlyReport(generated_at="", groups=[_group("2026-07-21", [flagged])])
-    monkeypatch.setattr(tr, "cached_fetch_reports", lambda url, suite, ids: {"2026-07-21": report})
+    monkeypatch.setattr(tr, "cached_fetch_summaries", lambda url, suite, ids: _summaries({"2026-07-21": report}))
     per_run = tr._severity_lookup(
         "https://x.invalid", "sim", "CLD", "PLAT", "single_e", ("2026-07-21",),
     )
@@ -318,7 +324,9 @@ def _app(
 
     from tabs import trends as _trends
 
-    _trends.cached_fetch_reports = lambda url, suite, ids: reports
+    from k4bench.regression.summary import NightSummary
+    summaries = {n: NightSummary.of(r) for n, r in reports.items()}
+    _trends.cached_fetch_summaries = lambda url, suite, ids: summaries
 
     # *same_tag* makes the two runs reruns of one nightly tag: same x_date and
     # release, different run dates — what the dedup below collapses to a point.

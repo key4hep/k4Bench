@@ -348,3 +348,45 @@ def test_read_again_reads_one_listing_past_the_cache(monkeypatch):
     ]
     # And what it read is what the cache holds from then on.
     assert remote_cache.cached_list_runs(*args) == ["2026-10-12", "2026-10-11"]
+
+
+def test_a_night_without_a_summary_is_summarized_from_its_report(monkeypatch):
+    from k4bench.regression.models import NightlyReport, RunGroupReport
+    from k4bench.regression.render import to_json
+
+    report = to_json(NightlyReport(generated_at="", groups=[RunGroupReport(
+        detector="CLD", platform="PLAT", sample="Zbb", k4h_release="key4hep-2026-09-24",
+        run_date="2026-09-24", run_id="2026-09-24",
+    )]))
+    summaries = {"2026-09-24": None, "2026-09-23": {"schema": -1}}
+    read: list[str] = []
+
+    def fetch_report(base_url, suite, date, *, strict=False):
+        read.append(date)
+        return report
+
+    monkeypatch.setattr(remote, "fetch_report_summary",
+                        lambda base_url, suite, date, *, strict=False: summaries[date])
+    monkeypatch.setattr(remote, "fetch_report", fetch_report)
+    got = remote_cache.cached_fetch_summaries(BASE, SIM, ("2026-09-24", "2026-09-23"))
+    # Neither an absent summary nor one of another schema hides the night.
+    assert {n: list(s.groups["detector"]) for n, s in got.items()} == {
+        "2026-09-24": ["CLD"], "2026-09-23": ["CLD"],
+    }
+    assert sorted(read) == ["2026-09-23", "2026-09-24"]
+
+
+def test_a_summary_that_did_not_answer_is_read_again(monkeypatch):
+    answers = {"2026-09-24": _timeout("summary")}
+
+    def fetch_report_summary(base_url, suite, date, *, strict=False):
+        answer = answers.pop(date, None)
+        if isinstance(answer, Exception):
+            raise answer
+        return None
+
+    monkeypatch.setattr(remote, "fetch_report_summary", fetch_report_summary)
+    monkeypatch.setattr(remote, "fetch_report",
+                        lambda base_url, suite, date, *, strict=False: {"groups": []})
+    assert remote_cache.cached_fetch_summaries(BASE, SIM, ("2026-09-24",)) == {}
+    assert list(remote_cache.cached_fetch_summaries(BASE, SIM, ("2026-09-24",))) == ["2026-09-24"]

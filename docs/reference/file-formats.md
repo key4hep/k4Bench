@@ -684,6 +684,7 @@ runs/{suite}/{concept}/{detector}/{platform}/index.json
 reports/{suite}/index.json
 reports/{suite}/{YYYY-MM-DD}/
     report.json
+    summary.json (what comparing nights reads of report.json)
     blame.json   (only on nights with an attributable confirmed regression)
 reproducers/{suite}/
     {detector}-{sample}-{config}-{metric}-{base}-{onset}-{digest}.txt
@@ -754,6 +755,52 @@ python -m k4bench.store_index root://eosuser.cern.ch//eos/user/j/jbeirer/k4bench
 or just remove the `index.json` concerned; the next nightly writes it again.
 Until then a directory added is not offered, and one removed still is.
 Replacing files inside an existing run or night needs neither.
+
+### Night summaries (`summary.json`)
+
+A night's `report.json` is read whole or not at all, and a simulation report
+reaches 20 MB, most of it each verdict's history, hosts and event profile. A view
+that compares many nights takes one value and one severity per metric of each.
+So every report has a `summary.json` beside it, written by
+`k4bench/regression/summary.py`, about a thirtieth of a simulation report's size:
+
+```json
+{
+  "schema": 1, "suite": "sim", "generated_at": "2026-12-14T21:00:00+00:00",
+  "groups": {
+    "detector": ["CLD_o2_v08"], "platform": ["…"], "sample": ["Zbb"],
+    "k4h_release": ["key4hep-2026-12-14"], "run_date": ["2026-12-14"],
+    "reliable": [true], "run_id": ["2026-12-14"], "missing_run": [false],
+    "state": ["WATCH"]
+  },
+  "values": {
+    "group": [0], "label": ["baseline"], "metric": ["wall_time_s"],
+    "value": [812.4], "severity": ["WATCH"], "failed": [false],
+    "run_id": ["2026-12-14"], "release_date": ["2026-12-14"]
+  }
+}
+```
+
+Both tables are stored column by column. `groups` has one entry per run group of
+the report, whatever became of it: `state` is its worst state (`FAILURE`,
+`CONFIRMED`, `WATCH`, `OK`, or `UNKNOWN` when nothing was judged) and
+`missing_run` whether it stands in for a run that never arrived or could not be
+read. `values` has one entry per metric of a whole run that has a finite value,
+naming its group by position; `failed` says whether its configuration failed, and
+`run_id` and `release_date` are its verdict's own. A component's or region's
+verdict is left out but counts towards its group's `state`. The format is the
+same for every suite.
+
+A summary says nothing its report does not. The report job writes it after the
+report and removes the old one before replacing a report, so a summary never
+describes another report than the one beside it. Only the dashboard reads them,
+for the Overview's figures and night pickers and Run Trends' regression markers;
+where one is missing or of another schema it summarizes the report itself, which
+is slower and shows the same. To write the summaries of reports by hand:
+
+```bash
+python -m k4bench.regression.summary reports/sim/*/report.json
+```
 
 ### Uploading a run
 

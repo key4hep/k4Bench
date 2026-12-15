@@ -230,7 +230,7 @@ def test_fetch_report_parses_json(monkeypatch):
     assert remote.fetch_report(BASE, SIM, "2026-05-22") == {"generated_at": "x", "groups": []}
 
 
-@pytest.mark.parametrize("fetch", [remote.fetch_report, remote.fetch_blame])
+@pytest.mark.parametrize("fetch", [remote.fetch_report, remote.fetch_report_summary, remote.fetch_blame])
 def test_report_fetches_strict_raise_only_when_the_server_did_not_answer(monkeypatch, fetch):
     _use_session(monkeypatch, _not_found)
     assert fetch(BASE, SIM, "2026-05-22", strict=True) is None  # absent: an answer

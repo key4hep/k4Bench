@@ -8,7 +8,7 @@ from plotly.subplots import make_subplots
 from k4bench.analysis.loader import failed_config_mask, run_key, run_keys, with_cpu_efficiency
 from k4bench.analysis.plots._theme import _TEMPLATE
 from k4bench.metrics import metric_title
-from remote_cache import cached_fetch_reports
+from remote_cache import cached_fetch_summaries
 from tabs._historical_trends import render_stability_expander
 from tabs._regression_flags import SEVERITY_RANK, add_severity_markers, render_flag_pills
 from tabs._reliability import resolve_reliability_filter
@@ -69,9 +69,9 @@ def _severity_lookup(
     """``{(label, run key, metric): severity}`` for the selected detector (see
     :func:`~k4bench.analysis.loader.run_key`).
 
-    Reads *suite*'s precomputed nightly reports for *run_ids* (report dates — a run
-    dir's name is its report date) and keeps the run-level verdicts scoped to
-    this detector/platform/sample. Keyed on the **run** that earned the verdict,
+    Reads the summaries of *suite*'s nightly reports for *run_ids* (report
+    dates — a run dir's name is its report date) and keeps the run-level
+    verdicts scoped to this detector/platform/sample. Keyed on the **run** that earned the verdict,
     because that run is what the reliability filter drops: a flag is evidence
     about one measurement, and joining on the nightly tag instead would let it
     survive on a sibling run of the same tag after its own run was excluded —
@@ -85,18 +85,22 @@ def _severity_lookup(
     """
     if not (data_url and suite and detector and platform and sample and run_ids):
         return {}
-    reports = cached_fetch_reports(data_url, suite, run_ids)
+    summaries = cached_fetch_summaries(data_url, suite, run_ids)
     lookup: dict[tuple[str, str, str], str] = {}
-    for report in reports.values():
-        for g in report.groups:
-            if (g.detector, g.platform, g.sample) != (detector, platform, sample):
-                continue
-            for v in g.verdicts:
-                if v.sub_detector is not None:
-                    continue
-                key = (v.label, run_key(v.run_id, v.run_date), v.metric)
-                if SEVERITY_RANK.get(v.severity.value, 0) > SEVERITY_RANK.get(lookup.get(key), 0):
-                    lookup[key] = v.severity.value
+    for summary in summaries.values():
+        values = summary.values
+        values = values[
+            (values["detector"] == detector)
+            & (values["platform"] == platform)
+            & (values["sample"] == sample)
+        ]
+        for label, run_id, release, metric, severity in zip(
+            values["label"], values["run_id"], values["release_date"],
+            values["metric"], values["severity"], strict=True,
+        ):
+            key = (label, run_key(run_id, release), metric)
+            if SEVERITY_RANK.get(severity, 0) > SEVERITY_RANK.get(lookup.get(key), 0):
+                lookup[key] = severity
     return lookup
 
 

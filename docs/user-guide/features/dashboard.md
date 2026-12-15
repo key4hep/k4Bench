@@ -132,7 +132,7 @@ The Simulation page's sections:
 | **Trends** | metrics over time across releases | many runs, windowed |
 | **Regressions** | the nightly regression report for the selected detector/platform/sample | `reports/sim/{date}/report.json` |
 | **Stack Changes** | which Key4hep packages moved between two nightly releases | `run_info.json` (`k4h_packages`) |
-| **Overview** | cross-detector comparison: performance trends, landscape, regression status & the nightly mail | `reports/sim/{date}/report.json` |
+| **Overview** | cross-detector comparison: performance trends, landscape, regression status & the nightly mail | `reports/sim/{date}/summary.json`, and the `report.json` of the night opened |
 | **Machine info** | the host the benchmark ran on (CPU, RAM, governor, throttling) | `machine_info.json` |
 | **Logs** | the raw `ddsim` log for the selected run | `*.log` |
 
@@ -739,10 +739,13 @@ this one compares the detectors *against each other* — always on their
 sidebar's trend window (the same scoping as Run Trends, minus the detector —
 and the window is anchored detector-independently, so switching the sidebar
 detector never changes which detectors this tab shows).
-It reads the same nightly `reports/sim/{date}/report.json` as the Regressions
-tab — whose verdicts carry the raw nightly value of every run and per-event
-metric for all detectors — so the whole comparison loads from one small JSON
-per night, with no per-detector run downloads.
+It reads the same nightly reports as the Regressions tab, whose verdicts carry
+the raw nightly value of every run and per-event metric for all detectors. The
+figures and night pickers read only each night's
+[summary](../../reference/file-formats.md#night-summaries-summaryjson), a small
+file beside its `report.json`, so widening the trend window costs little and
+nothing is downloaded per detector. Regression Status and Nightly Report read
+the full report of the one night they show, when it is opened.
 
 Four views, dispatched by the same View switcher as the other multi-view tabs
 (one colour per detector, consistent across the figures). The selected view
@@ -832,13 +835,13 @@ at narrower dashboard widths.
   and a **flagged-metric trend** that opens on the night's worst flag — the
   metric's history over the trend window (plus the selected night itself when
   it lies outside) with the baseline band its verdict was judged against and,
-  for a confirmed step, the shaded blame window, all built from the cached
-  reports with no run downloads. The view renders even
+  for a confirmed step, the shaded blame window, the trend built from the
+  night summaries with no run downloads. The view renders even
   on a night whose configs all hard-failed (when there are no values to plot),
   so a failure is never hidden behind an empty chart;
 - **Nightly Report** — one night's regression report in the form the Key4hep
   e-group received it. Nothing is archived for it: the mail body is *rebuilt*
-  from the already-fetched report (plus that night's blame sidecar) by the same
+  from that night's report (plus its blame sidecar) by the same
   renderer the nightly mail uses, so it is a reconstruction rather than a stored
   copy — an old night is redrawn by today's renderer, and the mail's *CI run*
   button is absent because that workflow-run URL is not stored in the report.
@@ -934,7 +937,7 @@ choice at its top (in the URL too) says which:
 
 | Section | The question | What it shows | Backed by |
 | --- | --- | --- | --- |
-| **Overview** | How do the detectors compare? | every reco detector's baseline time, memory and event size side by side over the trend window, what the newest report flags, and the night's mail, as on the Simulation page | `reports/reco/{night}/report.json` |
+| **Overview** | How do the detectors compare? | every reco detector's baseline time, memory and event size side by side over the trend window, what the newest report flags, and the night's mail, as on the Simulation page | `reports/reco/{night}/summary.json`, and the `report.json` of the night opened |
 | **Regressions** | What did a night's report find? | one configuration's verdicts, their history and the pull requests behind them, as on the Simulation page | `reports/reco/{night}/report.json`, `blame.json`, the verdict's history |
 | **Stack Changes** | What changed between two releases? | the packages that changed, and the reco regressions whose step entered in between, as on the Simulation page | `run_info.json`, `reports/reco/` |
 | **Time** | Where does the time go? | **Phases and components**: the job's phases and each component's share of them; **Per event**: the time of each event, and of any algorithm in it | `*_components.json`, `*_events.json` |

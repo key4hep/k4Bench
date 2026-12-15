@@ -26,15 +26,19 @@ happens to the incomplete result depends on what it is:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
 
 import requests
 import streamlit as st
 
 if TYPE_CHECKING:
     from k4bench.regression.models import NightlyReport
+    from k4bench.regression.summary import NightSummary
 
 _log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 def _keep_complete(cached, *args):
@@ -201,16 +205,10 @@ def cached_fetch_blame(base_url: str, suite: str, date: str) -> dict | None:
     return _keep_complete(_fetch_blame, base_url, suite, date)
 
 
-@st.cache_resource(show_spinner=False, ttl=3600)
-def _fetch_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
-    """One night's report, parsed; ``None`` when it is absent or malformed.
-
-    A report is several MB of JSON and takes far longer to parse than to read,
-    so the parsed object itself is cached, once per night, and shared by every
-    session and every window that includes the night. Shared, not copied:
-    callers must not modify it. A night the server did not answer raises
-    :class:`~k4bench.remote.IncompleteFetch`, which is not cached.
-    """
+def _read_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
+    """One night's report, read from the store and parsed; ``None`` when it is
+    absent or malformed. A night the server did not answer raises
+    :class:`~k4bench.remote.IncompleteFetch`."""
     from k4bench.regression.render import from_json
     from k4bench.remote import fetch_report
 
@@ -224,22 +222,54 @@ def _fetch_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
         return None
 
 
-def _fetch_reports(
-    base_url: str, suite: str, dates: tuple[str, ...]
-) -> dict[str, NightlyReport]:
-    """Every night of *dates* with a report, parsed and keyed by date.
+@st.cache_resource(show_spinner=False, ttl=3600)
+def _fetch_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
+    """:func:`_read_report`, kept.
+
+    A report is up to 20 MB of JSON and takes far longer to parse than to read,
+    so the parsed object itself is cached, once per night, and shared by every
+    session and every window that includes the night. Shared, not copied:
+    callers must not modify it.
+    """
+    return _read_report(base_url, suite, date)
+
+
+@st.cache_resource(show_spinner=False, ttl=3600)
+def _fetch_summary(base_url: str, suite: str, date: str) -> NightSummary | None:
+    """One night's summary, shared like :func:`_fetch_report`'s report;
+    ``None`` when the night has no readable report.
+
+    Made from the report when the night has no summary this version reads. That
+    report is dropped again rather than kept: a window of such nights would
+    otherwise hold every one of them in the pod's memory.
+    """
+    from k4bench.regression.summary import NightSummary
+    from k4bench.remote import fetch_report_summary
+
+    if raw := fetch_report_summary(base_url, suite, date, strict=True):
+        try:
+            return NightSummary.from_json(raw)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            _log.warning("summarizing the %s report of %s here — %s", suite, date, exc)
+    report = _read_report(base_url, suite, date)
+    return None if report is None else NightSummary.of(report)
+
+
+#: How many nights are read at once: as many as :mod:`k4bench.remote` opens
+#: connections. Parsing takes turns on one core whatever their number, so more
+#: would only hold more unparsed reports in memory at a time.
+_READERS = 8
+
+
+def _fetch_nights(
+    fetch: Callable[[str, str, str], T | None], base_url: str, suite: str, dates: tuple[str, ...],
+) -> dict[str, T]:
+    """What the cached *fetch* returns for every night of *dates*, by date.
 
     A night missing from the cache costs a request, so the nights are read in
     parallel. Nights without a parseable report are absent from the result;
     when one is absent only because the server did not answer, the result
-    raises instead (see :func:`cached_fetch_reports`).
-
-    Thread count is Python's own default (no ``max_workers``). The concurrency
-    ceiling lives one level down, in :mod:`k4bench.remote`'s shared,
-    ``pool_block=True`` connection pool (see ``k4bench.remote._get_session``) —
-    threads beyond it just queue for a slot instead of each opening its own
-    connection, which is what fixed this fetch's intermittent, native
-    interpreter crashes.
+    raises instead (see :func:`_keep_complete`).
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -247,34 +277,44 @@ def _fetch_reports(
 
     failures: list[str] = []
 
-    def _one(date: str) -> tuple[str, NightlyReport | None]:
+    def _one(date: str) -> tuple[str, T | None]:
         # Unexpected errors are guarded so one bad night can't abort the whole
         # window — logged (dashboard convention) but not surfaced as a UI
         # warning, since the night is simply absent from the result.
         try:
-            return date, _fetch_report(base_url, suite, date)
+            return date, fetch(base_url, suite, date)
         except IncompleteFetch as exc:
             failures.extend(exc.failures)
             return date, None
         except Exception:
-            _log.exception("fetch_report: unexpected error for %s", date)
+            _log.exception("%s: unexpected error for %s", fetch.__name__, date)
             return date, None
 
-    with st.spinner("Fetching nightly reports..."), ThreadPoolExecutor() as pool:
-        reports = {
-            date: report for date, report in pool.map(_one, dates) if report is not None
-        }
+    with (
+        st.spinner("Fetching nightly reports..."),
+        ThreadPoolExecutor(max_workers=_READERS) as pool,
+    ):
+        nights = {date: night for date, night in pool.map(_one, dates) if night is not None}
     if failures:
-        raise IncompleteFetch(reports, failures)
-    return reports
+        raise IncompleteFetch(nights, failures)
+    return nights
 
 
 def cached_fetch_reports(
     base_url: str, suite: str, dates: tuple[str, ...]
 ) -> dict[str, NightlyReport]:
-    """:func:`_fetch_reports`; when a night could not be read, the others with
-    a toast instead of an exception."""
-    return _keep_complete(_fetch_reports, base_url, suite, dates)
+    """Every night of *dates* with a report, parsed and keyed by date. When a
+    night could not be read, the others with a toast instead of an exception."""
+    return _keep_complete(_fetch_nights, _fetch_report, base_url, suite, dates)
+
+
+def cached_fetch_summaries(
+    base_url: str, suite: str, dates: tuple[str, ...]
+) -> dict[str, NightSummary]:
+    """The summary (:mod:`k4bench.regression.summary`) of every night of *dates*
+    with a report, as :func:`cached_fetch_reports` returns the reports: for a
+    view that compares nights, and reads a report only once one is opened."""
+    return _keep_complete(_fetch_nights, _fetch_summary, base_url, suite, dates)
 
 
 @st.cache_data(show_spinner=False, ttl=600, max_entries=256)

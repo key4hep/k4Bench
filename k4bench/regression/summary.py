@@ -1,0 +1,151 @@
+"""The night summary: what comparing many nights takes from each one's report.
+
+A night's ``report.json`` holds everything known about every verdict — the
+metric's history, the hosts behind it, the event profile — and is read whole or
+not at all. Comparing nights takes one value and one severity per metric. So
+each report has a small ``summary.json`` beside it::
+
+    reports/{suite}/{night}/summary.json
+        {"schema": 1, "suite": ..., "generated_at": ...,
+         "groups": {column: [...]}, "values": {column: [...]}}
+
+``groups`` has one entry per run group of the report, whatever became of it, and
+``values`` one per metric of a whole run that has a value, naming its group by
+position. A component's or region's verdicts are left out: they count towards
+their group's ``state`` and are read from the report. The model is the report's
+own, so any suite's report is summarized and read back by the code below.
+
+A summary says nothing its report does not, and a reader that finds none makes it
+from the report (:meth:`NightSummary.of`). One whose report has since been
+replaced it cannot tell from a current one, so whoever writes a report writes its
+summary after it::
+
+    python -m k4bench.regression.summary REPORT.json [REPORT.json ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from k4bench.regression.models import NightlyReport
+from k4bench.regression.render import from_json as report_from_json
+
+#: The version of the format above; a reader ignores a summary of another.
+SCHEMA = 1
+
+#: What a summary is called, beside the ``report.json`` it is of.
+FILENAME = "summary.json"
+
+#: What every row of :attr:`NightSummary.values` repeats of its group.
+_INHERITED = ["detector", "platform", "sample", "k4h_release", "run_date", "reliable"]
+_GROUP_COLUMNS = [*_INHERITED, "run_id", "missing_run", "state"]
+_VALUE_COLUMNS = ["label", "metric", "value", "severity", "failed", "run_id", "release_date"]
+
+
+def summarize(report: NightlyReport) -> dict:
+    """The summary of *report*, as it is stored."""
+    groups: dict[str, list] = {column: [] for column in _GROUP_COLUMNS}
+    values: dict[str, list] = {column: [] for column in ("group", *_VALUE_COLUMNS)}
+    for index, group in enumerate(report.groups):
+        for column in (*_INHERITED, "run_id"):
+            groups[column].append(getattr(group, column))
+        groups["missing_run"].append(group.missing_run or group.unread)
+        groups["state"].append(group.state.value)
+        failed = group.failed_labels
+        for verdict in group.verdicts:
+            if (
+                verdict.sub_detector is not None
+                or verdict.value is None
+                or not math.isfinite(verdict.value)
+            ):
+                continue
+            values["group"].append(index)
+            values["label"].append(verdict.label)
+            values["metric"].append(verdict.metric)
+            values["value"].append(float(verdict.value))
+            values["severity"].append(verdict.severity.value)
+            values["failed"].append(verdict.label in failed)
+            values["run_id"].append(verdict.run_id)
+            values["release_date"].append(verdict.run_date)
+    return {
+        "schema": SCHEMA,
+        "suite": report.suite,
+        "generated_at": report.generated_at,
+        "groups": groups,
+        "values": values,
+    }
+
+
+@dataclass(frozen=True)
+class NightSummary:
+    """One night's summary, as two tables. Shared by whoever reads the night, so
+    neither may be modified."""
+
+    #: One row per run group: its identity (``detector``, ``platform``,
+    #: ``sample``), the run it was judged on (``k4h_release``, ``run_date``,
+    #: ``run_id``), whether the host was ``reliable`` (``None`` without
+    #: evidence), its ``state``
+    #: (:attr:`~k4bench.regression.models.RunGroupReport.state`) and
+    #: ``missing_run``: whether it stands in for a run that never arrived or
+    #: could not be read, and so describes no measurement.
+    groups: pd.DataFrame
+    #: One row per metric of a whole run: ``label``, ``metric``, ``value``, its
+    #: verdict's ``severity``, whether the configuration ``failed``, the run it
+    #: measured (its ``run_id`` and the
+    #: ``release_date`` of the release it ran, as its verdict names them), and
+    #: its group's identity, release, ``run_date`` and reliability.
+    values: pd.DataFrame
+
+    @classmethod
+    def of(cls, report: NightlyReport) -> NightSummary:
+        """The summary of *report*, the same as one stored and read back."""
+        return cls.from_json(summarize(report))
+
+    @classmethod
+    def from_json(cls, data: dict) -> NightSummary:
+        """The stored summary *data*; raises ``KeyError``, ``TypeError``,
+        ``ValueError`` or ``IndexError`` for one this version cannot read."""
+        if data["schema"] != SCHEMA:
+            raise ValueError(f"summary schema {data['schema']!r}, not {SCHEMA}")
+        stored_groups, stored_values = data["groups"], data["values"]
+        groups = pd.DataFrame({column: stored_groups[column] for column in _GROUP_COLUMNS})
+        values = pd.DataFrame({column: stored_values[column] for column in _VALUE_COLUMNS})
+        values["value"] = values["value"].astype(float)
+        of_group = stored_values["group"]
+        for column in _INHERITED:
+            entries = stored_groups[column]
+            values[column] = [entries[index] for index in of_group]
+        return cls(groups, values)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m k4bench.regression.summary",
+        description=f"Write the {FILENAME} of each report, beside it.",
+    )
+    parser.add_argument("reports", type=Path, nargs="+", metavar="REPORT.json")
+    failed = 0
+    for path in parser.parse_args(argv).reports:
+        target = path.with_name(FILENAME)
+        try:
+            # None is better than one of the report there was before.
+            target.unlink(missing_ok=True)
+            summary = summarize(report_from_json(json.loads(path.read_text())))
+            target.write_text(json.dumps(summary, separators=(",", ":"), allow_nan=False))
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:
+            print(f"ERROR: {path} was not summarized: {err!r}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"Summarized: {target}")
+    return int(failed > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -60,13 +60,6 @@ _FLAG_HELP = (
 SEVERITY_RANK = {"FAILURE": 4, "CONFIRMED": 3, "WATCH": 2}
 
 
-def failed_config_labels(verdicts: list[MetricVerdict]) -> set[str]:
-    """Config labels carrying a hard-failure status verdict."""
-    return {
-        v.label for v in verdicts if v.severity is Severity.FAILURE
-    }
-
-
 def failed_metric_options(
     verdicts: list[MetricVerdict],
     *,

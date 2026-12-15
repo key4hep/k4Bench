@@ -3,9 +3,8 @@
 One night's report rendered by :func:`k4bench.regression.email.to_html` — the
 very function :mod:`k4bench.regression.notify` hands to the mail relay — and
 embedded in an iframe. Nothing is archived for this: the mail body is a pure
-function of the report the Overview tab has already fetched and parsed, so every
-night in view is readable and the view costs no download of its own beyond the
-blame sidecar.
+function of the night's report and blame sidecar, which are all this view reads,
+so every night in view is readable.
 
 That makes this a *reconstruction*, not an archive. No sent message is kept, so
 an old night is redrawn by whichever ``to_html`` is deployed today: the embed
@@ -39,13 +38,13 @@ scheme is outside http/https/mailto to plain text.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 import streamlit as st
 
 from k4bench.blame.models import BlameReport, BlameSchemaError
 from k4bench.regression.email import to_html
 from k4bench.regression.models import NightlyReport
-from k4bench.regression.render import detector_badge
 from remote_cache import cached_fetch_blame
 from tabs.reports._night_picker import render_night_picker
 
@@ -139,29 +138,30 @@ def email_document(
 
 
 def render(
-    data_url: str, suite: str, dashboard_url: str, reports: dict[str, NightlyReport],
-    latest_night: str,
+    data_url: str, suite: str, dashboard_url: str, badges: dict[str, str],
+    latest_night: str, load_report: Callable[[str], NightlyReport | None],
 ) -> None:
     """The Nightly Report view: a night picker and that night's mail, of
     *suite*'s reports.
 
-    *reports* are the nights the tab has already fetched and parsed, keyed by
-    report night — the picker's options, deliberately **not** filtered by the
-    sidebar scope (the mail is the whole night). The trend window therefore sets
-    how far back the picker reaches, the same reach the tab's other views have.
+    *badges* are the nights on offer, each with the badge of its whole report —
+    deliberately **not** filtered by the sidebar scope (the mail is the whole
+    night). The trend window therefore sets how far back the picker reaches, the
+    same reach the tab's other views have. *load_report* reads the night picked,
+    ``None`` when it could not be read.
     """
-    if not reports:
+    if not badges:
         st.info(
             "No regression reports available yet. The nightly benchmark "
             "workflow uploads the first report after its next run."
         )
         return
 
-    nights = sorted(reports, reverse=True)
+    nights = sorted(badges, reverse=True)
     night = render_night_picker(
         nights,
         key=NIGHT_KEY,
-        badge=lambda n: detector_badge(reports[n].groups),
+        badge=badges.__getitem__,
         default=nights[0],
         latest=latest_night,
         help="Which night's report is shown — the badge is that night's worst "
@@ -170,7 +170,10 @@ def render(
              "how far back the picker reaches.",
     )
 
-    report = reports[night]
+    report = load_report(night)
+    if report is None:
+        st.warning(f"Could not load the {night} report from EOS. Reload the page to try again.")
+        return
     historical_blame_raw = {}
     for first_night in historical_nights(report):
         raw = cached_fetch_blame(data_url, suite, first_night)

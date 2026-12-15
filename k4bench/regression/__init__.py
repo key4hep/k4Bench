@@ -8,5 +8,7 @@ Layout mirrors :mod:`k4bench.results`:
   and assembles a :class:`~k4bench.regression.models.NightlyReport` covering
   every detector in it.
 - :mod:`k4bench.regression.render` — markdown / HTML / JSON rendering.
+- :mod:`k4bench.regression.summary` — the small per-night table the dashboard
+  compares nights by.
 - :mod:`k4bench.regression.notify` — e-group email delivery.
 """

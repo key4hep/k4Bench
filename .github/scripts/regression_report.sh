@@ -2,7 +2,8 @@
 #
 # Builds one suite's nightly regression report from the EOS run history,
 # uploads it to EOS ({EOS_ROOT}/reports/{suite}/{YYYY-MM-DD}/report.json, read
-# back by the dashboard's Regressions tab) and emails the CERN e-group when the
+# back by the dashboard's Regressions tab, with the summary.json beside it that
+# the dashboard compares nights by) and emails the CERN e-group when the
 # report is alertable. Runs after every benchmark job of the nightly workflow —
 # also on partial failures, so a crashed detector job surfaces as a FAILURE
 # verdict (via its missing run) instead of vanishing, and also on a fan-out
@@ -110,7 +111,7 @@ echo "::endgroup::"
 # its own: the script then succeeds with nothing written, and so does this.
 echo "::group::4. Build the report"
 # Whether a report was written is read off the file below, so none may be left over.
-rm -f report/report.json report/report.md
+rm -f report/report.json report/report.md report/summary.json
 python .github/scripts/regression_report.py \
     --suite "${K4BENCH_SUITE}" \
     --data-url "${K4BENCH_DATA_URL}" \
@@ -123,6 +124,10 @@ if [[ ! -f report/report.json ]]; then
 fi
 NIGHT="$(python -c 'import json; print(json.load(open("report/report.json"))["summary"]["report_night"])')"
 [[ -n "${NIGHT}" ]] || { echo "ERROR: report has no report_night (no data on EOS?)" >&2; exit 1; }
+# The night summary (k4bench/regression/summary.py). Best-effort: without one the
+# dashboard summarizes the report itself, which is slower and shows the same.
+python -m k4bench.regression.summary report/report.json \
+    || echo "::warning::The ${K4BENCH_SUITE} report has no summary.json."
 echo "::endgroup::"
 
 # ── 5. Upload report.json to EOS ──────────────────────────────────────────────
@@ -150,8 +155,17 @@ read -r REPORT_DIR REPRODUCER_DIR <<< "${LAYOUT_DIRS}"
     || { echo "ERROR: could not resolve the report and reproducer directories" >&2; exit 1; }
 EOS_REPORT_DIR="${EOS_ROOT}/${REPORT_DIR}"
 xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_REPORT_DIR}"
+# The summary of a report this one replaces goes first, so that no summary ever
+# describes another report than the one beside it. None is safe: the dashboard
+# then summarizes the report itself.
+xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json" 2>/dev/null || true
 xrdcp --force report/report.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/report.json"
 echo "Uploaded to: ${EOS_REPORT_DIR}/report.json"
+if [[ -f report/summary.json ]]; then
+    xrdcp --force report/summary.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/summary.json" \
+        && echo "Uploaded to: ${EOS_REPORT_DIR}/summary.json" \
+        || echo "::warning::The ${K4BENCH_SUITE} summary.json was not uploaded."
+fi
 # The indexes the dashboard browses the suite by (k4bench/store_index.py): its
 # nights, tonight's now among them, and every detector's runs, which each
 # benchmark job indexed already, so that nothing changed by hand since stays

@@ -639,6 +639,25 @@ class RunGroupReport:
         return status or failed
 
     @property
+    def failed_labels(self) -> set[str]:
+        """The configurations that failed: every label with a hard-failure verdict."""
+        return {v.label for v in self._select(Severity.FAILURE)}
+
+    @property
+    def state(self) -> Severity:
+        """The group's worst state: a failure, else a confirmed regression, else
+        a watch, else ``OK`` when anything was judged and ``UNKNOWN`` when
+        nothing was."""
+        if self.job_failures:
+            return Severity.FAILURE
+        present = {v.severity for v in self.verdicts}
+        return next(
+            (s for s in (Severity.FAILURE, Severity.CONFIRMED, Severity.WATCH, Severity.OK)
+             if s in present),
+            Severity.UNKNOWN,
+        )
+
+    @property
     def missing_run(self) -> bool:
         """Whether this group stands in for a run that never arrived.
 
