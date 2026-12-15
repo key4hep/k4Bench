@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -359,22 +360,50 @@ def test_the_gateway_key_never_shows_in_a_repr():
     assert "sk-secret" not in repr(chat)
 
 
-def test_each_thread_has_its_own_http_session():
-    import threading
+def test_calls_never_share_a_session_at_once_and_reuse_idle_ones(monkeypatch):
+    import chat.llm as llm
 
+    monkeypatch.setattr(llm, "MAX_IDLE_SESSIONS", 1)
     router = ModelRouter("https://gw/v1", "k", ("m",))
-    seen = []
-    t = threading.Thread(target=lambda: seen.append(router._session()))
-    t.start()
-    t.join()
 
-    assert router._session() is router._session()
-    assert seen[0] is not router._session()
+    with router._session() as first, router._session() as second:
+        assert first is not second
+    with router._session() as again:
+        assert again in (first, second)
+    assert len(router._idle) == 1
+
+
+def test_a_finished_stream_is_read_to_its_end_so_its_connection_is_reused():
+    ended = []
+
+    class _Tail(_Reply):
+        def iter_lines(self, decode_unicode=True):
+            # Reached only when read to the end; an abandoned one is closed
+            # at its last yield instead.
+            yield from [_sse(content="ok"), _sse(finish="stop"), "data: [DONE]", ""]
+            ended.append(True)
+
+    router, _ = _router({"best": [_Tail()]})
+
+    assert _drain(router)[-1].content == "ok"
+    assert ended == [True]
+
+
+def test_a_session_comes_back_when_its_stream_is_abandoned():
+    stop = threading.Event()
+    router = ModelRouter("https://gw/v1", "k", ("m",))
+    session = _Gateway({"m": [_EndlessReply(stop)]})
+    router._idle.append(session)
+
+    stream = router.complete([{"role": "user", "content": "q"}], cancelled=stop)
+    next(stream), next(stream)
+    assert router._idle == []
+    stream.close()
+
+    assert router._idle == [session]
 
 
 def test_a_stream_read_in_the_background_keeps_its_order_and_waits_while_idle():
-    import threading
-
     gate = threading.Event()
     waits = []
 
@@ -404,8 +433,6 @@ def test_a_stream_read_in_the_background_hands_its_error_to_the_reader():
 
 
 def test_closing_a_background_stream_closes_the_model_stream_behind_it():
-    import threading
-
     closed = threading.Event()
 
     def events():
@@ -422,6 +449,8 @@ def test_closing_a_background_stream_closes_the_model_stream_behind_it():
     assert closed.wait(5)
 
 
+
+
 class _EndlessReply(_Reply):
     """A reply that streams some text, then heartbeats until it is closed;
     *drop* fails the connection instead, once the answer was cancelled."""
@@ -431,6 +460,7 @@ class _EndlessReply(_Reply):
         self.cancelled = cancelled
         self.drop = drop
         self.lines_sent = 0
+        self.closed = threading.Event()
 
     def iter_lines(self, decode_unicode=True):
         yield _sse(content="Thinking about")
@@ -440,11 +470,13 @@ class _EndlessReply(_Reply):
                 raise requests.ConnectionError("connection dropped")
             yield ": ping"
 
+    def __exit__(self, *exc):
+        self.closed.set()
+        return False
+
 
 @pytest.mark.parametrize("drop", [False, True])
 def test_a_cancelled_completion_ends_on_any_line_and_never_marks_the_model_down(drop):
-    import threading
-
     cancelled = threading.Event()
     reply = _EndlessReply(cancelled, drop=drop)
     router, gateway = _router({"best": [reply]})
@@ -455,14 +487,12 @@ def test_a_cancelled_completion_ends_on_any_line_and_never_marks_the_model_down(
     cancelled.set()
 
     assert list(stream) == []
-    assert reply.lines_sent == 1
+    assert reply.lines_sent == 1 and reply.closed.is_set()
     assert gateway.asked == ["best"]
     assert router.status() == {"best": "up", "next": "up"}
 
 
 def test_a_stopped_background_stream_cancels_the_completion_behind_it():
-    import threading
-
     stop = threading.Event()
     reply = _EndlessReply(stop)
     router, _ = _router({"best": [reply]})
@@ -475,12 +505,8 @@ def test_a_stopped_background_stream_cancels_the_completion_behind_it():
     assert next(stream) == TextDelta("Thinking about")
     stream.close()
 
-    for _ in range(500):
-        sent = reply.lines_sent
-        threading.Event().wait(0.01)
-        if reply.lines_sent == sent:
-            break
-    assert stop.is_set() and reply.lines_sent == sent
+    assert reply.closed.wait(5)
+    assert stop.is_set()
     assert router.status() == {"best": "up", "next": "up"}
 
 
@@ -961,6 +987,26 @@ class _ScriptedRouter:
         yield reply
 
 
+def test_closing_a_turn_closes_the_model_stream_it_was_reading():
+    closed = []
+
+    class _Router:
+        def complete(self, messages, tools=None, **kw):
+            try:
+                yield ModelSelected("m")
+                yield TextDelta("Two")
+            finally:
+                closed.append(True)
+
+    tools, _ = _tools()
+    turn = run_turn(_Router(), tools, "system", [], "q")
+    assert next(turn) == ModelSelected("m")
+
+    turn.close()
+
+    assert closed == [True]
+
+
 def test_a_turn_calls_the_tools_then_answers():
     tools, _ = _tools()
     router = _ScriptedRouter([
@@ -1239,8 +1285,9 @@ def _view_app():
 
     from chat.view import DashboardView, current_view
 
+    # Recorded once, on the first run, as a page records the view it drew.
     st.session_state.setdefault("chat_view", DashboardView(
-        page="Reconstruction", suite="reco", section="Data Flow", detector="ALLEGRO_o1_v04",
+        page="Simulation", suite="sim", section="Overview", detector="all detectors",
     ))
     st.json(current_view().as_dict())
 
@@ -1249,14 +1296,20 @@ def test_the_view_reads_the_url_as_it_is_when_the_chat_asks():
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_function(_view_app, default_timeout=30)
-    at.query_params["reg_region"] = "TRAPPISTEMBCaloTopoClusters"
-    at.query_params["tab"] = "Data Flow"
+    at.query_params["view"] = "Nightly Report"
+    at.query_params["report"] = "2026-12-01"
+    at.run()
+    assert json.loads(at.json[0].value)["query"] == {"view": "Nightly Report", "report": "2026-12-01"}
+
+    # The view switches; the page's record of it does not change.
+    at.query_params["view"] = "Performance Trends"
+    at.query_params["tmetric"] = "mean_time_s"
     at.run()
 
-    assert at.json[0].value == json.dumps({
-        "page": "Reconstruction", "suite": "reco", "section": "Data Flow",
-        "detector": "ALLEGRO_o1_v04",
-    })
+    assert not at.exception
+    assert json.loads(at.json[0].value)["query"] == {
+        "view": "Performance Trends", "tmetric": "mean_time_s",
+    }
 
 
 def test_a_view_lists_only_what_was_recorded():
@@ -1427,6 +1480,7 @@ def test_a_stopped_answer_stays_in_the_window_and_the_conversation_as_far_as_it_
         "question": "Why is CLD slower?",
         "record": {"role": "assistant", "content": "CLD got slower because", "model": None,
                    "lookups": [(":material/check:", "Reading the night")], "notes": []},
+        "kept": False,
     }
 
     at.button(key="k4b_chat_bubble").click().run()
@@ -1448,6 +1502,7 @@ def test_an_answer_stopped_before_its_first_word_says_so():
     at.session_state["chat_live"] = {
         "question": "Anything new?",
         "record": {"role": "assistant", "content": "", "model": None, "lookups": [], "notes": []},
+        "kept": False,
     }
 
     at.button(key="k4b_chat_bubble").click().run()
@@ -1457,6 +1512,41 @@ def test_an_answer_stopped_before_its_first_word_says_so():
     assert at.session_state["chat_messages"][-1] == {
         "role": "assistant", "content": "[The viewer stopped this answer here.]",
     }
+
+
+def test_an_answer_kept_before_a_late_stop_is_neither_marked_stopped_nor_kept_twice():
+    at = _window()
+    answered = {"role": "assistant", "content": "All quiet tonight.", "model": "glm",
+                "lookups": [], "notes": []}
+    at.session_state["chat_transcript"] = [{"role": "user", "content": "Anything new?"}, answered]
+    at.session_state["chat_messages"] = [{"role": "user", "content": "Anything new?"},
+                                         {"role": "assistant", "content": "All quiet tonight."}]
+    at.session_state["chat_live"] = {"question": "Anything new?", "record": answered, "kept": True}
+
+    at.button(key="k4b_chat_bubble").click().run()
+
+    assert not at.exception
+    assert [m.value for m in at.markdown if m.value == "All quiet tonight."] == ["All quiet tonight."]
+    assert not any(c.value == "Stopped" for c in at.caption)
+    assert any("Answered by glm" in c.value for c in at.caption)
+    assert len(at.session_state["chat_messages"]) == 2
+    assert "chat_live" not in at.session_state
+
+
+def test_keeping_an_exchange_makes_no_streamlit_call_and_happens_once():
+    from chat import ui
+
+    live = {"question": "q", "record": {"role": "assistant", "content": "a"}, "kept": False}
+    transcript, messages = [], []
+
+    ui._keep(live, transcript, messages, live["record"], [
+        {"role": "user", "content": "q"}, {"role": "assistant", "content": "a"},
+    ])
+    ui._keep(live, transcript, messages, live["record"], [{"role": "user", "content": "again"}])
+
+    assert live["kept"]
+    assert transcript == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    assert messages == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
 
 
 def test_an_overlong_question_is_refused_by_the_server(monkeypatch):

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 
 from chat.llm import Completed, ModelFailed, ModelRouter, ModelSelected, TextDelta
@@ -93,13 +94,14 @@ def run_turn(
         completed: Completed | None = None
         # The last round is offered no tools at all: a model told only
         # tool_choice "none" may still call one, and then leave no answer.
-        for event in router.complete(
-            messages, None if final else toolbox.schemas,
-        ):
-            if isinstance(event, Completed):
-                completed = event
-            else:
-                yield event
+        # Closed however this turn ends, so a stopped turn stops its stream
+        # at once rather than whenever the garbage collector gets to it.
+        with closing(router.complete(messages, None if final else toolbox.schemas)) as events:
+            for event in events:
+                if isinstance(event, Completed):
+                    completed = event
+                else:
+                    yield event
         assert completed is not None
         if not completed.tool_calls or final:
             answer = completed.content.strip() or (_NO_ANSWER if final else _NO_REPLY)

@@ -25,6 +25,7 @@ only once the stream says it finished.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -32,6 +33,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -50,6 +52,10 @@ BUSY_COOLDOWN = 60.0
 #: How long the gateway's model listing is trusted.
 LISTING_TTL = 600.0
 MAX_TOKENS = 8192
+#: Lines read after ``[DONE]`` to reuse the connection (see :func:`_drain`).
+DRAIN_LINES = 8
+#: Sessions kept for the next call; more are closed once their call is over.
+MAX_IDLE_SESSIONS = 8
 #: Seconds :func:`in_background` waits for an event before calling its *wait*.
 POLL_INTERVAL = 0.1
 
@@ -127,15 +133,15 @@ class ModelRouter:
     url: str
     api_key: str = field(repr=False)
     models: tuple[str, ...]
-    #: A session for every call, for tests; by default each thread has its own,
-    #: since one router serves every viewer and a session is not thread-safe.
+    #: A session for every call, for tests; by default each call borrows one
+    #: of its own (see :meth:`_session`).
     session: requests.Session | None = None
     clock: Callable[[], float] = time.monotonic
     _health: dict[str, _Health] = field(init=False, repr=False)
     _listed: frozenset[str] | None = field(default=None, init=False, repr=False)
     _listed_at: float = field(default=-math.inf, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
-    _local: threading.local = field(default_factory=threading.local, init=False, repr=False)
+    _idle: list[requests.Session] = field(default_factory=list, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not self.models:
@@ -183,12 +189,13 @@ class ModelRouter:
                 return self._listed
             self._listed_at = now
         try:
-            resp = self._session().get(
-                f"{self.url}/models", timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
-                headers={"Authorization": f"Bearer {self.api_key}"},
-            )
-            resp.raise_for_status()
-            listed = frozenset(m["id"] for m in resp.json().get("data", []) if "id" in m)
+            with self._session() as session:
+                resp = session.get(
+                    f"{self.url}/models", timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                resp.raise_for_status()
+                listed = frozenset(m["id"] for m in resp.json().get("data", []) if "id" in m)
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
             _log.warning("chat: model listing failed — %s", exc)
             return self._listed
@@ -196,13 +203,28 @@ class ModelRouter:
             self._listed = listed or None
         return self._listed
 
-    def _session(self) -> requests.Session:
+    @contextmanager
+    def _session(self) -> Iterator[requests.Session]:
+        """A session for one call: an idle one, else a new one, given back once
+        the call is over. One router serves every viewer, and each completion
+        is read on a thread of its own (:func:`in_background`), so sessions
+        are shared by calls, not threads: a session is not thread-safe, and a
+        new one per call would open a new connection to the gateway for every
+        round of a question."""
         if self.session is not None:
-            return self.session
-        session = getattr(self._local, "session", None)
-        if session is None:
-            session = self._local.session = requests.Session()
-        return session
+            yield self.session
+            return
+        with self._lock:
+            session = self._idle.pop() if self._idle else requests.Session()
+        try:
+            yield session
+        finally:
+            with self._lock:
+                if len(self._idle) < MAX_IDLE_SESSIONS:
+                    self._idle.append(session)
+                    session = None
+            if session is not None:
+                session.close()
 
     def _failed(self, model: str, exc: _CallFailed) -> None:
         if exc.kind == REJECTED:
@@ -292,12 +314,19 @@ class ModelRouter:
         self, model: str, messages: list[dict], tools: list[dict] | None, tool_choice: str,
         cancelled: threading.Event | None = None,
     ) -> Iterator[tuple[str, object]]:
+        with self._session() as session:
+            yield from self._stream_on(session, model, messages, tools, tool_choice, cancelled)
+
+    def _stream_on(
+        self, session: requests.Session, model: str, messages: list[dict],
+        tools: list[dict] | None, tool_choice: str, cancelled: threading.Event | None,
+    ) -> Iterator[tuple[str, object]]:
         body: dict = {"model": model, "messages": messages, "max_tokens": MAX_TOKENS, "stream": True}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = tool_choice
         try:
-            resp = self._session().post(
+            resp = session.post(
                 f"{self.url}/chat/completions", json=body, stream=True,
                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -317,7 +346,8 @@ class ModelRouter:
                 )
             finished = False
             try:
-                for line in resp.iter_lines(decode_unicode=True):
+                lines = resp.iter_lines(decode_unicode=True)
+                for line in lines:
                     # Every line, heartbeats and reasoning too: a cancelled
                     # stream that only ever sends those must still end.
                     if cancelled is not None and cancelled.is_set():
@@ -347,6 +377,7 @@ class ModelRouter:
                 raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
             if not finished:
                 raise _CallFailed("the stream ended before the reply finished")
+            _drain(lines)
 
 
 def _kind(status: int | None) -> str:
@@ -370,6 +401,20 @@ def _error_kind(error: object) -> str:
         if kind in ("rate_limit_error", "rate_limit_exceeded"):
             return BUSY
     return DOWN
+
+
+def _drain(lines: Iterator[str]) -> None:
+    """Read what a finished stream still holds after ``[DONE]`` (its last,
+    empty chunk) through the iterator that read the rest, so the stream ends
+    cleanly and its connection goes back to the session's pool for the next
+    call. Abandoned unfinished, the iterator closes the connection once it is
+    collected, even after the pool has it back. A stream sending more than
+    :data:`DRAIN_LINES` lines after ``[DONE]`` is closed instead."""
+    try:
+        for _ in itertools.islice(lines, DRAIN_LINES):
+            pass
+    except requests.RequestException:
+        pass
 
 
 def in_background(

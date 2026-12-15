@@ -57,8 +57,8 @@ _log = logging.getLogger(__name__)
 
 _OPEN = "chat_open"
 _PENDING = "chat_pending"
-#: The question being answered and its record so far, until it is answered:
-#: still there when a run starts, the answer was stopped.
+#: The question being answered, its record so far and whether the exchange is
+#: kept yet: still there unkept when a run starts, the answer was stopped.
 _LIVE = "chat_live"
 #: What the window shows: ``{"role", "content", "model", "lookups", "notes"}``.
 _TRANSCRIPT = "chat_transcript"
@@ -314,7 +314,8 @@ _JS = """
   }, true);
   document.addEventListener("keydown", (ev) => {
     if (!document.querySelector(PILL) || !inPanel(ev.target)) return;
-    const asking = ev.key === "Enter" && !ev.shiftKey && !ev.isComposing
+    const asking = ev.key === "Enter" && !ev.isComposing
+      && !(ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey)
       && ev.target.tagName === "TEXTAREA" && ev.target.value.trim();
     if (ev.key === "Escape" || asking) stop();
   }, true);
@@ -449,29 +450,47 @@ def _reset() -> None:
 def _keep_stopped_answer() -> None:
     """Keep the answer the last run was stopped in, as far as it got: in the
     window, marked as stopped, and for the model, so a follow-up can refer to
-    it."""
-    live = st.session_state.pop(_LIVE, None)
+    it. An answer kept before the stop landed stays as it was answered."""
+    live = st.session_state.get(_LIVE)
     if live is None:
         return
-    question, record = live["question"], live["record"]
-    partial = record["content"].strip()
-    record = {**record, "content": partial or "*Stopped before any answer was written.*",
-              "model": None, "notes": [*record["notes"], "Stopped"] if partial else record["notes"]}
-    _keep(question, record, [
-        {"role": "user", "content": question},
-        {"role": "assistant", "content": f"{partial}\n\n{_STOPPED_NOTE}" if partial else _STOPPED_NOTE},
-    ])
+    transcript, messages = _conversation()
+    if not live["kept"]:
+        question, record = live["question"], live["record"]
+        partial = record["content"].strip()
+        record = {**record, "content": partial or "*Stopped before any answer was written.*",
+                  "model": None,
+                  "notes": [*record["notes"], "Stopped"] if partial else record["notes"]}
+        _keep(live, transcript, messages, record, [
+            {"role": "user", "content": question},
+            {"role": "assistant",
+             "content": f"{partial}\n\n{_STOPPED_NOTE}" if partial else _STOPPED_NOTE},
+        ])
+    st.session_state.pop(_LIVE, None)
 
 
-def _keep(question: str, record: dict, new_messages: list[dict]) -> None:
-    """Add one exchange to the window and to the conversation the model is
-    sent, both kept bounded: the raw tool results are trimmed as they would be
-    for the next question."""
-    transcript = st.session_state.setdefault(_TRANSCRIPT, [])
-    transcript.extend([{"role": "user", "content": question}, record])
+def _conversation() -> tuple[list[dict], list[dict]]:
+    """The window's transcript and the conversation the model is sent."""
+    return st.session_state.setdefault(_TRANSCRIPT, []), st.session_state.setdefault(_MESSAGES, [])
+
+
+def _keep(
+    live: dict, transcript: list[dict], messages: list[dict], record: dict,
+    new_messages: list[dict],
+) -> None:
+    """Add *live*'s exchange to *transcript* and *messages* (see
+    :func:`_conversation`), once, both kept bounded: the raw tool results are
+    trimmed as they would be for the next question.
+
+    It changes the two lists in place and makes no Streamlit call: reading or
+    writing the session state is where Streamlit can stop a run, and a stop
+    landing halfway would keep the exchange twice, or not at all."""
+    if live["kept"]:
+        return
+    transcript.extend([{"role": "user", "content": live["question"]}, record])
     del transcript[:-MAX_TRANSCRIPT]
-    messages = st.session_state.setdefault(_MESSAGES, [])
-    st.session_state[_MESSAGES] = compact_history(messages + new_messages)
+    messages[:] = compact_history(messages + new_messages)
+    live["kept"] = True
 
 
 def _checkpoint() -> None:
@@ -514,12 +533,13 @@ def _answer(config: Config, chat: ChatConfig, question: str, stop_slot) -> None:
         view=lambda: view.as_dict() if view else None,
     )
     system = system_prompt(view.as_dict() if view else None)
-    messages: list[dict] = st.session_state.setdefault(_MESSAGES, [])
+    transcript, messages = _conversation()
 
     record = {"role": "assistant", "content": "", "model": None, "lookups": [], "notes": []}
     new_messages: list[dict] = []
     # Until it is answered: a stop leaves it here for the next run to keep.
-    st.session_state[_LIVE] = {"question": question, "record": record}
+    live = {"question": question, "record": record, "kept": False}
+    st.session_state[_LIVE] = live
     stop_slot.html(_STOP)
     with st.chat_message("assistant"):
         steps = st.empty()
@@ -582,6 +602,9 @@ def _answer(config: Config, chat: ChatConfig, question: str, stop_slot) -> None:
             if turn is not None:
                 turn.close()
             toolbox.close()
+        # Kept before anything else is drawn: a stop landing in the drawing
+        # below must not turn the finished answer into a stopped one.
+        _keep(live, transcript, messages, record, new_messages)
         quiet.empty()
         if status is not None:
             n = len(record["lookups"])
@@ -590,7 +613,6 @@ def _answer(config: Config, chat: ChatConfig, question: str, stop_slot) -> None:
         _footer(record)
     stop_slot.empty()
     st.session_state.pop(_LIVE, None)
-    _keep(question, record, new_messages)
 
 
 def _show(record: dict) -> None:
