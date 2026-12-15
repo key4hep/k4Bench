@@ -350,8 +350,9 @@ def test_a_link_to_a_level_published_since_its_listing_was_cached_opens_it(
     assert _picked(at)[1:5] == (detector, platform, stack, sample)
     assert not at.warning
     assert not [c for c in _captions(at) if c.startswith("⚠️")]
-    # The trend window's run dates are read afresh too, so its history holds
-    # what the link opened.
+    # The trend window offers the link's release, and its run dates are read
+    # afresh too, so its history holds what the link opened.
+    assert stack in at.session_state["picked"].releases
     assert ("cached_list_run_dates", (detector, platform, sample)) in (
         at.session_state["forgotten"]
     )
@@ -501,6 +502,8 @@ def _window_app(
 
     def _run_dates(url, suite, det, plat, sample):
         suites.append(suite)
+        if run_dates is None:
+            raise OSError("run dates timed out")
         return run_dates
 
     sidebar.cached_list_run_dates = _run_dates
@@ -523,7 +526,7 @@ def _window_app(
     selection = sidebar.RunSelection(RunRef(
         window_kwargs.get("suite", "sim"), st.session_state.get("detector", "CLD_o2_v09"),
         "PLAT", "key4hep-2026-10-10", "single_e-_10GeV", "2026-10-10",
-    ), "/cache/run")
+    ), "/cache/run", releases=tuple(st.session_state.get("scanned", ())))
     # A test changes section mid-session through "across".
     st.session_state["window"] = window = sidebar.pick_trend_window(
         "https://store.invalid", selection, "/cache",
@@ -538,9 +541,12 @@ def _rel(day: str) -> str:
     return f"key4hep-2026-{day}"
 
 
-def _listed(window) -> tuple[str, ...]:
-    """The window's runs, as the stub downloads would cache them."""
-    return tuple(f"/cache/{stack}/{d}" for stack, dates in window.runs for d in dates)
+def _listed(at) -> tuple[str, ...]:
+    """The window's runs, as the stub downloads cache them for a history."""
+    at.session_state["ask"] = EVENTS
+    at.run()
+    assert not at.exception, at.exception
+    return at.session_state["run_dirs"]
 
 
 #: Every release on the platform, newest first as the listing returns them:
@@ -565,7 +571,7 @@ LONG_RUNS = {_rel(d): [f"2026-{d}"] for d in ("09-24", "09-26", "09-28", "10-10"
 
 def _run_window(
     run_dates, report_nights=REPORT_NIGHTS, platform_stacks=PLATFORM_STACKS,
-    across=True, params=None, **window_kwargs,
+    across=True, params=None, scanned=(), **window_kwargs,
 ) -> AppTest:
     at = AppTest.from_function(
         _window_app,
@@ -575,6 +581,7 @@ def _run_window(
         ),
         default_timeout=30,
     )
+    at.session_state["scanned"] = scanned
     for key, value in (params or {}).items():
         at.query_params[key] = value
     at.run()
@@ -607,8 +614,7 @@ def test_for_one_detector_the_window_ranges_over_its_own_releases():
     slider = at.select_slider[0]
     assert slider.options == ["2026-10-08", "2026-10-10", "2026-10-12"]
     assert slider.value == (_rel("10-08"), _rel("10-12"))
-    window = at.session_state["window"]
-    assert _listed(window) == (
+    assert _listed(at) == (
         f"/cache/{_rel('10-08')}/2026-10-08",
         f"/cache/{_rel('10-10')}/2026-10-10",
         f"/cache/{_rel('10-10')}/2026-10-11",
@@ -630,7 +636,7 @@ def test_a_suite_without_reports_bounds_the_window_by_its_runs():
     assert at.session_state["suites"] == ["reco"]
     window = at.session_state["window"]
     assert window.dates == (date(2026, 10, 8), date(2026, 10, 12))
-    assert len(_listed(window)) == 4
+    assert len(_listed(at)) == 4
 
 
 def test_without_reports_the_window_runs_to_the_newest_rerun_of_its_release():
@@ -650,7 +656,51 @@ def test_the_window_is_listed_and_downloaded_only_when_a_history_asks():
     at.run()
     windowed = ((_rel("10-10"), ("2026-10-10", "2026-10-11")), (_rel("10-12"), ("2026-10-12",)))
     assert at.session_state["downloads"] == [("sim", windowed, EVENTS)]
-    assert at.session_state["run_dirs"] == _listed(at.session_state["window"])
+    assert at.session_state["run_dirs"] == (
+        f"/cache/{_rel('10-10')}/2026-10-10", f"/cache/{_rel('10-10')}/2026-10-11",
+        f"/cache/{_rel('10-12')}/2026-10-12",
+    )
+
+
+def test_across_detectors_the_run_dates_are_listed_only_when_a_history_asks():
+    # One listing per release, which the Overview draws nothing from.
+    at = _run_window(LONG_RUNS)
+    at.select_slider[0].set_value((_rel("09-24"), _rel("09-26"))).run()
+    assert at.session_state["suites"] == []
+    assert _listed(at) == (f"/cache/{_rel('09-24')}/2026-09-24", f"/cache/{_rel('09-26')}/2026-09-26")
+    assert at.session_state["suites"] == ["sim"]
+
+
+@pytest.mark.parametrize("last, nights_to", [("10-10", "10-11"), ("10-08", "10-09")])
+def test_across_detectors_a_release_only_the_sidebars_scan_holds_is_offered(last, nights_to):
+    # The platform's listing was cached before 10-10 was published, the scan
+    # behind the Stack selector after it.
+    linked = f"{_rel('10-08')}..{_rel(last)}"
+    at = _run_window(
+        LONG_RUNS, platform_stacks=PLATFORM_STACKS[2:], scanned=(_rel("10-10"), _rel("10-08")),
+        params={"releases": linked},
+    )
+    assert at.select_slider[0].value == (_rel("10-08"), _rel(last))
+    assert _query(at)["releases"] == linked
+    # Without 10-10, the nights that judged it would count as 10-08's.
+    assert at.session_state["window"].dates == (
+        date(2026, 10, 8), date.fromisoformat(f"2026-{nights_to}"),
+    )
+    assert at.session_state["suites"] == []
+
+
+def test_across_detectors_a_window_without_the_detectors_runs_downloads_nothing():
+    at = _run_window({})
+    assert _listed(at) == ()
+    assert "downloads" not in at.session_state
+
+
+def test_across_detectors_run_dates_that_cannot_be_listed_leave_the_window_standing():
+    at = _run_window(None)
+    assert at.select_slider[0].value == (_rel("09-22"), _rel("10-10"))
+    assert not at.warning
+    assert _listed(at) == ()
+    assert "Could not load trend data: run dates timed out" in at.warning[0].value
 
 
 def test_trend_window_is_absent_until_something_has_run():
@@ -664,7 +714,7 @@ def test_trend_window_falls_back_to_the_detectors_releases():
     assert "Could not list the platform's releases: listing timed out" in at.warning[0].value
     window = at.session_state["window"]
     assert window.dates == (date(2026, 10, 10), date(2026, 10, 11))
-    assert _listed(window) == (f"/cache/{_rel('10-10')}/2026-10-10",)
+    assert _listed(at) == (f"/cache/{_rel('10-10')}/2026-10-10",)
 
 
 def test_a_picked_range_spans_the_releases_between_its_two_ends():
@@ -673,7 +723,7 @@ def test_a_picked_range_spans_the_releases_between_its_two_ends():
     window = at.session_state["window"]
     # The 09-28 release was benchmarked until 09-30 was tagged.
     assert window.dates == (date(2026, 9, 24), date(2026, 9, 29))
-    assert _listed(window) == tuple(
+    assert _listed(at) == tuple(
         f"/cache/{_rel(d)}/2026-{d}" for d in ("09-24", "09-26", "09-28")
     )
 
@@ -740,7 +790,7 @@ def test_the_runs_per_release_choice_is_offered_where_a_section_honours_it():
     assert at.session_state["window"].all_runs is True
     assert _query(at)["history"] == "all"
     # The window is the same either way: what changes is what a history draws.
-    assert len(_listed(at.session_state["window"])) == 4
+    assert len(_listed(at)) == 4
 
 
 def test_a_linked_runs_per_release_choice_is_restored_or_named():

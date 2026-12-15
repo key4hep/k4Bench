@@ -60,7 +60,7 @@ def _remote_context(results, asked: list) -> section_dispatch.PageContext:
         data_dir=RECO_RUN,
         run_meta=None,
         run=RunData(results, lambda _artifacts: RECO_RUN),
-        window=TrendWindow(None, (("S", ("2026-10-17",)),), download=download),
+        window=TrendWindow(download=download),
     )
 
 

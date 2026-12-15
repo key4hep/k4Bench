@@ -140,6 +140,19 @@ def _report() -> NightlyReport:
 
 # ── report_metrics_frame ───────────────────────────────────────────────────────
 
+def test_report_metrics_frame_of_a_scope_is_that_scopes_rows():
+    report = _report()
+    every = data.report_metrics_frame(report)
+    scopes = set(zip(every["platform"], every["sample"]))
+    assert len(scopes) > 1
+    for platform, sample in scopes:
+        rows = every[(every["platform"] == platform) & (every["sample"] == sample)]
+        pd.testing.assert_frame_equal(
+            data.report_metrics_frame(report, (platform, sample)), rows.reset_index(drop=True),
+            check_dtype=False,  # ``reliable`` is object only beside a group without one
+        )
+
+
 def test_metrics_frame_filters_and_columns():
     df = data.report_metrics_frame(_report())
     assert list(df.columns) == data._FRAME_COLUMNS

@@ -18,6 +18,8 @@ from k4bench.analysis.loader import (
     load_region_timing,
     load_results,
     newest_run_key,
+    parse_day,
+    release_day,
     recorded_config_rows,
     run_key,
     run_keys,
@@ -99,6 +101,17 @@ class TestRunKeys:
             "run_id": ["2026-07-20", "2026-07-21", "2026-07-21", "legacy"],
             "x_date": pd.to_datetime(["2026-07-20", "2026-07-20", "2026-07-21", None]),
         })
+
+    @pytest.mark.parametrize("value", [
+        "2026-07-20", "2024-02-29", "2026-02-30", "2026-13-01", "2026-7-2", "20260720",
+        "2026-07-20T10:00:00", "2026-07-20 ", "latest", "", None, float("nan"), pd.NaT,
+        pd.Timestamp("2026-07-20 10:00"), "0999-2-3", "0001-01-01T00:00:00",
+    ])
+    def test_a_day_is_the_one_pandas_reads(self, value):
+        read = pd.to_datetime(value, errors="coerce")
+        day = None if pd.isna(read) else read.date()
+        assert parse_day(value) == day
+        assert release_day(value) == (day.isoformat() if day else "")
 
     def test_a_run_key_is_its_run_id_and_release(self):
         assert run_key("2026-07-21", pd.Timestamp("2026-07-20")) == "2026-07-21@2026-07-20"

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import TypeVar
 
@@ -36,6 +38,9 @@ from k4bench.plugin.schema import (
 # old-schema row and a genuinely missing return code as ``NA`` after concat,
 # even though only the latter is known-bad.
 _RETURNCODE_RECORDED = "_returncode_recorded"
+
+#: A day as the store's directories and the reports spell it.
+_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 _T = TypeVar("_T")
 
@@ -91,10 +96,25 @@ def failed_config_mask(df: pd.DataFrame) -> pd.Series:
     return (recorded & returncodes.ne(0).fillna(True)).astype(bool)
 
 
+def parse_day(value: object) -> date | None:
+    """The day *value* names, or ``None`` when it names none.
+
+    A ``YYYY-MM-DD`` string is read without pandas, whose parse of a single
+    value costs a few hundred times more: the dashboard asks this of every
+    verdict and store directory it draws."""
+    if isinstance(value, str) and _ISO_DAY.fullmatch(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    day = pd.to_datetime(value, errors="coerce")
+    return None if pd.isna(day) else day.date()
+
+
 def release_day(value: object) -> str:
     """*value* as a ``YYYY-MM-DD`` day, or ``""`` when it names none."""
-    day = pd.to_datetime(value, errors="coerce")
-    return "" if pd.isna(day) else day.strftime("%Y-%m-%d")
+    day = parse_day(value)
+    return day.isoformat() if day else ""
 
 
 def run_key(run_id: object, release: object) -> str:
