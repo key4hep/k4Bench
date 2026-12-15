@@ -20,18 +20,22 @@ OLD, NEW = "key4hep-2026-12-12", "key4hep-2026-12-14"
 CLD = run_path(SIM, "CLD_o2_v08", PLAT)
 
 # The XRootD clients over a local directory, as the real ones behave: a session
-# prompts for every command, echoes a long one scrolled to 80 columns, reports an
-# error on stderr, and exits with 0 regardless.
+# prompts for every command, echoes a long one scrolled, after a carriage return,
+# reports an error on stderr, and exits with 0 regardless.
 XRDFS = """#!/bin/bash
 shift
 if [[ "${1:-}" == rm ]]; then rm "${EOS_LOCAL}$2" 2>/dev/null || exit 54; exit 0; fi
 echo session >> "${EOS_LOCAL}/sessions"
 prompt="[eos.example:1094] / > "
-while read -r _ path; do
+while read -r _ option path; do
+    if [[ "${option}" != -l ]]; then path="${option}"; fi
     if [[ -n "${STOPS_AT:-}" && "${path}" == *"${STOPS_AT}" ]]; then exit 0; fi
-    echo "${prompt}"$'\\r<'"${path: -50}"
-    if [[ -d "${EOS_LOCAL}${path}" ]]; then
-        find "${EOS_LOCAL}${path}" -mindepth 1 -maxdepth 1 -printf "${path}/%f\\n"
+    echo "${prompt}"$'\\r<'"${path}"
+    if [[ -d "${EOS_LOCAL}${path}" && "${path}" != *"${LS_FAILS:-none}" ]]; then
+        mode="%M jbeirer zh %10s 2026-12-15 12:57:05 "
+        if [[ "${option}" != -l ]]; then mode=""; fi
+        find "${EOS_LOCAL}${path}" -mindepth 1 -maxdepth 1 \\
+            -printf "${ENTRY_MODE-${mode}}${path}/%f\\n"
     else
         echo "[ERROR] Server responded with an error: [3011] No such file; ${path}" >&2
     fi
@@ -129,6 +133,31 @@ def test_a_suite_indexes_every_platform_and_its_reports(eos: Eos):
     assert eos.index(report_path(SIM)) == {"schema": 1, "nights": ["2026-12-13", "2026-12-14"]}
     # No suite writes in another's tree.
     assert eos.index(run_path(RECO, "CLD_o2_v09", PLAT)) is None
+
+
+def test_a_new_night_is_indexed_though_the_platforms_cannot_be_found(eos: Eos, monkeypatch, capsys):
+    assert main([URL, "--suite", SIM]) == 0
+    (eos.root / report_path(SIM, "2026-12-15")).mkdir()
+    monkeypatch.setenv("LS_FAILS", "runs/sim/CLD")
+    assert main([URL, "--suite", SIM]) == 1
+    assert eos.index(report_path(SIM))["nights"][-1] == "2026-12-15"
+    assert "runs/sim/CLD" in capsys.readouterr().err
+
+
+def test_a_file_is_not_a_run_a_release_or_a_night(eos: Eos):
+    (eos.root / CLD / NEW / "Zbb" / "2026-12-15").touch()
+    (eos.root / CLD / "key4hep-2026-12-15").touch()
+    (eos.root / report_path(SIM) / "2026-12-15").touch()
+    assert main([URL, "--suite", SIM]) == 0
+    assert eos.index(CLD)["releases"] == RELEASES
+    assert eos.index(report_path(SIM))["nights"] == ["2026-12-13", "2026-12-14"]
+
+
+@pytest.mark.parametrize("mode", ["", "2026-12-15 dir "])
+def test_entries_in_a_form_it_does_not_know_are_not_taken_for_none(eos: Eos, monkeypatch, mode):
+    monkeypatch.setenv("ENTRY_MODE", mode)
+    with pytest.raises(StoreError, match="cannot read"):
+        eos.store.names([CLD])
 
 
 def test_a_run_another_job_files_meanwhile_is_not_lost(eos: Eos):

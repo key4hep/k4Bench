@@ -39,7 +39,6 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from k4bench.labels import RELEASE_PREFIX
 from k4bench.layout import (
     SUITES, concept_of, concept_path, index_path, report_path, run_path,
 )
@@ -47,10 +46,11 @@ from k4bench.layout import (
 #: The version of the format above; a reader ignores an index of another.
 SCHEMA = 1
 
-_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
 #: What ``xrdfs`` puts before every command it reads, and before its farewell.
 _PROMPT = re.compile(r"\[[^]]+\] \S+ > ")
+
+#: One entry of ``ls -l``: its mode, owner, group, size and time, then its path.
+_ENTRY = re.compile(r"(?P<type>[a-z-])[rwxsStT-]{9}\S* [^/]* (?P<path>/.*)")
 
 #: How often an index is written before the directories are taken to change
 #: faster than they can be listed.
@@ -82,8 +82,8 @@ class Store:
         return cls(match[1], f"/{match[2]}")
 
     def names(self, directories: Iterable[str]) -> dict[str, list[str]]:
-        """What each of the store-relative *directories* holds, sorted, hidden
-        names left out, read over one connection.
+        """The directories each of the store-relative *directories* holds,
+        sorted, hidden ones left out, read over one connection.
 
         ``xrdfs`` reads commands from its standard input, prompting for each,
         and exits with 0 whatever became of them. So a session that did not
@@ -95,17 +95,22 @@ class Store:
         wanted = {f"{self.root}/{directory}": directory for directory in directories}
         if not wanted:
             return {}
-        done = _run(["xrdfs", self.host], "".join(f"ls {path}\n" for path in wanted))
-        lines = done.stdout.splitlines()
+        out, error = _run(["xrdfs", self.host], "".join(f"ls -l {path}\n" for path in wanted))
+        lines = out.split("\n")
         prompts = [line for line in lines if _PROMPT.match(line)]
-        if "[ERROR]" in done.stderr or "[FATAL]" in done.stderr:
-            raise StoreError(f"could not list {self.host}: {done.stderr.strip()[-500:]}")
+        if "[ERROR]" in error or "[FATAL]" in error:
+            raise StoreError(f"could not list {self.host}: {error.strip()[-500:]}")
         if len(prompts) != len(wanted) + 1 or not prompts[-1].endswith("Goodbye."):
             raise StoreError(f"could not list {self.host}: the session ended early")
         found: dict[str, list[str]] = {directory: [] for directory in wanted.values()}
         for line in lines:
-            parent, _, name = line.rpartition("/")
-            if parent in wanted and not name.startswith("."):
+            if _PROMPT.match(line) or self.root not in line:
+                continue
+            entry = _ENTRY.fullmatch(line)
+            parent, _, name = entry["path"].rpartition("/") if entry else ("", "", "")
+            if parent not in wanted:
+                raise StoreError(f"cannot read what {self.host} listed: {line!r}")
+            if entry["type"] == "d" and not name.startswith("."):
                 found[wanted[parent]].append(name)
         return {directory: sorted(names) for directory, names in found.items()}
 
@@ -123,38 +128,33 @@ class Store:
         _run(["xrdfs", self.host, "rm", f"{self.root}/{path}"])
 
 
-def _run(command: list[str], stdin: str = "") -> subprocess.CompletedProcess[str]:
+def _run(command: list[str], stdin: str = "") -> tuple[str, str]:
+    """Run an XRootD client; its standard output and error, as it wrote them:
+    the carriage return of a scrolled echo starts no line."""
     try:
-        return subprocess.run(
-            command, input=stdin, capture_output=True, text=True, timeout=_TIMEOUT, check=True,
-        )
-    except subprocess.CalledProcessError as err:
-        raise StoreError(f"{command[0]} failed: {err.stderr.strip()[-500:]}") from err
+        done = subprocess.run(command, input=stdin.encode(), capture_output=True, timeout=_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as err:
         raise StoreError(f"{command[0]} failed: {err}") from err
+    out, error = done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace")
+    if done.returncode:
+        raise StoreError(f"{command[0]} failed: {error.strip()[-500:]}")
+    return out, error
 
 
 def runs_index(store: Store, directory: str) -> dict:
     """The index of one detector's and platform's run *directory*."""
-    stacks = [
-        f"{directory}/{name}" for name in store.names([directory])[directory]
-        if name.startswith(RELEASE_PREFIX)
-    ]
+    stacks = [f"{directory}/{name}" for name in store.names([directory])[directory]]
     samples = store.names(stacks)
     dates = store.names(f"{stack}/{name}" for stack in stacks for name in samples[stack])
     return {"schema": SCHEMA, "releases": {
-        stack.rpartition("/")[2]: {
-            name: [day for day in dates[f"{stack}/{name}"] if _DAY.fullmatch(day)]
-            for name in samples[stack]
-        }
+        stack.rpartition("/")[2]: {name: dates[f"{stack}/{name}"] for name in samples[stack]}
         for stack in stacks
     }}
 
 
 def reports_index(store: Store, directory: str) -> dict:
     """The index of one suite's report *directory*."""
-    nights = store.names([directory])[directory]
-    return {"schema": SCHEMA, "nights": [night for night in nights if _DAY.fullmatch(night)]}
+    return {"schema": SCHEMA, "nights": store.names([directory])[directory]}
 
 
 def refresh(store: Store, directory: str, build: Callable[[Store, str], dict]) -> None:
@@ -207,25 +207,32 @@ def main(argv: list[str] | None = None) -> int:
     what.add_argument("--suite", choices=SUITES, help="every index of the suite")
     args = parser.parse_args(argv)
 
+    if args.run_info is not None:
+        run = json.loads(args.run_info.read_text())
+        directory = run_path(run["suite"], run["detector"], run["platform"])
+        return int(not _refreshed(args.store, directory, runs_index))
+    # The reports first: tonight's must not stay unseen because the run tree
+    # could not be walked.
+    done = [_refreshed(args.store, report_path(args.suite), reports_index)]
     try:
-        if args.run_info is not None:
-            run = json.loads(args.run_info.read_text())
-            targets = [(run_path(run["suite"], run["detector"], run["platform"]), runs_index)]
-        else:
-            targets = [(report_path(args.suite), reports_index)]
-            targets += [(d, runs_index) for d in platform_directories(args.store, args.suite)]
+        platforms = platform_directories(args.store, args.suite)
     except StoreError as err:
-        print(f"ERROR: {err}", file=sys.stderr)
+        print(f"ERROR: the indexes of {args.suite}'s runs are left as they were: {err}",
+              file=sys.stderr)
         return 1
-    failed = False
-    for directory, build in targets:
-        try:
-            refresh(args.store, directory, build)
-            print(f"Indexed: {directory}")
-        except StoreError as err:
-            print(f"ERROR: {directory} has no current index: {err}", file=sys.stderr)
-            failed = True
-    return int(failed)
+    done += [_refreshed(args.store, directory, runs_index) for directory in platforms]
+    return int(not all(done))
+
+
+def _refreshed(store: Store, directory: str, build: Callable[[Store, str], dict]) -> bool:
+    """:func:`refresh`, saying how it went instead of raising."""
+    try:
+        refresh(store, directory, build)
+    except StoreError as err:
+        print(f"ERROR: {directory} has no current index: {err}", file=sys.stderr)
+        return False
+    print(f"Indexed: {directory}")
+    return True
 
 
 if __name__ == "__main__":
