@@ -177,3 +177,26 @@ def test_a_regression_column_this_version_does_not_know_is_left_out():
         stored["regressions"]["detector"]
     )
     assert NightSummary.from_json(stored).regressions == NightSummary.of(_report()).regressions
+
+
+@pytest.mark.parametrize("damage", ["shortened", "emptied", "dropped", "no columns"])
+def test_a_regressions_table_that_would_list_fewer_is_refused(damage):
+    stored = json.loads(json.dumps(summarize(_report())))
+    table = stored["regressions"]
+    assert len(table["detector"]) == 2
+    if damage == "shortened":
+        table["severity"] = []
+    elif damage == "emptied":
+        table["detector"] = []
+    elif damage == "dropped":
+        del table["onset_run_id"]
+    else:
+        stored["regressions"] = {}
+    with pytest.raises(ValueError):
+        NightSummary.from_json(stored)
+
+
+def test_a_night_without_regressions_has_an_empty_table():
+    report = NightlyReport(generated_at="", groups=[_group("CLD", [_verdict()])])
+    stored = json.loads(json.dumps(summarize(report)))
+    assert NightSummary.from_json(stored).regressions == ()

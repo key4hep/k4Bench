@@ -125,9 +125,16 @@ def summarize(report: NightlyReport) -> dict:
 
 def _regressions(stored: dict[str, list]) -> tuple[MetricVerdict, ...]:
     """The confirmed verdicts of a stored ``regressions`` table. A column this
-    version does not know is left out, as a report's reader leaves out a key."""
+    version does not know is left out, as a report's reader leaves out a key.
+    Raises ``ValueError`` for a table whose columns it knows are missing or of
+    unequal length: it would list fewer regressions than its report has."""
     columns = {name: entries for name, entries in stored.items() if name in _REGRESSION_COLUMNS}
-    rows = len(next(iter(columns.values()), []))
+    if missing := [name for name in _REGRESSION_COLUMNS if name not in columns]:
+        raise ValueError(f"summary regressions without {', '.join(missing)}")
+    lengths = {len(entries) for entries in columns.values()}
+    if len(lengths) != 1:
+        raise ValueError(f"summary regression columns of lengths {sorted(lengths)}")
+    rows = lengths.pop()
     verdicts = []
     for row in range(rows):
         fields = {name: entries[row] for name, entries in columns.items()}
