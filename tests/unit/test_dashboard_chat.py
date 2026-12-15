@@ -43,7 +43,7 @@ from chat.llm import (  # noqa: E402
     TextDelta,
     ToolCall,
 )
-from chat.prompt import system_prompt  # noqa: E402
+from chat.prompt import system_prompt, with_view  # noqa: E402
 from chat.tools import MAX_RESULT_CHARS, Toolbox  # noqa: E402
 from chat.view import DashboardView, safe_query  # noqa: E402
 from config import DEFAULT_CHAT_MODELS, DEFAULT_CHAT_URL, ChatConfig  # noqa: E402
@@ -485,7 +485,7 @@ def test_an_answer_is_written_on_its_own_thread_and_taken_once():
 
     record, messages = answer.take()
     assert record["content"] == "All quiet tonight." and record["model"] == "glm"
-    assert messages == [{"role": "user", "content": "Anything new?"},
+    assert messages == [{"role": "user", "content": with_view("Anything new?", None)},
                         {"role": "assistant", "content": "All quiet tonight."}]
     assert answer.take() is None
 
@@ -497,7 +497,8 @@ def test_stopping_an_answer_ends_it_as_far_as_it_got_and_closes_the_model_stream
     reply = _EndlessReply(gate)
     router, _ = _router({"best": [reply]})
     tools, _ = _tools()
-    answer = Answer("Why is CLD slower?").start(router, tools, "system", [])
+    view = {"page": "Simulation"}
+    answer = Answer("Why is CLD slower?", view=view).start(router, tools, "system", [])
     deadline = time.monotonic() + 5
     while answer.progress().record["content"] != "Thinking about":
         assert time.monotonic() < deadline
@@ -511,7 +512,7 @@ def test_stopping_an_answer_ends_it_as_far_as_it_got_and_closes_the_model_stream
     assert reply.closed.wait(5)
     assert router.status() == {"best": "up", "next": "up"}
     assert answer.take()[1] == [
-        {"role": "user", "content": "Why is CLD slower?"},
+        {"role": "user", "content": with_view("Why is CLD slower?", view)},
         {"role": "assistant", "content": f"Thinking about\n\n{STOPPED_NOTE}"},
     ]
 
@@ -694,9 +695,9 @@ class _Store:
         return data[:max_bytes], len(data) > max_bytes
 
 
-def _tools(view=None):
+def _tools():
     store = _Store()
-    return Toolbox(store, dashboard_url="https://dash", view=lambda: view), store
+    return Toolbox(store, dashboard_url="https://dash"), store
 
 
 def _call(toolbox, name, **args):
@@ -1016,14 +1017,6 @@ def test_a_full_store_url_is_read_as_its_path():
     assert ok and out["directories"] == ["sim", "reco"]
 
 
-def test_the_current_view_is_what_the_page_recorded():
-    tools, _ = _tools(view={"page": "Simulation", "section": "Regressions"})
-
-    out, _ = _call(tools, "get_current_view")
-
-    assert out["view"]["section"] == "Regressions"
-
-
 @pytest.mark.parametrize("name, args, needle", [
     ("no_such_tool", "{}", "unknown tool"),
     ("get_night_summary", "{not json", "could not read"),
@@ -1111,7 +1104,7 @@ def test_a_turn_calls_the_tools_then_answers():
 
 def test_the_last_round_is_offered_no_tools_and_asked_to_answer():
     tools, _ = _tools()
-    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+    looping = Completed("m", "", (ToolCall("c", "no_such_tool", "{}"),), "tool_calls")
     router = _ScriptedRouter([looping])
 
     events = list(run_turn(router, tools, "sys", [], "?"))
@@ -1125,7 +1118,7 @@ def test_a_last_round_that_still_writes_nothing_says_the_lookups_ran_out():
     """A model that answers the last round with a tool call and no text — as
     some do even when told not to call one — leaves the viewer a way on."""
     tools, _ = _tools()
-    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+    looping = Completed("m", "", (ToolCall("c", "no_such_tool", "{}"),), "tool_calls")
 
     done = list(run_turn(_ScriptedRouter([looping]), tools, "sys", [], "?"))[-1]
 
@@ -1135,7 +1128,7 @@ def test_a_last_round_that_still_writes_nothing_says_the_lookups_ran_out():
 
 def test_the_last_round_answers_from_what_was_found():
     tools, _ = _tools()
-    looping = Completed("m", "", (ToolCall("c", "get_current_view", "{}"),), "tool_calls")
+    looping = Completed("m", "", (ToolCall("c", "no_such_tool", "{}"),), "tool_calls")
     partial = Completed("m", "From what I found: ...", (), "stop")
     router = _ScriptedRouter([looping] * chat_agent.MAX_STEPS + [partial])
 
@@ -1293,13 +1286,20 @@ def test_rate_limits_per_client_and_in_total_over_a_sliding_hour():
     assert limiter.allow("a") is None
 
 
-def test_the_prompt_carries_the_view_as_data_and_the_date():
+def test_the_prompt_carries_the_date():
     from datetime import date
 
-    text = system_prompt({"page": "Simulation", "section": "Regressions"}, today=date(2026, 12, 13))
+    assert "Today is 2026-12-13." in system_prompt(today=date(2026, 12, 13))
 
-    assert "Today is 2026-12-13." in text
-    assert 'Current view (data from the page): {"page": "Simulation", "section": "Regressions"}' in text
+
+def test_a_question_carries_the_page_it_was_asked_from_as_data():
+    assert with_view("What is this?", {"page": "Simulation", "section": "Regressions"}) == (
+        '[Page open when asking (data): {"page": "Simulation", "section": "Regressions"}]'
+        "\n\nWhat is this?"
+    )
+    assert with_view("What is this?", None) == (
+        "[Page open when asking (data): none]\n\nWhat is this?"
+    )
 
 
 def test_only_the_dashboards_own_parameters_reach_the_model_and_only_as_tokens():
@@ -1593,7 +1593,7 @@ def test_stop_ends_the_answer_as_far_as_it_got_and_keeps_it_in_the_conversation(
     assert not any(b.key == "k4b_chat_stop" for b in at.button)
     assert ui._BUSY not in [e.proto.body for e in at.get("html")]
     assert at.session_state["chat_messages"] == [
-        {"role": "user", "content": "Why is CLD slower?"},
+        {"role": "user", "content": with_view("Why is CLD slower?", None)},
         {"role": "assistant", "content": "Thinking about\n\n[The viewer stopped this answer here.]"},
     ]
     assert "chat_answer" not in at.session_state
@@ -1672,7 +1672,7 @@ def test_an_answer_finished_in_its_fragment_reports_itself_to_be_moved(monkeypat
 def test_a_new_question_stops_the_answer_being_written_and_is_answered(monkeypatch):
     class _Router(_HeldRouter):
         def complete(self, messages, tools=None, *, tool_choice="auto", cancelled=None):
-            if messages[-1]["content"] == "And CLD?":
+            if messages[-1]["content"] == with_view("And CLD?", None):
                 yield ModelSelected("glm")
                 yield TextDelta("CLD is fine.")
                 yield Completed("glm", "CLD is fine.", (), "stop")
@@ -1691,9 +1691,29 @@ def test_a_new_question_stops_the_answer_being_written_and_is_answered(monkeypat
              if m.value in ("Why is ILD slower?", "Thinking about", "And CLD?", "CLD is fine.")]
     assert shown == ["Why is ILD slower?", "Thinking about", "And CLD?", "CLD is fine."]
     assert [m["content"] for m in at.session_state["chat_messages"]] == [
-        "Why is ILD slower?", "Thinking about\n\n[The viewer stopped this answer here.]",
-        "And CLD?", "CLD is fine.",
+        with_view("Why is ILD slower?", None),
+        "Thinking about\n\n[The viewer stopped this answer here.]",
+        with_view("And CLD?", None), "CLD is fine.",
     ]
+
+
+def test_each_question_keeps_the_page_it_was_asked_from_when_the_viewer_moves_on(monkeypatch):
+    router = _ScriptedRouter([Completed("glm", "That page.", (), "stop")] * 2)
+    at = _chat(monkeypatch, router)
+    pages = [DashboardView(page="Simulation", suite="sim", section=s)
+             for s in ("Overview", "Region Timing")]
+
+    for page in pages:
+        at.session_state["chat_view"] = page
+        at.chat_input[0].set_value("What am I looking at?").run()
+        _answered(at)
+
+    assert not at.exception
+    assert [m["content"] for m in router.sent[-1] if m["role"] == "user"] == [
+        with_view("What am I looking at?", page.as_dict()) for page in pages
+    ]
+    # The window shows the question as it was typed.
+    assert [m.value for m in at.markdown].count("What am I looking at?") == 2
 
 
 def test_the_window_shows_the_title_naming_the_ai():
@@ -2290,7 +2310,7 @@ def test_the_prompts_sub_detector_join_pairs_rows_of_the_same_night_only():
             dataclasses.replace(base, metric="mean_time_s", label="no_TPC", value=0.1,
                                 severity=Severity.FAILURE),
         ]
-    example = _re.search(r"A sub-detector's cost: (SELECT .*? DESC)\.", " ".join(system_prompt(None).split()))
+    example = _re.search(r"A sub-detector's cost: (SELECT .*? DESC)\.", " ".join(system_prompt().split()))
     _call(tools, "load_table", table="verdicts", suite="sim", nights=2)
 
     out, ok = _call(tools, "sql", query=example.group(1))

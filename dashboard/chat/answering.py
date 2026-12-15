@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from chat.agent import ToolFinished, ToolStarted, TurnFinished, run_turn
 from chat.llm import ModelFailed, ModelRouter, ModelSelected, NoModelAvailable, TextDelta
+from chat.prompt import with_view
 from chat.tools import Toolbox
 
 _log = logging.getLogger(__name__)
@@ -47,9 +48,11 @@ class Progress:
 
 @dataclass
 class Answer:
-    """*question*, answered on a thread of its own (see the module docstring)."""
+    """*question*, asked from *view* (:meth:`chat.view.DashboardView.as_dict`),
+    answered on a thread of its own (see the module docstring)."""
 
     question: str
+    view: dict | None = None
     _record: dict = field(default_factory=lambda: {
         "role": "assistant", "content": "", "model": None, "lookups": [], "notes": [],
     })
@@ -100,7 +103,7 @@ class Answer:
                 "notes": [*self._record["notes"], "Stopped"] if partial else self._record["notes"],
             }
             self._messages = [
-                {"role": "user", "content": self.question},
+                {"role": "user", "content": with_view(self.question, self.view)},
                 {"role": "assistant",
                  "content": f"{partial}\n\n{STOPPED_NOTE}" if partial else STOPPED_NOTE},
             ]
@@ -119,7 +122,8 @@ class Answer:
     ) -> None:
         try:
             with closing(run_turn(
-                router, toolbox, system, history, self.question, cancelled=self._cancelled,
+                router, toolbox, system, history, with_view(self.question, self.view),
+                cancelled=self._cancelled,
             )) as turn:
                 for event in turn:
                     with self._lock:
