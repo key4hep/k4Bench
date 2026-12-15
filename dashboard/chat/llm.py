@@ -28,10 +28,12 @@ from __future__ import annotations
 import json
 import logging
 import math
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 import requests
 
@@ -48,6 +50,10 @@ BUSY_COOLDOWN = 60.0
 #: How long the gateway's model listing is trusted.
 LISTING_TTL = 600.0
 MAX_TOKENS = 8192
+#: Seconds :func:`in_background` waits for an event before calling its *wait*.
+POLL_INTERVAL = 0.1
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -344,3 +350,51 @@ def _error_kind(error: object) -> str:
         if kind in ("rate_limit_error", "rate_limit_exceeded"):
             return BUSY
     return DOWN
+
+
+def in_background(
+    events: Iterator[_T], wait: Callable[[], None], poll: float = POLL_INTERVAL,
+) -> Iterator[_T]:
+    """*events*, produced on a thread of their own, with *wait* called whenever
+    none has arrived for *poll* seconds.
+
+    A model can think for many seconds before its first word, and whatever
+    reads its stream blocks all that time. Here a thread of its own blocks, and
+    the caller's thread keeps calling *wait*: for the chat window, a point where
+    Streamlit can stop the answer. Closing this iterator, as a stop does, tells
+    the producer to stop too: it closes the stream at its next event, or once
+    the model has been silent for :data:`READ_TIMEOUT` seconds.
+    """
+    channel: queue.SimpleQueue = queue.SimpleQueue()
+    stop = threading.Event()
+
+    def produce() -> None:
+        try:
+            for event in events:
+                if stop.is_set():
+                    break
+                channel.put(("event", event))
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller's thread
+            channel.put(("error", exc))
+        else:
+            channel.put(("end", None))
+        finally:
+            close = getattr(events, "close", None)
+            if close is not None:
+                close()
+
+    threading.Thread(target=produce, name="k4b-chat-stream", daemon=True).start()
+    try:
+        while True:
+            try:
+                kind, item = channel.get(timeout=poll)
+            except queue.Empty:
+                wait()
+                continue
+            if kind == "end":
+                return
+            if kind == "error":
+                raise item
+            yield item
+    finally:
+        stop.set()

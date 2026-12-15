@@ -6,18 +6,25 @@ so a page that stops early — no run selected, another suite's directory —
 leaves no stale view behind. The chat reads it back with :func:`current_view`.
 
 It is the selection the page was drawn from — page, section, detector,
-platform, sample, release, run, trend window and the URL's query parameters,
-which carry a section's own sub-view (a report night, a pinned regression) —
-not a picture of the page: the chat's tools read the same data the section
-drew, from the same caches, and get exact numbers rather than what a chart
-looks like.
+platform, sample, release, run and trend window — and the URL's query
+parameters that belong to that section, which carry its own sub-view (a report
+night, a pinned regression) — not a picture of the page: the chat's tools read
+the same data the section drew, from the same caches, and get exact numbers
+rather than what a chart looks like.
+
+The URL keeps a parameter after its section is left: those a section writes
+itself stay until that section clears them, and a widget's bound parameter
+stays until the end of the first run that does not draw the widget. So the
+parameters are read when the chat asks, not when the page records its view,
+and only those of the section on screen (:data:`SECTION_PARAMS`) or of a
+widget bound to the URL reach the model.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Collection
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 
 import streamlit as st
@@ -39,17 +46,21 @@ _KEY = "chat_view"
 #: The chat's own session keys, which are never dashboard view parameters.
 _OWN_KEYS = ("chat_", "k4b_chat")
 
-#: Anyone can put anything in a URL and share the link, so a query parameter
-#: reaches the model only when the dashboard reads it — one of these, or the
-#: key of a widget bound to the URL, which is its parameter name — and only as
-#: one token (a night, a metric, a ``?window=`` token such as
+#: The parameters each section writes and reads itself, beside its widgets'
+#: bound ones. Anyone can put anything in a URL and share the link, so a query
+#: parameter reaches the model only when the section on screen reads it — one of
+#: these, or the key of a widget bound to the URL, which is its parameter name —
+#: and only as one token (a night, a metric, a ``?window=`` token such as
 #: ``2026-07-04..2026-07-04@2026-07-02..2026-07-03``), or for ``view`` a few
 #: plain words ("Nightly Report"). Free text never reaches the prompt.
-DASHBOARD_PARAMS = frozenset({
-    "view", "report", "window", "tmetric", "mmetric", "smetric",
-    PARAM_FROM, PARAM_TO, PARAM_REG_DETECTOR, PARAM_REG_SAMPLE, PARAM_REG_CONFIG,
-    PARAM_REG_METRIC, PARAM_REG_REGION, PARAM_REG_ONSET, PARAM_REG_ALL,
-})
+SECTION_PARAMS: dict[str, frozenset[str]] = {
+    "Overview": frozenset({"view", "report", "tmetric", "mmetric", "smetric"}),
+    "Regressions": frozenset({"report", "window"}),
+    "Stack Changes": frozenset({
+        PARAM_FROM, PARAM_TO, PARAM_REG_DETECTOR, PARAM_REG_SAMPLE, PARAM_REG_CONFIG,
+        PARAM_REG_METRIC, PARAM_REG_REGION, PARAM_REG_ONSET, PARAM_REG_ALL,
+    }),
+}
 _TOKEN = re.compile(r"^[\w.:+\-/@]{1,64}$")
 _WORDS = re.compile(r"^[A-Za-z][A-Za-z ]{0,29}$")
 _WORD_PARAMS = frozenset({"view"})
@@ -73,12 +84,15 @@ class DashboardView:
         return {k: v for k, v in asdict(self).items() if v not in (None, {}, ())}
 
 
-def safe_query(params: dict[str, str], widget_keys: Collection[str] = ()) -> dict[str, str]:
-    """The query parameters fit to show the model (see :data:`DASHBOARD_PARAMS`);
+def safe_query(
+    params: dict[str, str], section: str | None, widget_keys: Collection[str] = (),
+) -> dict[str, str]:
+    """The query parameters fit to show the model (see :data:`SECTION_PARAMS`);
     the section itself (``tab``) is recorded separately."""
+    own = SECTION_PARAMS.get(section or "", frozenset())
     out = {}
     for name, value in params.items():
-        if not isinstance(value, str) or not (name in DASHBOARD_PARAMS or name in widget_keys):
+        if not isinstance(value, str) or not (name in own or name in widget_keys):
             continue
         if _TOKEN.match(value) or (name in _WORD_PARAMS and _WORDS.match(value)):
             out[name] = value
@@ -131,15 +145,19 @@ def record_view(
         release=dim("release", getattr(selection, "stack", None)),
         run=dim("run", getattr(selection, "run", None)),
         window=window,
-        query=safe_query(
-            {k: st.query_params.get(k) for k in st.query_params},
-            widget_keys=widget_keys(st.session_state.keys()),
-        ),
     )
 
 
 def current_view() -> DashboardView | None:
-    return st.session_state.get(_KEY)
+    """The view the page last recorded, with the URL's parameters as they are
+    now (see the module docstring)."""
+    view = st.session_state.get(_KEY)
+    if view is None:
+        return None
+    return replace(view, query=safe_query(
+        {k: st.query_params.get(k) for k in st.query_params}, view.section,
+        widget_keys=widget_keys(st.session_state.keys()),
+    ))
 
 
 def _iso(value) -> str:

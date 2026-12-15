@@ -1189,7 +1189,7 @@ explained by its first FATAL message, crash or k4run error, and the component
 that printed it. Below the log, **Job options** shows the configuration's resolved
 properties, filterable and downloadable.
 
-## Ask k4Bench (AI chat)
+## Ask k4Bench AI (chat)
 
 Every page has a round chat button at its bottom right. It opens a small chat
 window over the page, which stays usable, and answers questions about
@@ -1205,6 +1205,13 @@ Drag the window's left edge, top edge or top-left corner to resize it; the
 browser remembers the size, and a double-click on any of them restores the
 default. A table wider than the window scrolls sideways inside it. Until an
 answer's first words arrive, three animated dots stand in its place.
+
+While an answer is being written, a **Stop** pill floats over the bottom of the
+conversation. It stops the answer at once, even while the model is still
+thinking, and so do Escape in the window and sending another question. Whatever
+was written by then stays in the conversation, marked as stopped, and the model
+is told about it, so a follow-up can build on it. An answer that a click on the
+page interrupts is kept the same way.
 
 The model answers through read-only tools, never from memory:
 
@@ -1265,8 +1272,10 @@ say when it uses values that were not judged.
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside
 it, or reads it differently. Each page records what it drew once it has drawn
-it, and every question carries that view as data; only the dashboard's own URL
-parameters reach the model, and only as single values, never as free text. Each
+it, and every question carries that view as data. Of the URL's parameters, only
+those of the section on screen reach the model (a section's parameters stay in
+the URL after the viewer moves on, e.g. a regression pinned on Stack Changes),
+and only as single values, never as free text. Each
 regression an answer cites links to the view that shows it: its Stack Changes
 diff, or for a change inside one release, the Regressions view on that exact
 run window.
