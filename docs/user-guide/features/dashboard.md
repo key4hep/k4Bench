@@ -1322,10 +1322,10 @@ either.
 
 **Who may ask.** Inside the CERN network, everyone, with no login. Outside it,
 anyone who signs in with CERN's single sign-on. The dashboard itself needs no
-login anywhere, and outside CERN looks the same: the chat button opens CERN's
-sign-in in a small popup together with the chat window, which says so. Someone
-already signed in to CERN sees the popup close by itself after a moment; anyone
-else signs in there. The page behind never reloads, and once the popup is done
+login anywhere, and outside CERN looks the same: the chat button opens the chat
+window with a short sign-in card, and its **Sign in with CERN** button opens
+CERN's sign-in in a small popup. Someone already signed in to CERN sees the
+popup close by itself after a moment; anyone else signs in there. The page behind never reloads, and once the popup is done
 the window turns into the chat. A cookie then spares that browser the popup for
 30 days. Without the sign-in configured (see Deployment), viewers outside CERN
 get no chat button.

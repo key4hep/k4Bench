@@ -104,9 +104,8 @@ _USER = "chat_user"
 _USER_UNTIL = "chat_user_until"
 #: Whether the last sign-in in the popup failed.
 _SIGN_IN_FAILED = "chat_sign_in_failed"
-#: Whether a click has opened the sign-in popup since the chat was last drawn:
-#: a sign-in card that appears by itself (a sign-in or an inside status that
-#: has run out) opened none.
+#: Whether the sign-in card's button has opened the sign-in popup since the
+#: chat was last drawn.
 _POPUP_OPENED = "chat_popup_opened"
 _PENDING = "chat_pending"
 #: The :class:`chat.answering.Answer` being written, until it is in the conversation.
@@ -401,9 +400,9 @@ export default function ({ data, setTriggerValue }) {
 }
 """)
 
-#: Drawn, hidden, while the session may not ask: a click on the chat button or
-#: on the window's sign-in button opens CERN's sign-in in a popup, within the
-#: click, as browsers require of a popup. The popup ends by posting on
+#: Drawn, hidden, while the session may not ask: a click on the sign-in card's
+#: button opens CERN's sign-in in a popup, within the click, as browsers
+#: require of a popup. The popup ends by posting on
 #: :data:`chat.access.SSO_CHANNEL`; a message for this tab triggers
 #: ``signed_in`` with its code, or ``failed``. The tab's id lives in its
 #: ``sessionStorage``, so each browser tab has its own.
@@ -419,7 +418,7 @@ export default function ({ data, setTriggerValue }) {
   const start = `${data.start}?tab=${encodeURIComponent(tab)}`;
   const onClick = (event) => {
     if (event.target instanceof Element
-        && event.target.closest(".st-key-k4b_chat_bubble button, .st-key-k4b_chat_sign_in button")) {
+        && event.target.closest(".st-key-k4b_chat_sign_in button")) {
       window.open(start, "k4b-sso", "popup,width=520,height=640")?.focus();
     }
   };
@@ -518,8 +517,8 @@ def _header(*, reset: bool) -> None:
 
 
 def _sign_in_panel() -> None:
-    """The window for a viewer outside CERN who has not signed in: the click
-    that opened it opened CERN's sign-in too (:data:`_sso`)."""
+    """The window for a viewer outside CERN who has not signed in: its button
+    opens CERN's sign-in in a popup (:data:`_sso`)."""
     _header(reset=False)
     with st.container(key="k4b_chat_signin", horizontal_alignment="center", gap="small"):
         with st.container(key="k4b_chat_signin_icon", width="content"):
@@ -530,7 +529,7 @@ def _sign_in_panel() -> None:
                 "Outside the CERN network, the chat is open to anyone with a CERN account. "
                 "Inside CERN, no sign-in is needed."
             )
-        # Its click opens the sign-in through :data:`_sso`, as the chat button's does.
+        # Its click opens the sign-in through :data:`_sso`.
         st.button("Sign in with CERN", icon=":material/login:", type="primary",
                   key="k4b_chat_sign_in", on_click=_sign_in_again, width="stretch")
         if st.session_state.get(_SIGN_IN_FAILED):
@@ -601,9 +600,6 @@ def _set_open(value: bool) -> None:
     st.session_state[_OPEN] = value
     if not value:
         return
-    # Where the session may not ask, this click has opened the sign-in popup
-    # (:data:`_sso`); anywhere else the chat is drawn, which forgets it.
-    st.session_state[_POPUP_OPENED] = True
     _recheck_side()
     if _probe_due():
         st.session_state[_OPENED_WHILE_PROBING] = True
