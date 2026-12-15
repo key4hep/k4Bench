@@ -36,6 +36,7 @@ from remote_cache import (
     cached_list_report_dates,
     cached_list_run_dates,
     cached_list_runs,
+    cached_list_stacks,
     cached_scan_stack_samples,
     forget,
     list_platform_stacks,
@@ -137,14 +138,11 @@ class TrendWindow:
     #: window's releases (for a suite without reports, of the nights its runs
     #: ran); ``None`` when nothing has run yet.
     dates: tuple[date, date] | None = None
-    #: The windowed runs as the store lists them, ``((stack, (date, ...)), ...)``
-    #: across all releases: found, not downloaded.
-    runs: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: Whether the histories that draw one run per release draw every run
     #: instead, a release's repeats side by side.
     all_runs: bool = False
-    #: Downloads the given artifacts of :attr:`runs` (see :meth:`run_dirs`);
-    #: ``None`` for a window without runs to download.
+    #: Downloads the given artifacts of the window's runs (see
+    #: :meth:`run_dirs`); ``None`` for a window without runs to download.
     download: Callable[[Artifacts], tuple[str, ...]] | None = field(
         default=None, compare=False, repr=False,
     )
@@ -215,7 +213,7 @@ def pick_run(
         unsafe_allow_html=True,
     )
     # Whether a listing was read again for a link: then the trend window's
-    # run dates are too, so its history holds what the link opened.
+    # releases and run dates are too, so its history holds what the link opened.
     reread: list[str] = []
 
     try:
@@ -317,6 +315,7 @@ def pick_run(
     )
     if reread:
         forget(cached_list_run_dates, base_url, suite, detector, platform, sample)
+        forget(cached_list_stacks, base_url, suite, detector, platform)
     if run is None:
         return None
     ref = RunRef(suite, detector, platform, stack, sample, run)
@@ -469,23 +468,17 @@ def pick_trend_window(
     must not shrink to the history of whichever one the sidebar has selected.
     The releases and run dates come from directory listings only, and nothing
     is downloaded here: a history view downloads the files it reads of the
-    windowed runs (:meth:`TrendWindow.run_dirs`). A suite without nightly
-    *reports* bounds the window by its runs alone. *offer_all_runs* adds the
-    choice of drawing every run of a release rather than its latest, for a
-    section whose histories honour it. Both are mirrored in the URL (see :func:`_window_range`);
-    *key_prefix* keeps each page's own.
+    windowed runs (:meth:`TrendWindow.run_dirs`). A section *across_detectors*
+    draws the nightly reports, not runs, so for it even the run dates — one
+    listing per release — are left until something asks for them. A suite
+    without nightly *reports* bounds the window by its runs alone.
+    *offer_all_runs* adds the choice of drawing every run of a release rather
+    than its latest, for a section whose histories honour it. Both are mirrored
+    in the URL (see :func:`_window_range`); *key_prefix* keeps each page's own.
     """
     # Whether every listing answered: one that did not leaves the slider's
     # releases short, against which a link's window must not be judged.
     complete = True
-    try:
-        stacks_dates = cached_list_run_dates(
-            base_url, suite, run.detector, run.platform, run.sample
-        )
-    except Exception as err:
-        st.warning(f"Could not scan trend run dates: {err}")
-        stacks_dates, complete = {}, False
-
     platform_stacks: list[str] = []
     if across_detectors:
         try:
@@ -493,9 +486,19 @@ def pick_trend_window(
         except Exception as err:
             st.warning(f"Could not list the platform's releases: {err}")
             complete = False
-    # The selected detector's own releases are folded into the platform's so
-    # a listing that missed one cannot hide its runs.
-    releases = dated_releases([*platform_stacks, *stacks_dates])
+    # The selected detector's runs, by release: what the window ranges over for
+    # one detector, and in place of a platform listing that did not answer.
+    # ``None`` while nothing here needs them (see above).
+    stacks_dates: dict[str, list[str]] | None = None
+    if not (platform_stacks and reports):
+        try:
+            stacks_dates = cached_list_run_dates(
+                base_url, suite, run.detector, run.platform, run.sample
+            )
+        except Exception as err:
+            st.warning(f"Could not scan trend run dates: {err}")
+            stacks_dates, complete = {}, False
+    releases = dated_releases([*platform_stacks, *(stacks_dates or ())])
 
     # The nightly report nights — one cached directory listing, the same one
     # the Overview tab reads. They bound the nights the Overview draws.
@@ -535,7 +538,7 @@ def pick_trend_window(
     if complete:
         st.query_params[RELEASES] = release_range(lo, hi)
     selected = releases_between(releases, lo, hi)
-    windowed = runs_in_window(stacks_dates, selected)
+    windowed = None if stacks_dates is None else runs_in_window(stacks_dates, selected)
     first, last = release_day(selected[0]), release_day(selected[-1])
     caption = f"{first:%Y-%m-%d} → {last:%Y-%m-%d} · {plural(len(selected), 'release')}"
     if not across_detectors:
@@ -551,21 +554,27 @@ def pick_trend_window(
     all_runs = offer_all_runs and _pick_history(f"{key_prefix}trend_history") == HISTORY_ALL
     download = partial(
         _download_window, base_url, suite, run.detector, run.platform, run.sample, cache_dir,
-        windowed,
-    ) if windowed else None
-    return TrendWindow(report_span(selected, releases, last_night), windowed, all_runs, download)
+        selected, windowed,
+    ) if windowed != () else None
+    return TrendWindow(report_span(selected, releases, last_night), all_runs, download)
 
 
 def _download_window(
     base_url: str, suite: str, detector: str, platform: str, sample: str, cache_dir: str,
-    windowed: tuple[tuple[str, tuple[str, ...]], ...], artifacts: Artifacts,
+    releases: list[str], windowed: tuple[tuple[str, tuple[str, ...]], ...] | None,
+    artifacts: Artifacts,
 ) -> tuple[str, ...]:
-    """The cached directories of the *windowed* runs once they hold the files
-    *artifacts* match; none, saying so, when the download failed outright."""
+    """The cached directories of the *windowed* runs — those of *releases*,
+    listed now when ``None`` — once they hold the files *artifacts* match;
+    none, saying so, when the listing or the download failed outright."""
     try:
+        if windowed is None:
+            windowed = runs_in_window(
+                cached_list_run_dates(base_url, suite, detector, platform, sample), releases,
+            )
         return cached_fetch_runs_windowed(
             base_url, suite, detector, platform, sample, cache_dir, windowed, tuple(artifacts),
-        )
+        ) if windowed else ()
     except Exception as err:
         st.warning(f"Could not load trend data: {err}")
         return ()

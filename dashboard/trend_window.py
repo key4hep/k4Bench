@@ -11,29 +11,28 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
 
-import pandas as pd
-
+from k4bench.analysis import loader
 from k4bench.labels import pretty_release
 
 #: How many of the newest releases the window opens on.
 DEFAULT_RELEASES = 10
 
 
-def _parse_day(raw: str) -> date | None:
+def parse_day(raw: str) -> date | None:
     """The date a ``YYYY-MM-DD`` directory name spells, or ``None``."""
-    parsed = pd.to_datetime(raw, errors="coerce")
-    return None if pd.isna(parsed) else parsed.date()
+    day = loader.release_day(raw)
+    return date.fromisoformat(day) if day else None
 
 
 def to_dates(raw: Iterable[str]) -> list[date]:
     """Parse ``YYYY-MM-DD`` directory names to sorted, unique dates, dropping
     anything unparseable."""
-    return sorted({day for day in map(_parse_day, raw) if day is not None})
+    return sorted({day for day in map(parse_day, raw) if day is not None})
 
 
 def release_day(stack: str) -> date | None:
     """The date a ``key4hep-YYYY-MM-DD`` release directory was tagged, or ``None``."""
-    return _parse_day(pretty_release(stack))
+    return parse_day(pretty_release(stack))
 
 
 def dated_releases(stacks: Iterable[str]) -> list[str]:
@@ -88,7 +87,7 @@ def runs_in_window(
     dropped."""
     wanted = set(releases)
     windowed = {
-        stack: sorted(raw for raw in dates if _parse_day(raw) is not None)
+        stack: sorted(raw for raw in dates if parse_day(raw) is not None)
         for stack, dates in stacks_dates.items()
         if stack in wanted
     }

@@ -27,6 +27,7 @@ from tabs._regression_flags import (
     failed_config_labels,
     pretty_metric,
 )
+from trend_window import parse_day
 from ui_utils import DASHES, PALETTE_NAMES, PALETTES, SYMBOLS, auto_palette_index
 
 #: The one config compared across detectors — the unpatched full-detector run
@@ -85,8 +86,11 @@ def _collapse_same_tag(frame: pd.DataFrame, subset: list[str]) -> pd.DataFrame:
     )
 
 
-def report_metrics_frame(report: NightlyReport) -> pd.DataFrame:
-    """One tidy row per usable metric verdict in *report*.
+def report_metrics_frame(
+    report: NightlyReport, scope: tuple[str, str] | None = None,
+) -> pd.DataFrame:
+    """One tidy row per usable metric verdict in *report*: of the groups of
+    *scope*, a ``(platform, sample)``, or of every group.
 
     Keeps every severity (OK/UNKNOWN included — their ``value`` is tonight's
     raw measurement; the severity column feeds the trend-flag markers), and
@@ -102,10 +106,11 @@ def report_metrics_frame(report: NightlyReport) -> pd.DataFrame:
     lets the reliability filter address these rows at all — keyed on the report
     instead, they would never match the group's own ``reliable`` verdict.
     """
+    groups = [g for g in report.groups if scope is None or (g.platform, g.sample) == scope]
     failure_labels = {
         (g.detector, g.platform, g.sample, g.run_id):
         failed_config_labels(g.verdicts)
-        for g in report.groups
+        for g in groups
     }
     rows = [
         {
@@ -125,7 +130,7 @@ def report_metrics_frame(report: NightlyReport) -> pd.DataFrame:
             "run_date":    g.run_date,
             "reliable":    g.reliable,
         }
-        for g in report.groups
+        for g in groups
         for v in g.verdicts
         if v.sub_detector is None
         and v.metric in METRIC_ORDER
@@ -197,13 +202,10 @@ def snapshot_runs(rows: pd.DataFrame) -> pd.DataFrame:
     chosen = (
         rows.sort_values(["night", "run_night"])
         .drop_duplicates("detector", keep="last")
-        .set_index("detector")[["night", "run_night"]]
     )
+    newest = set(zip(chosen["detector"], chosen["night"], chosen["run_night"]))
     return rows[[
-        (night, run_night) == (chosen.at[d, "night"], chosen.at[d, "run_night"])
-        for d, night, run_night in zip(
-            rows["detector"], rows["night"], rows["run_night"]
-        )
+        run in newest for run in zip(rows["detector"], rows["night"], rows["run_night"])
     ]]
 
 
@@ -238,11 +240,7 @@ def nights_in_window(dates: list[str], window: tuple[date, date] | None) -> list
     if window is None:
         return sorted(dates, reverse=True)[:_FALLBACK_NIGHTS]
     start, end = window
-    kept = [
-        d for d in dates
-        if pd.notna(ts := pd.to_datetime(d, errors="coerce"))
-        and start <= ts.date() <= end
-    ]
+    kept = [d for d in dates if (day := parse_day(d)) and start <= day <= end]
     return sorted(kept, reverse=True)
 
 
@@ -588,8 +586,8 @@ class OverviewInputs:
     rel_hist: pd.DataFrame
     #: The window's report nights, newest first.
     window_nights: list[str]
-    #: ``(night, metric frame)`` for the window plus the newest report — the
-    #: Regression Status view's input.
+    #: ``(night, metric frame)`` of the scope, for the window plus the newest
+    #: report — the Regression Status view's input.
     status_frames: list[tuple[str, pd.DataFrame]]
     #: ``night -> run groups`` for the scope, for the Regression Status picker.
     scoped_groups: dict[str, list[RunGroupReport]]
@@ -626,7 +624,7 @@ def overview_inputs(
     — *fetch_nights* plus the stragglers fetched for detectors whose last run
     predates the newest report (:func:`stale_run_nights`).
     """
-    frames = {n: report_metrics_frame(rep) for n, rep in reports.items()}
+    frames = {n: report_metrics_frame(rep, (platform, sample)) for n, rep in reports.items()}
     # Per-group reliability, kept separately: the flag lives on the group and
     # on no verdict, so ``frames`` cannot express it — and a run that produced
     # nothing to record has no verdict row to hang it on either (see
@@ -635,7 +633,6 @@ def overview_inputs(
 
     window_frames = [(n, frames[n]) for n in hist_nights if n in frames]
     hist_rows = history_rows(window_frames, platform, sample, _BASELINE_LABEL)
-    hist = collapse_history(hist_rows)
     snap_rows = history_rows(
         [(n, frames[n]) for n in snap_nights], platform, sample, _BASELINE_LABEL,
     )
@@ -677,7 +674,6 @@ def overview_inputs(
     #
     # All three are named before any reliability filter runs, so a detector
     # dropped as unreliable is never reported as "not benchmarked" instead.
-    scoped_wide, _ = latest_snapshot(snap_rows)
     scoped_detectors = sorted(set(rel_hist["detector"]))
     window_roster = sorted(set(
         reliability_history(
@@ -724,10 +720,7 @@ def overview_inputs(
     # for is the failure the captions exist to prevent. One colour per detector
     # family, dash/symbol per version — stable across every panel, the palette
     # sized to the number of families so colours stay distinct without cycling.
-    detectors = sorted(
-        set(scoped_detectors) | set(window_roster) | scope_members
-        | set(hist["detector"].unique())
-    )
+    detectors = sorted(scope_members)
     n_families = len({detector_family(d)[0] for d in detectors})
     palette = PALETTES[PALETTE_NAMES[auto_palette_index(n_families)]]
 
@@ -755,6 +748,6 @@ def overview_inputs(
         last_run=last_run_nights(rel_hist),
         # Reported inside the views: the three scoped ones have nothing to
         # draw, but the Nightly Report does.
-        scope_empty=scoped_wide.empty and hist.empty and not scoped_groups,
+        scope_empty=snap_rows.empty and not scoped_groups,
     )
 
