@@ -11,6 +11,7 @@ import dataclasses
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,6 @@ from chat.llm import (  # noqa: E402
     NoModelAvailable,
     TextDelta,
     ToolCall,
-    in_background,
 )
 from chat.prompt import system_prompt  # noqa: E402
 from chat.tools import MAX_RESULT_CHARS, Toolbox  # noqa: E402
@@ -403,54 +403,6 @@ def test_a_session_comes_back_when_its_stream_is_abandoned():
     assert router._idle == [session]
 
 
-def test_a_stream_read_in_the_background_keeps_its_order_and_waits_while_idle():
-    gate = threading.Event()
-    waits = []
-
-    def events():
-        yield 1
-        gate.wait(5)
-        yield 2
-
-    def wait():
-        waits.append(1)
-        gate.set()
-
-    assert list(in_background(events(), wait, poll=0.01)) == [1, 2]
-    assert waits
-
-
-def test_a_stream_read_in_the_background_hands_its_error_to_the_reader():
-    def events():
-        yield ModelSelected("m")
-        raise NoModelAvailable("down")
-
-    stream = in_background(events(), lambda: None, poll=0.01)
-
-    assert next(stream) == ModelSelected("m")
-    with pytest.raises(NoModelAvailable, match="down"):
-        next(stream)
-
-
-def test_closing_a_background_stream_closes_the_model_stream_behind_it():
-    closed = threading.Event()
-
-    def events():
-        try:
-            for i in range(1000):
-                yield i
-        finally:
-            closed.set()
-
-    stream = in_background(events(), lambda: None, poll=0.01)
-    assert next(stream) == 0
-    stream.close()
-
-    assert closed.wait(5)
-
-
-
-
 class _EndlessReply(_Reply):
     """A reply that streams some text, then heartbeats until it is closed;
     *drop* fails the connection instead, once the answer was cancelled."""
@@ -492,25 +444,155 @@ def test_a_cancelled_completion_ends_on_any_line_and_never_marks_the_model_down(
     assert router.status() == {"best": "up", "next": "up"}
 
 
-def test_a_stopped_background_stream_cancels_the_completion_behind_it():
-    stop = threading.Event()
-    reply = _EndlessReply(stop)
+@pytest.mark.parametrize("stop_at, ran", [(ToolStarted, 0), (ToolFinished, 1)])
+def test_a_cancelled_turn_runs_no_further_lookup_and_ends_without_an_answer(stop_at, ran):
+    tools, _ = _tools()
+    runs = []
+    run = tools.run
+    tools.run = lambda *a: runs.append(a) or run(*a)
+    cancelled = threading.Event()
+    router = _ScriptedRouter([
+        Completed("m", "", (ToolCall("c1", "get_night_summary", '{"suite": "sim"}'),
+                            ToolCall("c2", "get_night_summary", '{"suite": "reco"}')), "tool_calls"),
+    ])
+    events = []
+    for event in run_turn(router, tools, "system", [], "q", cancelled=cancelled):
+        events.append(event)
+        if isinstance(event, stop_at):
+            cancelled.set()
+
+    assert len(runs) == ran
+    assert not any(isinstance(e, TurnFinished) for e in events)
+
+
+# ── answering on a thread of its own ─────────────────────────────────────────
+
+
+def _over(answer, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not answer.progress().done:
+        assert time.monotonic() < deadline, "the answer never ended"
+        time.sleep(0.01)
+    return answer
+
+
+def test_an_answer_is_written_on_its_own_thread_and_taken_once():
+    from chat.answering import Answer
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    tools, _ = _tools()
+    answer = _over(Answer("Anything new?").start(router, tools, "system", []))
+
+    record, messages = answer.take()
+    assert record["content"] == "All quiet tonight." and record["model"] == "glm"
+    assert messages == [{"role": "user", "content": "Anything new?"},
+                        {"role": "assistant", "content": "All quiet tonight."}]
+    assert answer.take() is None
+
+
+def test_stopping_an_answer_ends_it_as_far_as_it_got_and_closes_the_model_stream():
+    from chat.answering import STOPPED_NOTE, Answer
+
+    gate = threading.Event()
+    reply = _EndlessReply(gate)
     router, _ = _router({"best": [reply]})
-    stream = in_background(
-        router.complete([{"role": "user", "content": "q"}], cancelled=stop),
-        lambda: None, poll=0.01, stop=stop,
-    )
+    tools, _ = _tools()
+    answer = Answer("Why is CLD slower?").start(router, tools, "system", [])
+    deadline = time.monotonic() + 5
+    while answer.progress().record["content"] != "Thinking about":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
 
-    assert next(stream) == ModelSelected("best")
-    assert next(stream) == TextDelta("Thinking about")
-    stream.close()
+    answer.stop()
 
+    progress = answer.progress()
+    assert progress.done and progress.record["content"] == "Thinking about"
+    assert progress.record["notes"] == ["Stopped"] and progress.record["model"] is None
     assert reply.closed.wait(5)
-    assert stop.is_set()
     assert router.status() == {"best": "up", "next": "up"}
+    assert answer.take()[1] == [
+        {"role": "user", "content": "Why is CLD slower?"},
+        {"role": "assistant", "content": f"Thinking about\n\n{STOPPED_NOTE}"},
+    ]
 
 
-# ── the store tools ──────────────────────────────────────────────────────────
+def test_an_answer_stopped_before_its_first_word_says_so():
+    from chat.answering import STOPPED_EMPTY, STOPPED_NOTE, Answer
+
+    answer = Answer("Anything new?")
+    answer.stop()
+
+    record, messages = answer.take()
+    assert record["content"] == STOPPED_EMPTY and record["notes"] == []
+    assert messages[-1] == {"role": "assistant", "content": STOPPED_NOTE}
+
+
+def test_a_stop_after_the_answer_finished_leaves_it_as_it_was_answered():
+    from chat.answering import Answer
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    tools, _ = _tools()
+    closing, close = threading.Event(), threading.Event()
+    tools.close = lambda: closing.set() or close.wait(5)
+    answer = Answer("Anything new?").start(router, tools, "system", [])
+    assert closing.wait(5)
+
+    answer.stop()
+    close.set()
+
+    record, messages = answer.take()
+    assert record["content"] == "All quiet tonight." and record["model"] == "glm"
+    assert record["notes"] == []
+    assert messages[-1] == {"role": "assistant", "content": "All quiet tonight."}
+
+
+def test_an_answer_is_over_even_when_its_cleanup_fails():
+    from chat.answering import Answer
+
+    def fail():
+        raise OSError("cannot close")
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    tools, _ = _tools()
+    tools.close = fail
+
+    answer = _over(Answer("Anything new?").start(router, tools, "system", []))
+
+    assert answer.take()[0]["content"] == "All quiet tonight."
+
+
+def test_an_answer_whose_thread_cannot_start_is_over_and_says_so(monkeypatch):
+    from chat.answering import Answer
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    tools, _ = _tools()
+
+    answer = Answer("Anything new?").start(_ScriptedRouter([]), tools, "system", [])
+
+    assert answer.progress().done
+    assert "Something went wrong" in answer.take()[0]["content"]
+
+
+def test_an_answer_that_fails_says_so_and_adds_nothing_to_the_conversation():
+    from chat.answering import Answer
+
+    class _Down:
+        def complete(self, *a, **kw):
+            raise NoModelAvailable("down")
+            yield  # a generator, as a router's completion is
+
+    tools, _ = _tools()
+    answer = _over(Answer("Anything new?").start(_Down(), tools, "system", []))
+
+    record, messages = answer.take()
+    assert "not reachable" in record["content"] and record["notes"] == ["No model answered."]
+    assert messages == []
+
+
+# ── the store tools ──# ── the store tools ──────────────────────────────────────────────────────────
 
 
 def _verdict(metric, *, label="baseline", detector="ALLEGRO_o2_v01", sample="single_e-_10GeV",
@@ -1391,9 +1473,44 @@ def test_without_a_key_there_is_no_chat():
     assert not at.button and not at.chat_input
 
 
+def _answered(at, timeout=5.0):
+    """Wait for the window's answer to end, then run the window again, as its
+    next redraw would."""
+    if "chat_answer" in at.session_state:
+        _over(at.session_state["chat_answer"], timeout)
+    return at.run()
+
+
+class _HeldRouter(_ScriptedRouter):
+    """Writes "Thinking about", then holds the answer until it is cancelled."""
+
+    def complete(self, messages, tools=None, *, tool_choice="auto", cancelled=None):
+        yield ModelSelected("glm")
+        yield TextDelta("Thinking about")
+        assert cancelled is not None and cancelled.wait(5)
+
+
+def _chat(monkeypatch, router):
+    from chat import ui
+
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
+    monkeypatch.setattr(ui, "_limiter", lambda *a: RateLimiter(per_client=10, total=10))
+    at = _window()
+    at.button(key="k4b_chat_bubble").click().run()
+    return at
+
+
+def _wait_for_text(at, text, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while at.session_state["chat_answer"].progress().record["content"] != text:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def test_the_bubble_opens_a_window_with_suggestions_and_closes_it_again():
     at = _window()
-    assert [b.key for b in at.button] == ["k4b_chat_stop", "k4b_chat_bubble"]
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
 
     at.button(key="k4b_chat_bubble").click().run()
 
@@ -1406,21 +1523,18 @@ def test_the_bubble_opens_a_window_with_suggestions_and_closes_it_again():
 
     assert not at.exception
     assert not at.chat_input
-    assert [b.key for b in at.button] == ["k4b_chat_stop", "k4b_chat_bubble"]
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
 
 
 def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch):
     from chat import ui
 
-    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
-    monkeypatch.setattr(ui, "_router", lambda *a: router)
-    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
+    at = _chat(monkeypatch, _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")]))
     limiter = RateLimiter(per_client=1, total=10)
     monkeypatch.setattr(ui, "_limiter", lambda *a: limiter)
-    at = _window()
-    at.button(key="k4b_chat_bubble").click().run()
 
     at.chat_input[0].set_value("Anything new?").run()
+    _answered(at)
 
     assert not at.exception
     assert [m.value for m in at.markdown if m.value in ("Anything new?", "All quiet tonight.")] == [
@@ -1428,6 +1542,7 @@ def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch
     ]
     assert any("Answered by glm" in c.value for c in at.caption)
     assert at.session_state["chat_messages"][-1] == {"role": "assistant", "content": "All quiet tonight."}
+    assert "chat_answer" not in at.session_state
 
     at.chat_input[0].set_value("And now?").run()
 
@@ -1446,24 +1561,139 @@ def test_the_resize_script_survives_the_html_sanitiser():
     assert body.strip() and not re.search(r"<[/\w!]", body)
 
 
-def test_the_busy_marker_is_gone_once_the_question_is_answered(monkeypatch):
+def test_an_answer_being_written_shows_its_text_a_stop_button_and_the_busy_marker(monkeypatch):
     from chat import ui
 
-    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
-    monkeypatch.setattr(ui, "_router", lambda *a: router)
-    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
-    at = _window()
-    at.button(key="k4b_chat_bubble").click().run()
+    at = _chat(monkeypatch, _HeldRouter([]))
+    at.chat_input[0].set_value("Why is CLD slower?").run()
+    _wait_for_text(at, "Thinking about")
+
+    at.run()
+
+    assert not at.exception
+    assert any(m.value == "Thinking about ▌" for m in at.markdown)
+    assert ui._BUSY in [e.proto.body for e in at.get("html")]
+    stop = at.button(key="k4b_chat_stop")
+    assert stop.label == "Stop"
+    at.session_state["chat_answer"].stop()
+
+
+def test_stop_ends_the_answer_as_far_as_it_got_and_keeps_it_in_the_conversation(monkeypatch):
+    from chat import ui
+
+    at = _chat(monkeypatch, _HeldRouter([]))
+    at.chat_input[0].set_value("Why is CLD slower?").run()
+    _wait_for_text(at, "Thinking about")
+
+    at.button(key="k4b_chat_stop").click().run()
+
+    assert not at.exception
+    assert any(m.value == "Thinking about" for m in at.markdown)
+    assert any(c.value == "Stopped" for c in at.caption)
+    assert not any(b.key == "k4b_chat_stop" for b in at.button)
+    assert ui._BUSY not in [e.proto.body for e in at.get("html")]
+    assert at.session_state["chat_messages"] == [
+        {"role": "user", "content": "Why is CLD slower?"},
+        {"role": "assistant", "content": "Thinking about\n\n[The viewer stopped this answer here.]"},
+    ]
+    assert "chat_answer" not in at.session_state
+
+
+def test_an_answer_is_in_the_session_before_it_starts(monkeypatch):
+    # Storing it is where a page interaction can end the run: an answer started
+    # first would go on with nothing left to stop it by.
+    import streamlit as st
+
+    from chat.answering import Answer
+
+    stored = []
+    monkeypatch.setattr(
+        Answer, "start", lambda self, *a: stored.append(st.session_state.get("chat_answer") is self),
+    )
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+
+    at.chat_input[0].set_value("Anything new?").run()
+
+    assert not at.exception
+    assert stored == [True]
+
+
+def test_the_window_draws_stop_itself_not_the_answer_that_scrolls(monkeypatch):
+    from chat import ui
+    from chat.answering import Answer
+
+    monkeypatch.setattr(ui, "_live_answer", lambda: None)
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+    at.session_state["chat_answer"] = Answer("Anything new?")
+
+    at.run()
+
+    assert not at.exception
+    assert any(b.key == "k4b_chat_stop" for b in at.button)
+
+
+def test_a_lookup_still_running_is_shown_as_running(monkeypatch):
+    from chat.answering import Answer
+
+    answer = Answer("Anything new?")
+    answer._apply(ToolFinished("c1", "get_night_summary", "Reading the night", True))
+    answer._apply(ToolStarted("c2", "load_table", "Loading verdicts"))
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+    at.session_state["chat_answer"] = answer
+
+    at.run()
+
+    assert not at.exception
+    assert [(s.label, s.state) for s in at.status] == [("Loading verdicts…", "running")]
+    assert any("Reading the night" in m.value for m in at.status[0].markdown)
+
+
+def test_an_answer_finished_in_its_fragment_reports_itself_to_be_moved(monkeypatch):
+    from chat import ui
+    from chat.answering import Answer
+
+    reports = []
+    monkeypatch.setattr(ui, "_shown", lambda **kw: reports.append(kw["on_shown_change"]))
+    monkeypatch.setattr(Answer, "start", Answer._run)  # over before the fragment draws it
+    at = _chat(monkeypatch, _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")]))
 
     at.chat_input[0].set_value("Anything new?").run()
 
     assert not at.exception
     assert any(m.value == "All quiet tonight." for m in at.markdown)
-    bodies = [e.proto.body for e in at.get("html")]
-    assert ui._JS.strip() in bodies
-    assert ui._BUSY not in bodies and ui._STOP not in bodies
-    assert not any(ui._TYPING in m.value for m in at.markdown)
-    assert "chat_live" not in at.session_state
+    assert reports == [ui._rerun_window]
+
+    at.run()
+
+    assert len(reports) == 1 and "chat_answer" not in at.session_state
+    assert [m.value for m in at.markdown].count("All quiet tonight.") == 1
+
+
+def test_a_new_question_stops_the_answer_being_written_and_is_answered(monkeypatch):
+    class _Router(_HeldRouter):
+        def complete(self, messages, tools=None, *, tool_choice="auto", cancelled=None):
+            if messages[-1]["content"] == "And CLD?":
+                yield ModelSelected("glm")
+                yield TextDelta("CLD is fine.")
+                yield Completed("glm", "CLD is fine.", (), "stop")
+                return
+            yield from super().complete(messages, tools, cancelled=cancelled)
+
+    at = _chat(monkeypatch, _Router([]))
+    at.chat_input[0].set_value("Why is ILD slower?").run()
+    _wait_for_text(at, "Thinking about")
+
+    at.chat_input[0].set_value("And CLD?").run()
+    _answered(at)
+
+    assert not at.exception
+    shown = [m.value for m in at.markdown
+             if m.value in ("Why is ILD slower?", "Thinking about", "And CLD?", "CLD is fine.")]
+    assert shown == ["Why is ILD slower?", "Thinking about", "And CLD?", "CLD is fine."]
+    assert [m["content"] for m in at.session_state["chat_messages"]] == [
+        "Why is ILD slower?", "Thinking about\n\n[The viewer stopped this answer here.]",
+        "And CLD?", "CLD is fine.",
+    ]
 
 
 def test_the_window_shows_the_title_naming_the_ai():
@@ -1474,79 +1704,18 @@ def test_the_window_shows_the_title_naming_the_ai():
     assert any(m.value == "#### Ask k4Bench AI" for m in at.markdown)
 
 
-def test_a_stopped_answer_stays_in_the_window_and_the_conversation_as_far_as_it_got():
-    at = _window()
-    at.session_state["chat_live"] = {
-        "question": "Why is CLD slower?",
-        "record": {"role": "assistant", "content": "CLD got slower because", "model": None,
-                   "lookups": [(":material/check:", "Reading the night")], "notes": []},
-        "kept": False,
-    }
+def test_new_chat_stops_the_answer_being_written_and_forgets_it(monkeypatch):
+    at = _chat(monkeypatch, _HeldRouter([]))
+    at.chat_input[0].set_value("Why is CLD slower?").run()
+    _wait_for_text(at, "Thinking about")
+    answer = at.session_state["chat_answer"]
 
-    at.button(key="k4b_chat_bubble").click().run()
+    at.button(key="k4b_chat_reset").click().run()
 
     assert not at.exception
-    assert [m.value for m in at.markdown if m.value in ("Why is CLD slower?", "CLD got slower because")] == [
-        "Why is CLD slower?", "CLD got slower because",
-    ]
-    assert any(c.value == "Stopped" for c in at.caption)
-    assert at.session_state["chat_messages"] == [
-        {"role": "user", "content": "Why is CLD slower?"},
-        {"role": "assistant", "content": "CLD got slower because\n\n[The viewer stopped this answer here.]"},
-    ]
-    assert "chat_live" not in at.session_state
-
-
-def test_an_answer_stopped_before_its_first_word_says_so():
-    at = _window()
-    at.session_state["chat_live"] = {
-        "question": "Anything new?",
-        "record": {"role": "assistant", "content": "", "model": None, "lookups": [], "notes": []},
-        "kept": False,
-    }
-
-    at.button(key="k4b_chat_bubble").click().run()
-
-    assert not at.exception
-    assert any(m.value == "*Stopped before any answer was written.*" for m in at.markdown)
-    assert at.session_state["chat_messages"][-1] == {
-        "role": "assistant", "content": "[The viewer stopped this answer here.]",
-    }
-
-
-def test_an_answer_kept_before_a_late_stop_is_neither_marked_stopped_nor_kept_twice():
-    at = _window()
-    answered = {"role": "assistant", "content": "All quiet tonight.", "model": "glm",
-                "lookups": [], "notes": []}
-    at.session_state["chat_transcript"] = [{"role": "user", "content": "Anything new?"}, answered]
-    at.session_state["chat_messages"] = [{"role": "user", "content": "Anything new?"},
-                                         {"role": "assistant", "content": "All quiet tonight."}]
-    at.session_state["chat_live"] = {"question": "Anything new?", "record": answered, "kept": True}
-
-    at.button(key="k4b_chat_bubble").click().run()
-
-    assert not at.exception
-    assert [m.value for m in at.markdown if m.value == "All quiet tonight."] == ["All quiet tonight."]
-    assert not any(c.value == "Stopped" for c in at.caption)
-    assert any("Answered by glm" in c.value for c in at.caption)
-    assert len(at.session_state["chat_messages"]) == 2
-    assert "chat_live" not in at.session_state
-
-
-def test_keeping_an_exchange_makes_no_streamlit_call_and_happens_once():
-    from chat import ui
-
-    live = {"question": "q", "record": {"role": "assistant", "content": "a"}, "kept": False}
-    transcript, messages = [], []
-
-    ui._keep(live, transcript, messages, live["record"], [
-        {"role": "user", "content": "q"}, {"role": "assistant", "content": "a"},
-    ])
-    ui._keep(live, transcript, messages, live["record"], [{"role": "user", "content": "again"}])
-
-    assert live["kept"]
-    assert transcript == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
-    assert messages == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    assert answer.progress().done
+    assert "chat_answer" not in at.session_state
+    assert at.session_state["chat_transcript"] == [] and at.session_state["chat_messages"] == []
 
 
 def test_an_overlong_question_is_refused_by_the_server(monkeypatch):
@@ -1563,6 +1732,7 @@ def test_an_overlong_question_is_refused_by_the_server(monkeypatch):
     assert not at.exception
     assert any("under 2000 characters" in w.value for w in at.warning)
     assert router.offered == []
+    assert "chat_answer" not in at.session_state
 
 
 def test_a_window_inside_one_release_has_no_stack_changes_link():

@@ -1206,12 +1206,16 @@ browser remembers the size, and a double-click on any of them restores the
 default. A table wider than the window scrolls sideways inside it. Until an
 answer's first words arrive, three animated dots stand in its place.
 
-While an answer is being written, a **Stop** pill floats over the bottom of the
+While an answer is being written, a **Stop** button stays at the bottom of the
 conversation. It stops the answer at once, even while the model is still
-thinking, and so do Escape in the window and sending another question. Whatever
-was written by then stays in the conversation, marked as stopped, and the model
-is told about it, so a follow-up can build on it. An answer that a click on the
-page interrupts is kept the same way.
+thinking, and so do Escape and sending another question. Whatever was written by
+then stays in the conversation, marked as stopped, and the model is told about
+it, so a follow-up can build on it.
+
+An answer is written on a thread of its own, which the window shows a few times
+a second, so the page stays usable while it is written: using the page neither
+interrupts the answer nor reruns anything but the page itself, and a stop
+redraws the chat window alone.
 
 The model answers through read-only tools, never from memory:
 
