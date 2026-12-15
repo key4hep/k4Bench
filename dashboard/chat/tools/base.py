@@ -76,13 +76,9 @@ class Context:
     """One question's access to the store, the dashboard and its SQL tables,
     with the checks every tool makes of its arguments."""
 
-    def __init__(
-        self, store: StoreAccess, *, dashboard_url: str,
-        view: Callable[[], dict | None] = lambda: None,
-    ):
+    def __init__(self, store: StoreAccess, *, dashboard_url: str):
         self.store = store
         self.dashboard_url = dashboard_url
-        self.view = view
         self._db: QueryDB | None = None
 
     def close(self) -> None:

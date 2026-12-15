@@ -26,30 +26,13 @@ import json
 
 from chat.query import QueryError
 from chat.tools import blame, files, nightly, sql, stacks
-from chat.tools.base import MAX_RESULT_CHARS, Context, StoreAccess, Tool, ToolError, obj
+from chat.tools.base import MAX_RESULT_CHARS, Context, StoreAccess, Tool, ToolError
 
 __all__ = ["MAX_RESULT_CHARS", "TOOLS", "StoreAccess", "Tool", "ToolError", "Toolbox"]
 
 
-def get_current_view(ctx: Context) -> dict:
-    view = ctx.view()
-    if not view:
-        return {"view": None, "note": "The viewer has no dashboard page open yet."}
-    return {"view": view}
-
-
-CURRENT_VIEW = Tool(
-    "get_current_view",
-    "What the viewer currently has open on the dashboard: page, section, detector, "
-    "platform, sample, release, run, trend window and URL parameters. Call it when the "
-    "question refers to 'this', 'here' or what they are looking at.",
-    obj({}), lambda a: "Looking at your current view",
-    get_current_view,
-)
-
 #: Every tool, in the order the model is offered them.
 TOOLS: tuple[Tool, ...] = (
-    CURRENT_VIEW,
     nightly.LIST_REPORT_NIGHTS,
     nightly.NIGHT_SUMMARY,
     nightly.REGRESSIONS,

@@ -1221,7 +1221,6 @@ The model answers through read-only tools, never from memory:
 
 | Tool | Reads |
 | --- | --- |
-| `get_current_view` | the page, section, detector, platform, sample, release, run, trend window and URL parameters the viewer has open |
 | `list_report_nights`, `get_night_summary` | the nightly reports |
 | `get_regressions` | flagged metrics with their change windows, history, and region or component deltas |
 | `get_metric_history` | one metric across the last nights' reports, one series per platform, since each platform has its own baseline |
@@ -1276,7 +1275,10 @@ say when it uses values that were not judged.
 The tools read through the pages' own caches and reuse the pages' own rules for
 reading the data, so the chat never sees different data from the page beside
 it, or reads it differently. Each page records what it drew once it has drawn
-it, and every question carries that view as data. Of the URL's parameters, only
+it, and every question carries the view it was asked from as data: the page,
+section, detector, platform, sample, release, run, trend window and URL
+parameters. Earlier questions keep theirs, so after the viewer moves to another
+page the model can tell which answers were about which page. Of the URL's parameters, only
 those of the section on screen reach the model (a section's parameters stay in
 the URL after the viewer moves on, e.g. a regression pinned on Stack Changes),
 and only as single values, never as free text. Each

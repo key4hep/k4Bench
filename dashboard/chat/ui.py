@@ -474,15 +474,15 @@ def _ask_now(config: Config, chat: ChatConfig, question: str) -> None:
     _, messages = _conversation()
     router = _router(chat.url, chat.api_key, chat.models)
     toolbox = Toolbox(
-        DashboardStore(config.data_url, config.cache_dir),
-        dashboard_url=config.dashboard_url, view=lambda: view.as_dict() if view else None,
+        DashboardStore(config.data_url, config.cache_dir), dashboard_url=config.dashboard_url,
     )
-    system = system_prompt(view.as_dict() if view else None)
     history = compact_history(messages)
     # In the session before it starts: storing it is where a page interaction
     # can end this run, which must not leave an answer nobody can stop.
-    answer = st.session_state[_ANSWER] = Answer(question)
-    answer.start(router, toolbox, system, history)
+    answer = st.session_state[_ANSWER] = Answer(
+        question, view=view.as_dict() if view else None,
+    )
+    answer.start(router, toolbox, system_prompt(), history)
 
 
 @st.fragment(run_every=LIVE_REFRESH)
