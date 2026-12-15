@@ -106,6 +106,10 @@ DOWN, BUSY, REJECTED = "down", "busy", "rejected"
 _REQUEST_STATUSES = frozenset({400, 413, 422})
 
 
+class _Cancelled(Exception):
+    """The caller stopped wanting the reply."""
+
+
 class _CallFailed(Exception):
     def __init__(self, reason: str, *, kind: str = DOWN):
         super().__init__(reason)
@@ -223,19 +227,26 @@ class ModelRouter:
 
     def complete(
         self, messages: list[dict], tools: list[dict] | None = None, *,
-        tool_choice: str = "auto",
+        tool_choice: str = "auto", cancelled: threading.Event | None = None,
     ) -> Iterator[ModelSelected | TextDelta | ModelFailed | Completed]:
         """Stream one completion from the best model that answers, ending with
-        :class:`Completed`. Raises :class:`NoModelAvailable` when none did."""
+        :class:`Completed`. Raises :class:`NoModelAvailable` when none did.
+
+        Once *cancelled* is set the completion ends, with no :class:`Completed`,
+        as soon as the stream sends anything, a heartbeat included, or falls
+        silent for :data:`READ_TIMEOUT`; how it ends is no judgment on the
+        model, which another viewer may be waiting for."""
         last: _CallFailed | None = None
         kinds: set[str] = set()
         for model in self.ranked():
+            if cancelled is not None and cancelled.is_set():
+                return
             yield ModelSelected(model)
             text: list[str] = []
             calls: dict[int, dict] = {}
             finish = None
             try:
-                for kind, payload in self._stream(model, messages, tools, tool_choice):
+                for kind, payload in self._stream(model, messages, tools, tool_choice, cancelled):
                     if kind == "text":
                         text.append(payload)
                         yield TextDelta(payload)
@@ -253,7 +264,11 @@ class ModelRouter:
                     raise _CallFailed("empty reply")
                 if any(not c["name"] for c in calls.values()):
                     raise _CallFailed("tool call without a name")
+            except _Cancelled:
+                return
             except _CallFailed as exc:
+                if cancelled is not None and cancelled.is_set():
+                    return
                 self._failed(model, exc)
                 last = exc
                 kinds.add(exc.kind)
@@ -275,6 +290,7 @@ class ModelRouter:
 
     def _stream(
         self, model: str, messages: list[dict], tools: list[dict] | None, tool_choice: str,
+        cancelled: threading.Event | None = None,
     ) -> Iterator[tuple[str, object]]:
         body: dict = {"model": model, "messages": messages, "max_tokens": MAX_TOKENS, "stream": True}
         if tools:
@@ -302,6 +318,10 @@ class ModelRouter:
             finished = False
             try:
                 for line in resp.iter_lines(decode_unicode=True):
+                    # Every line, heartbeats and reasoning too: a cancelled
+                    # stream that only ever sends those must still end.
+                    if cancelled is not None and cancelled.is_set():
+                        raise _Cancelled
                     if not line:
                         continue
                     data = line[5:].strip() if line.startswith("data:") else line.strip()
@@ -354,6 +374,7 @@ def _error_kind(error: object) -> str:
 
 def in_background(
     events: Iterator[_T], wait: Callable[[], None], poll: float = POLL_INTERVAL,
+    stop: threading.Event | None = None,
 ) -> Iterator[_T]:
     """*events*, produced on a thread of their own, with *wait* called whenever
     none has arrived for *poll* seconds.
@@ -361,12 +382,14 @@ def in_background(
     A model can think for many seconds before its first word, and whatever
     reads its stream blocks all that time. Here a thread of its own blocks, and
     the caller's thread keeps calling *wait*: for the chat window, a point where
-    Streamlit can stop the answer. Closing this iterator, as a stop does, tells
-    the producer to stop too: it closes the stream at its next event, or once
-    the model has been silent for :data:`READ_TIMEOUT` seconds.
+    Streamlit can stop the answer. Closing this iterator, as a stop does, sets
+    *stop*, and the producer then ends at its next event; pass the same event
+    to :meth:`ModelRouter.complete` as *cancelled*, and the model's stream ends
+    at its next line, or once the model has been silent for
+    :data:`READ_TIMEOUT` seconds, without counting against the model.
     """
     channel: queue.SimpleQueue = queue.SimpleQueue()
-    stop = threading.Event()
+    stop = stop if stop is not None else threading.Event()
 
     def produce() -> None:
         try:

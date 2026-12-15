@@ -488,7 +488,10 @@ class _Interruptible:
     router: ModelRouter
 
     def complete(self, *args, **kwargs):
-        return in_background(self.router.complete(*args, **kwargs), _checkpoint)
+        stop = threading.Event()
+        return in_background(
+            self.router.complete(*args, **kwargs, cancelled=stop), _checkpoint, stop=stop,
+        )
 
 
 def _answer(config: Config, chat: ChatConfig, question: str, stop_slot) -> None:

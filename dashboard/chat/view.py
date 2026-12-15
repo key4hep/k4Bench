@@ -16,8 +16,8 @@ The URL keeps a parameter after its section is left: those a section writes
 itself stay until that section clears them, and a widget's bound parameter
 stays until the end of the first run that does not draw the widget. So the
 parameters are read when the chat asks, not when the page records its view,
-and only those of the section on screen (:data:`SECTION_PARAMS`) or of a
-widget bound to the URL reach the model.
+and only those of the section and view on screen (:data:`SECTION_PARAMS`,
+:data:`VIEW_PARAMS`) or of a widget bound to the URL reach the model.
 """
 
 from __future__ import annotations
@@ -54,11 +54,21 @@ _OWN_KEYS = ("chat_", "k4b_chat")
 #: ``2026-07-04..2026-07-04@2026-07-02..2026-07-03``), or for ``view`` a few
 #: plain words ("Nightly Report"). Free text never reaches the prompt.
 SECTION_PARAMS: dict[str, frozenset[str]] = {
-    "Overview": frozenset({"view", "report", "tmetric", "mmetric", "smetric"}),
+    "Overview": frozenset({"view"}),
     "Regressions": frozenset({"report", "window"}),
     "Stack Changes": frozenset({
         PARAM_FROM, PARAM_TO, PARAM_REG_DETECTOR, PARAM_REG_SAMPLE, PARAM_REG_CONFIG,
         PARAM_REG_METRIC, PARAM_REG_REGION, PARAM_REG_ONSET, PARAM_REG_ALL,
+    }),
+}
+#: Sections with views of their own, by the parameter naming the view: each
+#: view's own parameters, which stay in the URL when another view is chosen.
+VIEW_PARAMS: dict[str, tuple[str, dict[str, frozenset[str]]]] = {
+    "Overview": ("view", {
+        "Performance Trends": frozenset({"tmetric", "mmetric", "smetric"}),
+        "Performance Landscape": frozenset({"tmetric", "mmetric"}),
+        "Regression Status": frozenset({"report"}),
+        "Nightly Report": frozenset({"report"}),
     }),
 }
 _TOKEN = re.compile(r"^[\w.:+\-/@]{1,64}$")
@@ -87,9 +97,13 @@ class DashboardView:
 def safe_query(
     params: dict[str, str], section: str | None, widget_keys: Collection[str] = (),
 ) -> dict[str, str]:
-    """The query parameters fit to show the model (see :data:`SECTION_PARAMS`);
-    the section itself (``tab``) is recorded separately."""
+    """The query parameters fit to show the model (see :data:`SECTION_PARAMS`
+    and :data:`VIEW_PARAMS`); the section itself (``tab``) is recorded
+    separately."""
     own = SECTION_PARAMS.get(section or "", frozenset())
+    if section in VIEW_PARAMS:
+        view_param, views = VIEW_PARAMS[section]
+        own = own | views.get(params.get(view_param), frozenset())
     out = {}
     for name, value in params.items():
         if not isinstance(value, str) or not (name in own or name in widget_keys):
