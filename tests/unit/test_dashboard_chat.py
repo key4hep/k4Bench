@@ -444,8 +444,12 @@ def test_a_cancelled_completion_ends_on_any_line_and_never_marks_the_model_down(
     assert router.status() == {"best": "up", "next": "up"}
 
 
-def test_a_cancelled_turn_starts_no_further_lookup_and_ends_without_an_answer():
+@pytest.mark.parametrize("stop_at, ran", [(ToolStarted, 0), (ToolFinished, 1)])
+def test_a_cancelled_turn_runs_no_further_lookup_and_ends_without_an_answer(stop_at, ran):
     tools, _ = _tools()
+    runs = []
+    run = tools.run
+    tools.run = lambda *a: runs.append(a) or run(*a)
     cancelled = threading.Event()
     router = _ScriptedRouter([
         Completed("m", "", (ToolCall("c1", "get_night_summary", '{"suite": "sim"}'),
@@ -454,10 +458,11 @@ def test_a_cancelled_turn_starts_no_further_lookup_and_ends_without_an_answer():
     events = []
     for event in run_turn(router, tools, "system", [], "q", cancelled=cancelled):
         events.append(event)
-        if isinstance(event, ToolFinished):
+        if isinstance(event, stop_at):
             cancelled.set()
 
-    assert [type(e).__name__ for e in events] == ["ModelSelected", "ToolStarted", "ToolFinished"]
+    assert len(runs) == ran
+    assert not any(isinstance(e, TurnFinished) for e in events)
 
 
 # ── answering on a thread of its own ─────────────────────────────────────────
@@ -520,6 +525,55 @@ def test_an_answer_stopped_before_its_first_word_says_so():
     record, messages = answer.take()
     assert record["content"] == STOPPED_EMPTY and record["notes"] == []
     assert messages[-1] == {"role": "assistant", "content": STOPPED_NOTE}
+
+
+def test_a_stop_after_the_answer_finished_leaves_it_as_it_was_answered():
+    from chat.answering import Answer
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    tools, _ = _tools()
+    closing, close = threading.Event(), threading.Event()
+    tools.close = lambda: closing.set() or close.wait(5)
+    answer = Answer("Anything new?").start(router, tools, "system", [])
+    assert closing.wait(5)
+
+    answer.stop()
+    close.set()
+
+    record, messages = answer.take()
+    assert record["content"] == "All quiet tonight." and record["model"] == "glm"
+    assert record["notes"] == []
+    assert messages[-1] == {"role": "assistant", "content": "All quiet tonight."}
+
+
+def test_an_answer_is_over_even_when_its_cleanup_fails():
+    from chat.answering import Answer
+
+    def fail():
+        raise OSError("cannot close")
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    tools, _ = _tools()
+    tools.close = fail
+
+    answer = _over(Answer("Anything new?").start(router, tools, "system", []))
+
+    assert answer.take()[0]["content"] == "All quiet tonight."
+
+
+def test_an_answer_whose_thread_cannot_start_is_over_and_says_so(monkeypatch):
+    from chat.answering import Answer
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    tools, _ = _tools()
+
+    answer = Answer("Anything new?").start(_ScriptedRouter([]), tools, "system", [])
+
+    assert answer.progress().done
+    assert "Something went wrong" in answer.take()[0]["content"]
 
 
 def test_an_answer_that_fails_says_so_and_adds_nothing_to_the_conversation():
@@ -1543,6 +1597,62 @@ def test_stop_ends_the_answer_as_far_as_it_got_and_keeps_it_in_the_conversation(
         {"role": "assistant", "content": "Thinking about\n\n[The viewer stopped this answer here.]"},
     ]
     assert "chat_answer" not in at.session_state
+
+
+def test_an_answer_is_in_the_session_before_it_starts(monkeypatch):
+    # Storing it is where a page interaction can end the run: an answer started
+    # first would go on with nothing left to stop it by.
+    import streamlit as st
+
+    from chat.answering import Answer
+
+    stored = []
+    monkeypatch.setattr(
+        Answer, "start", lambda self, *a: stored.append(st.session_state.get("chat_answer") is self),
+    )
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+
+    at.chat_input[0].set_value("Anything new?").run()
+
+    assert not at.exception
+    assert stored == [True]
+
+
+def test_a_lookup_still_running_is_shown_as_running(monkeypatch):
+    from chat.answering import Answer
+
+    answer = Answer("Anything new?")
+    answer._apply(ToolFinished("c1", "get_night_summary", "Reading the night", True))
+    answer._apply(ToolStarted("c2", "load_table", "Loading verdicts"))
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+    at.session_state["chat_answer"] = answer
+
+    at.run()
+
+    assert not at.exception
+    assert [(s.label, s.state) for s in at.status] == [("Loading verdicts…", "running")]
+    assert any("Reading the night" in m.value for m in at.status[0].markdown)
+
+
+def test_an_answer_finished_in_its_fragment_reports_itself_to_be_moved(monkeypatch):
+    from chat import ui
+    from chat.answering import Answer
+
+    reports = []
+    monkeypatch.setattr(ui, "_shown", lambda **kw: reports.append(kw["on_shown_change"]))
+    monkeypatch.setattr(Answer, "start", Answer._run)  # over before the fragment draws it
+    at = _chat(monkeypatch, _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")]))
+
+    at.chat_input[0].set_value("Anything new?").run()
+
+    assert not at.exception
+    assert any(m.value == "All quiet tonight." for m in at.markdown)
+    assert reports == [ui._rerun_window]
+
+    at.run()
+
+    assert len(reports) == 1 and "chat_answer" not in at.session_state
+    assert [m.value for m in at.markdown].count("All quiet tonight.") == 1
 
 
 def test_a_new_question_stops_the_answer_being_written_and_is_answered(monkeypatch):

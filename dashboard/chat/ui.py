@@ -27,11 +27,11 @@ question stops it as well. A stopped answer stays in the conversation as far as
 it got, marked as stopped. Nothing reruns the page, and nothing the page does
 interrupts an answer.
 
-Once an answer is over, the window's next run moves it into the conversation,
-and the redrawing fragment is gone with it. Until then that fragment shows the
-answer as the conversation will, and goes on redrawing: Streamlit gives a
-fragment no way to end its own timer, and a fragment cannot rerun the window it
-is in, which only a widget's callback can (Stop's does).
+Once an answer is over, a run of the window moves it into the conversation and
+drops the redrawing fragment, and its timer with it, so an idle window sends
+nothing. Only a widget's callback can ask for that run from inside the fragment:
+Stop's does, and an answer that ends by itself is drawn with a component
+(:data:`_shown`) that reports back as soon as it is on screen.
 
 The model router (which models are down) and the rate limiter are process-wide
 state of their own, not Streamlit caches: the sidebar's "Refresh Data" clears
@@ -290,6 +290,11 @@ _JS = """
 """
 
 
+#: Draws nothing, and triggers ``shown`` as soon as it is on screen: the event
+#: whose callback moves a finished answer into the conversation.
+_shown = st.components.v2.component("k4b_chat_shown", js="""
+export default function ({ setTriggerValue }) { setTriggerValue("shown", true); }
+""")
 
 _SHARED_LOCK = threading.Lock()
 _ROUTERS: dict[tuple, ModelRouter] = {}
@@ -452,28 +457,32 @@ def _ask_now(config: Config, chat: ChatConfig, question: str) -> None:
 
     view = current_view()
     _, messages = _conversation()
-    st.session_state[_ANSWER] = Answer(question).start(
-        _router(chat.url, chat.api_key, chat.models),
-        Toolbox(
-            DashboardStore(config.data_url, config.cache_dir),
-            dashboard_url=config.dashboard_url, view=lambda: view.as_dict() if view else None,
-        ),
-        system_prompt(view.as_dict() if view else None),
-        compact_history(messages),
+    router = _router(chat.url, chat.api_key, chat.models)
+    toolbox = Toolbox(
+        DashboardStore(config.data_url, config.cache_dir),
+        dashboard_url=config.dashboard_url, view=lambda: view.as_dict() if view else None,
     )
+    system = system_prompt(view.as_dict() if view else None)
+    history = compact_history(messages)
+    # In the session before it starts: storing it is where a page interaction
+    # can end this run, which must not leave an answer nobody can stop.
+    answer = st.session_state[_ANSWER] = Answer(question)
+    answer.start(router, toolbox, system, history)
 
 
 @st.fragment(run_every=LIVE_REFRESH)
 def _live_answer() -> None:
-    """The answer being written, redrawn every :data:`LIVE_REFRESH` seconds;
-    once it is over, as the conversation will show it (see the module
-    docstring)."""
+    """The answer being written, redrawn every :data:`LIVE_REFRESH` seconds
+    until it is over and the window moves it into the conversation (see the
+    module docstring)."""
     answer = st.session_state.get(_ANSWER)
     if answer is None:
         return
     progress = answer.progress()
     if progress.done:
         _show(progress.record)
+        with st.container(key="k4b_chat_quiet"):
+            _shown(key="k4b_chat_shown", on_shown_change=_rerun_window)
         return
     record = progress.record
     with st.container(key="k4b_chat_quiet"):
@@ -483,9 +492,10 @@ def _live_answer() -> None:
         if lookups or progress.working:
             label = (progress.working + "…" if progress.working
                      else f"{len(lookups)} data lookup{'s' if len(lookups) != 1 else ''}")
-            with st.status(label, state="running" if progress.working else "complete"):
-                for icon, text in lookups:
-                    st.write(f"{icon} {text}")
+            # Not as a context manager, which marks it complete on leaving it.
+            status = st.status(label, state="running" if progress.working else "complete")
+            for icon, text in lookups:
+                status.write(f"{icon} {text}")
         if record["content"]:
             st.markdown(record["content"] + " ▌")
         else:
@@ -499,9 +509,13 @@ def _live_answer() -> None:
 
 
 def _stop(answer: Answer) -> None:
-    """Stop *answer* and rerun the window, which moves it into the conversation
-    and drops the fragment redrawing it."""
     answer.stop()
+    _rerun_window()
+
+
+def _rerun_window() -> None:
+    """A widget's callback: run the window, which moves an answer that is over
+    into the conversation and drops the fragment redrawing it."""
     st.rerun(scope=_WINDOW)
 
 

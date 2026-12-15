@@ -31,6 +31,7 @@ _log = logging.getLogger(__name__)
 STOPPED_NOTE = "[The viewer stopped this answer here.]"
 #: Shown for an answer stopped before its first word.
 STOPPED_EMPTY = "*Stopped before any answer was written.*"
+_FAILED = "Something went wrong while answering. Please try again."
 
 
 @dataclass(frozen=True)
@@ -63,11 +64,18 @@ class Answer:
         self, router: ModelRouter, toolbox: Toolbox, system: str, history: list[dict],
     ) -> Answer:
         """Answer the question given the earlier *history*, on a thread of its
-        own; *toolbox* is closed once it is over."""
-        threading.Thread(
+        own; *toolbox* is closed once it is over. An answer whose thread
+        cannot start is over at once, saying so."""
+        thread = threading.Thread(
             target=self._run, args=(router, toolbox, system, history),
             name="k4b-chat-answer", daemon=True,
-        ).start()
+        )
+        try:
+            thread.start()
+        except RuntimeError:  # the process is out of threads
+            _log.exception("chat: could not start an answer")
+            self._fail(_FAILED)
+            toolbox.close()
         return self
 
     def progress(self) -> Progress:
@@ -128,13 +136,19 @@ class Answer:
             )
         except Exception:  # noqa: BLE001 - the window must survive anything a turn throws
             _log.exception("chat: turn failed")
-            self._fail("Something went wrong while answering. Please try again.")
+            self._fail(_FAILED)
         finally:
-            toolbox.close()
+            # Over before the cleanup, which must not hold it up or undo it.
             with self._lock:
                 self._done = True
+            try:
+                toolbox.close()
+            except Exception:  # noqa: BLE001 - the answer stands without it
+                _log.exception("chat: closing an answer's tables failed")
 
     def _apply(self, event) -> None:
+        """Take in one event of the turn, under the lock. The last one makes
+        the answer over in the same step, so a late stop finds it finished."""
         record = self._record
         if isinstance(event, ModelSelected):
             record["content"] = ""
@@ -154,8 +168,10 @@ class Answer:
             record["model"] = event.model
             self._messages = event.messages
             self._working = None
+            self._done = True
 
     def _fail(self, content: str, note: str | None = None) -> None:
+        """Make it over, saying why there is no answer."""
         with self._lock:
             if self._done:
                 return
@@ -163,3 +179,4 @@ class Answer:
             if note:
                 self._record["notes"].append(note)
             self._working = None
+            self._done = True

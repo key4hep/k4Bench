@@ -87,7 +87,7 @@ def run_turn(
     Raises :class:`chat.llm.NoModelAvailable` when no model answers.
 
     Once *cancelled* is set, the model's stream ends at its next line (see
-    :meth:`chat.llm.ModelRouter.complete`) and no further lookup starts: the
+    :meth:`chat.llm.ModelRouter.complete`) and no further lookup runs: the
     turn ends without :class:`TurnFinished`."""
     turn: list[dict] = [{"role": "user", "content": question}]
     calls_made, chars_read = 0, 0
@@ -133,9 +133,11 @@ def run_turn(
             if spent:
                 turn.append({"role": "tool", "tool_call_id": call_id, "content": _SPENT})
                 continue
+            yield ToolStarted(call_id, call.name, label)
+            # Checked after the yield, during which the viewer can stop: a
+            # lookup can download many runs.
             if cancelled is not None and cancelled.is_set():
                 return
-            yield ToolStarted(call_id, call.name, label)
             result, ok = toolbox.run(call.name, call.arguments)
             result = _clip(result, MAX_TOOL_CHARS - chars_read)
             calls_made += 1
