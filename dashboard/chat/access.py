@@ -67,8 +67,9 @@ SSO_CALLBACK_PATH = "/sso/callback"
 #: CERN's OpenID Connect provider.
 CERN_OIDC_METADATA = "https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration"
 
-#: What a code minted for a signed-in person stands for: this, then their
-#: CERN identity (the ID token's ``sub``).
+#: What a code minted for a signed-in person stands for: this, then when their
+#: sign-in stops holding (whole Unix seconds), a colon, and their CERN identity
+#: (the ID token's ``sub``).
 SSO_PREFIX = "sso:"
 
 #: The channel the popup tells the dashboard's tabs it is done on.
@@ -179,12 +180,20 @@ def verify_identity(secret: str, value: object) -> tuple[str, float] | None:
     return sub, signed_at.timestamp() + IDENTITY_LIFETIME
 
 
-def signed_in(identity: str | None) -> str | None:
-    """The CERN identity a redeemed code stands for, or ``None`` when it
-    stands for none (unknown, or an intranet code)."""
+def sign_in_code(sub: str, until: float) -> str:
+    """A code standing for *sub* signed in until *until* (a Unix time)."""
+    return CODES.mint(f"{SSO_PREFIX}{int(until)}:{sub}")
+
+
+def signed_in(identity: str | None) -> tuple[str, float] | None:
+    """The CERN identity a redeemed code stands for, and until when (a Unix
+    time); ``None`` when it stands for none (unknown, or an intranet code)."""
     if identity is None or not identity.startswith(SSO_PREFIX):
         return None
-    return identity[len(SSO_PREFIX):] or None
+    until, _, sub = identity[len(SSO_PREFIX):].partition(":")
+    if not until.isdigit() or not sub:
+        return None
+    return sub, float(until)
 
 
 def _tab(value: object) -> str:
@@ -213,9 +222,9 @@ channel.close();
     return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
-def _signed_in_page(tab: str, sub: str):
+def _signed_in_page(tab: str, sub: str, until: float):
     return _popup_page(
-        {"type": "done", "tab": tab, "code": CODES.mint(SSO_PREFIX + sub)},
+        {"type": "done", "tab": tab, "code": sign_in_code(sub, until)},
         "Signed in. You can close this window.", close=True,
     )
 
@@ -252,7 +261,7 @@ def sso_app(sso: SsoConfig):
         tab = _tab(request.query_params.get("tab"))
         signed = verify_identity(sso.cookie_secret, request.cookies.get(IDENTITY_COOKIE))
         if signed is not None:
-            return _signed_in_page(tab, signed[0])
+            return _signed_in_page(tab, *signed)
         request.session["tab"] = tab
         try:
             return await oauth.cern.authorize_redirect(request, sso.redirect_uri)
@@ -273,7 +282,7 @@ def sso_app(sso: SsoConfig):
         if not isinstance(sub, str) or not sub:
             _log.warning("chat: CERN sign-in returned no identity")
             return _failed_page(tab)
-        response = _signed_in_page(tab, sub)
+        response = _signed_in_page(tab, sub, time.time() + IDENTITY_LIFETIME)
         response.set_cookie(
             IDENTITY_COOKIE, sign_identity(sso.cookie_secret, sub), max_age=IDENTITY_LIFETIME,
             path="/", secure=sso.secure, httponly=True, samesite="lax",

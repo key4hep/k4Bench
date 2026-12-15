@@ -4,6 +4,7 @@ the intranet path that mints them only for what the intranet route forwarded."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -15,6 +16,8 @@ pytest.importorskip("starlette")
 _DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 if str(_DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(_DASHBOARD_DIR))
+
+import time  # noqa: E402
 
 from starlette.requests import Request  # noqa: E402
 
@@ -162,16 +165,22 @@ def test_the_routes_send_the_mark_only_through_the_intranet_route():
 
 _SECRET = "s" * 40
 
+#: The cookie is signed with itsdangerous, a dashboard requirement that CI's
+#: Key4hep environment does not have.
+needs_itsdangerous = pytest.mark.skipif(
+    importlib.util.find_spec("itsdangerous") is None, reason="itsdangerous is not installed",
+)
 
+
+@needs_itsdangerous
 def test_an_identity_cookie_names_who_signed_in_and_until_when():
-    import time
-
     sub, until = access.verify_identity(_SECRET, access.sign_identity(_SECRET, "jdoe"))
 
     assert sub == "jdoe"
     assert abs(until - (time.time() + access.IDENTITY_LIFETIME)) < 5
 
 
+@needs_itsdangerous
 @pytest.mark.parametrize("value", [None, "", 42, "not-a-cookie", "signed with another secret"])
 def test_a_cookie_that_does_not_verify_names_nobody(value):
     if value == "signed with another secret":
@@ -179,6 +188,7 @@ def test_a_cookie_that_does_not_verify_names_nobody(value):
     assert access.verify_identity(_SECRET, value) is None
 
 
+@needs_itsdangerous
 def test_a_tampered_cookie_names_nobody():
     value = access.sign_identity(_SECRET, "jdoe")
     tampered = value[:-2] + ("AA" if value[-2:] != "AA" else "BB")
@@ -186,6 +196,7 @@ def test_a_tampered_cookie_names_nobody():
     assert access.verify_identity(_SECRET, tampered) is None
 
 
+@needs_itsdangerous
 def test_an_old_cookie_names_nobody(monkeypatch):
     value = access.sign_identity(_SECRET, "jdoe")
     monkeypatch.setattr(access, "IDENTITY_LIFETIME", -1)
@@ -194,10 +205,18 @@ def test_an_old_cookie_names_nobody(monkeypatch):
 
 
 @pytest.mark.parametrize(("identity", "expected"), [
-    ("sso:jdoe", "jdoe"), ("sso:", None), (INTRANET, None), (None, None), ("jdoe", None),
+    ("sso:1700000000:jdoe", ("jdoe", 1700000000.0)),
+    ("sso:1700000000:a:b", ("a:b", 1700000000.0)),
+    ("sso:1700000000:", None), ("sso:soon:jdoe", None), ("sso:jdoe", None), ("sso:", None),
+    (INTRANET, None), (None, None), ("jdoe", None),
 ])
 def test_only_a_sign_in_code_names_someone(identity, expected):
     assert access.signed_in(identity) == expected
+
+
+def test_a_sign_in_code_names_who_and_until_when(codes):
+    assert access.signed_in(codes.redeem(access.sign_in_code("jdoe", 1700000000.5))) == (
+        "jdoe", 1700000000.0)
 
 
 # ── the sign-in routes ───────────────────────────────────────────────────────
@@ -329,7 +348,9 @@ def test_a_finished_sign_in_posts_a_code_for_the_tab_and_sets_the_cookie(cern, c
     assert back.headers["cache-control"] == "no-store"
     message = _message(back)
     assert message["type"] == "done" and message["tab"] == "abc"
-    assert access.signed_in(codes.redeem(message["code"])) == "jdoe"
+    sub, until = access.signed_in(codes.redeem(message["code"]))
+    assert sub == "jdoe"
+    assert abs(until - (time.time() + access.IDENTITY_LIFETIME)) < 5
     assert "window.close();" in back.text
     value, attributes = _cookies(back)[access.IDENTITY_COOKIE]
     assert access.verify_identity(_SECRET, value)[0] == "jdoe"
@@ -392,7 +413,9 @@ def test_a_browser_already_signed_in_skips_cerns_sign_in(cern, codes):
     assert cern.redirect_uris == []
     message = _message(response)
     assert message["type"] == "done" and message["tab"] == "abc"
-    assert access.signed_in(codes.redeem(message["code"])) == "jdoe"
+    # Signed in as long as the cookie holds, not afresh.
+    assert access.signed_in(codes.redeem(message["code"])) == (
+        "jdoe", float(int(access.verify_identity(_SECRET, cookie["cookie"].split("=", 1)[1])[1])))
     assert access.IDENTITY_COOKIE not in _cookies(response)
 
 

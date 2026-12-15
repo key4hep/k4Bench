@@ -1478,10 +1478,13 @@ def test_the_sign_in_comes_with_the_chat_and_its_callback_on_this_dashboard(chat
     assert "cs" not in repr(sso) and "c" * 48 not in repr(sso)
 
 
-def test_the_sign_in_defaults_to_the_production_url(chat_env):
+@pytest.mark.parametrize("url", [None, "", "  "])
+def test_the_sign_in_defaults_to_the_production_url(chat_env, url):
     from config import DEFAULT_DASHBOARD_URL, SsoConfig
 
     _sso_env(chat_env)
+    if url is not None:
+        chat_env.setenv("K4BENCH_DASHBOARD_URL", url)
 
     assert SsoConfig.from_env().redirect_uri == f"{DEFAULT_DASHBOARD_URL}/sso/callback"
 
@@ -1569,6 +1572,15 @@ def _probes(monkeypatch):
 
 
 _COOKIE_SECRET = "s" * 40
+
+
+def _sign_in(codes, sub="jdoe", until=None):
+    """A code for *sub* signed in until *until* (a day from now by default),
+    as the popup posts it."""
+    from chat.access import SSO_PREFIX
+
+    until = time.time() + 86400 if until is None else until
+    return codes.mint(f"{SSO_PREFIX}{int(until)}:{sub}")
 
 
 def _window_app(chat_enabled: bool, sso: bool):
@@ -1902,11 +1914,9 @@ def test_inside_cern_there_is_no_sign_in(_sign_ins):
 
 def test_a_finished_sign_in_opens_the_chat_and_names_who_asks(monkeypatch, _sign_ins, _codes, caplog):
     from chat import ui
-    from chat.access import SSO_PREFIX
-
     at = _window(side="outside", sso=True)
     at.button(key="k4b_chat_bubble").click().run()
-    _sign_ins.outcomes.append(("signed_in", _codes.mint(SSO_PREFIX + "jdoe")))
+    _sign_ins.outcomes.append(("signed_in", _sign_in(_codes)))
     with caplog.at_level("INFO", logger="chat.ui"):
         at.run()
         at.run()
@@ -2084,7 +2094,6 @@ def test_a_question_held_for_a_probe_that_finds_the_session_outside_asks_for_a_s
 
 def test_a_question_refused_for_want_of_a_sign_in_is_asked_once_signed_in(monkeypatch, _sign_ins, _codes):
     from chat import ui
-    from chat.access import SSO_PREFIX
 
     router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
     monkeypatch.setattr(ui, "_router", lambda *a: router)
@@ -2093,7 +2102,7 @@ def test_a_question_refused_for_want_of_a_sign_in_is_asked_once_signed_in(monkey
     at = _window(side="outside", sso=True)
     at.button(key="k4b_chat_bubble").click().run()
     at.session_state["chat_pending"] = "Anything new?"
-    _sign_ins.outcomes.append(("signed_in", _codes.mint(SSO_PREFIX + "jdoe")))
+    _sign_ins.outcomes.append(("signed_in", _sign_in(_codes)))
     at.run()
     at.run()
     _answered(at)
@@ -2127,21 +2136,58 @@ def test_an_inconclusive_probe_is_retried_later_even_without_a_chat_to_open(monk
 
 
 def test_a_sign_in_lasts_as_long_as_its_cookie(monkeypatch, _sign_ins, _codes):
-    from chat.access import IDENTITY_LIFETIME, SSO_PREFIX
-
+    until = time.time() + 3600
     at = _window(side="outside", sso=True)
     at.button(key="k4b_chat_bubble").click().run()
-    _sign_ins.outcomes.append(("signed_in", _codes.mint(SSO_PREFIX + "jdoe")))
+    _sign_ins.outcomes.append(("signed_in", _sign_in(_codes, until=until)))
+    at.run()
     at.run()
 
-    assert abs(at.session_state["chat_user_until"] - (time.time() + IDENTITY_LIFETIME)) < 5
+    assert at.session_state["chat_user_until"] == float(int(until))
+    assert len(at.chat_input) == 1
 
     at.session_state["chat_user_until"] = time.time() - 1
+    at.run()
     at.run()
 
     assert not at.exception
     assert "chat_user" not in at.session_state
     assert not at.chat_input
+    # This card came by itself: no click opened a popup.
+    assert any("The button opens a small CERN sign-in window" in c.value for c in at.caption)
+
+
+def test_an_expired_sign_in_is_dropped_inside_cern_too(monkeypatch):
+    import streamlit
+
+    from chat import ui
+    from config import ChatConfig, SsoConfig
+
+    state = {"chat_side": "inside", "chat_side_at": time.monotonic(),
+             "chat_user": "jdoe", "chat_user_until": time.time() - 1}
+    monkeypatch.setattr(streamlit, "session_state", state)
+    monkeypatch.setattr(streamlit, "context", _Context())
+    sso = SsoConfig(client_id="dash", client_secret="cs", cookie_secret=_COOKIE_SECRET,
+                    dashboard_url="https://dash")
+    chat = ChatConfig(url="https://gw/v1", api_key="k", models=("m",),
+                      per_client_hourly=1, global_hourly=10, sso=sso)
+
+    assert ui._allowed(chat)
+    assert "chat_user" not in state
+    assert ui._client_id() == "10.0.0.1"
+
+
+def test_the_sign_in_card_says_a_window_opened_only_after_a_click(_sign_ins):
+    at = _window(side="outside", sso=True)
+    at.session_state["chat_open"] = True
+    at.run()
+
+    assert any("The button opens a small CERN sign-in window" in c.value for c in at.caption)
+
+    at.button(key="k4b_chat_sign_in").click().run()
+
+    assert not at.exception
+    assert any("A CERN sign-in window has opened" in c.value for c in at.caption)
 
 
 def test_a_session_found_inside_long_ago_is_probed_again(monkeypatch, _probes):

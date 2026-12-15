@@ -1375,7 +1375,7 @@ endpoint, via environment variables read by
 | `K4BENCH_CHAT_API_KEY` | *(unset)* | CERN AI Gateway key; the chat is shown only with one |
 | `K4BENCH_CHAT_MODELS` | `glm-5.3-flash-int4,qwen3.8-27b-fp16,qwen3.8-flash-next-int4` | the chat's models, best first |
 | `K4BENCH_CHAT_URL` | `https://aigw.cern.ch/v1` | the chat's OpenAI-compatible endpoint |
-| `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `300` | questions one client address may ask per hour |
+| `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `300` | questions one person signed in with CERN, else one client address, may ask per hour |
 | `K4BENCH_CHAT_GLOBAL_HOURLY` | `3000` | questions answered per hour across all clients |
 | `K4BENCH_CHAT_ENABLED` | `1` | `0` hides the chat whatever else is set |
 | `K4BENCH_CHAT_SSO_CLIENT_ID` | *(unset)* | the dashboard's client in the CERN Application Portal; with the next two, the CERN sign-in for viewers outside CERN |

@@ -51,7 +51,6 @@ import streamlit as st
 from chat.access import (
     CODES,
     IDENTITY_COOKIE,
-    IDENTITY_LIFETIME,
     INTRANET,
     INTRANET_PATH,
     SSO_CHANNEL,
@@ -105,6 +104,10 @@ _USER = "chat_user"
 _USER_UNTIL = "chat_user_until"
 #: Whether the last sign-in in the popup failed.
 _SIGN_IN_FAILED = "chat_sign_in_failed"
+#: Whether a click has opened the sign-in popup since the chat was last drawn:
+#: a sign-in card that appears by itself (a sign-in or an inside status that
+#: has run out) opened none.
+_POPUP_OPENED = "chat_popup_opened"
 _PENDING = "chat_pending"
 #: The :class:`chat.answering.Answer` being written, until it is in the conversation.
 _ANSWER = "chat_answer"
@@ -408,13 +411,15 @@ _sso = st.components.v2.component("k4b_chat_sso", js="""
 export default function ({ data, setTriggerValue }) {
   let tab = sessionStorage.getItem("k4b-chat-tab");
   if (!tab) {
-    tab = crypto.randomUUID().replaceAll("-", "");
+    // getRandomValues, unlike randomUUID, needs no secure context.
+    tab = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                     (b) => b.toString(16).padStart(2, "0")).join("");
     sessionStorage.setItem("k4b-chat-tab", tab);
   }
   const start = `${data.start}?tab=${encodeURIComponent(tab)}`;
   const onClick = (event) => {
     if (event.target instanceof Element
-        && event.target.closest(".st-key-k4b_chat_bubble, .st-key-k4b_chat_sign_in")) {
+        && event.target.closest(".st-key-k4b_chat_bubble button, .st-key-k4b_chat_sign_in button")) {
       window.open(start, "k4b-sso", "popup,width=520,height=640")?.focus();
     }
   };
@@ -496,6 +501,7 @@ def _chat_window(config: Config) -> None:
             return
         with st.container(key="k4b_chat_panel"):
             if allowed or rechecking:
+                st.session_state.pop(_POPUP_OPENED, None)
                 _panel(config)
             else:
                 _sign_in_panel()
@@ -529,9 +535,14 @@ def _sign_in_panel() -> None:
                   key="k4b_chat_sign_in", on_click=_sign_in_again, width="stretch")
         if st.session_state.get(_SIGN_IN_FAILED):
             st.warning("Signing in did not work. Please try again.", icon=":material/error:")
-        else:
+        elif st.session_state.get(_POPUP_OPENED):
             st.caption(
                 "A CERN sign-in window has opened. Already signed in to CERN? "
+                "It closes by itself."
+            )
+        else:
+            st.caption(
+                "The button opens a small CERN sign-in window. Already signed in to CERN? "
                 "It closes by itself."
             )
     st.caption("AI answers can be wrong, use with caution · Created by Joshua Falco Beirer")
@@ -590,6 +601,9 @@ def _set_open(value: bool) -> None:
     st.session_state[_OPEN] = value
     if not value:
         return
+    # Where the session may not ask, this click has opened the sign-in popup
+    # (:data:`_sso`); anywhere else the chat is drawn, which forgets it.
+    st.session_state[_POPUP_OPENED] = True
     _recheck_side()
     if _probe_due():
         st.session_state[_OPENED_WHILE_PROBING] = True
@@ -598,12 +612,12 @@ def _set_open(value: bool) -> None:
 
 
 def _recheck_side() -> None:
-    """Probe again when the last answer was inconclusive (a few times at
-    most) or found the session inside too long ago."""
+    """On opening the chat, probe again at once when the last answer was
+    inconclusive (a few times at most) or found the session inside too long ago."""
     side = st.session_state.get(_SIDE)
     if side == UNKNOWN and st.session_state.get(_INCONCLUSIVE, 0) < MAX_PROBES:
         st.session_state[_PROBING] = True
-    elif side == INSIDE and time.monotonic() - st.session_state.get(_SIDE_AT, 0.0) > INSIDE_LIFETIME:
+    elif side == INSIDE and not _inside():
         st.session_state[_PROBING] = True
 
 
@@ -696,19 +710,20 @@ def _user(chat: ChatConfig) -> str | None:
 def _allowed(chat: ChatConfig) -> bool:
     """Whether this session may ask: found inside CERN lately, or signed in
     with CERN."""
-    return _inside() or _user(chat) is not None
+    # The sign-in first, so one that has expired is dropped either way.
+    user = _user(chat)
+    return _inside() or user is not None
 
 
 def _signed_in() -> None:
     """:data:`_sso`'s callback for a finished sign-in: the code the popup
     posted names who signed in, once."""
-    user = signed_in(CODES.redeem(st.session_state["k4b_chat_sso"].get("signed_in")))
-    if user is None:
+    signed = signed_in(CODES.redeem(st.session_state["k4b_chat_sso"].get("signed_in")))
+    if signed is None:
         st.session_state[_SIGN_IN_FAILED] = True
         return
-    st.session_state[_USER] = user
-    # As long as the cookie the popup set with it.
-    st.session_state[_USER_UNTIL] = time.time() + IDENTITY_LIFETIME
+    # As long as the browser's cookie holds.
+    st.session_state[_USER], st.session_state[_USER_UNTIL] = signed
     st.session_state.pop(_SIGN_IN_FAILED, None)
     st.session_state[_OPEN] = True
     _log.info("chat: signed in with CERN")
@@ -721,6 +736,7 @@ def _sign_in_failed() -> None:
 def _sign_in_again() -> None:
     """The sign-in button's callback; its click has opened the popup again."""
     st.session_state.pop(_SIGN_IN_FAILED, None)
+    st.session_state[_POPUP_OPENED] = True
 
 
 def _log_side() -> None:
@@ -797,7 +813,6 @@ def _ask_now(config: Config, chat: ChatConfig, question: str) -> None:
         st.warning("Outside the CERN network, please sign in with CERN to ask.",
                    icon=":material/login:")
         return
-    _recheck_side()
     refusal = _limiter(chat.per_client_hourly, chat.global_hourly).allow(_client_id())
     if refusal:
         st.warning(refusal, icon=":material/hourglass_top:")

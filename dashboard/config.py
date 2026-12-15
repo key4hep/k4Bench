@@ -86,7 +86,7 @@ class SsoConfig:
         values = {name: os.environ.get(var, "").strip() for name, var in SSO_VARS.items()}
         if not all(values.values()) or cls.problems():
             return None
-        url = os.environ.get("K4BENCH_DASHBOARD_URL", DEFAULT_DASHBOARD_URL).strip().rstrip("/")
+        url = (os.environ.get("K4BENCH_DASHBOARD_URL", "").strip() or DEFAULT_DASHBOARD_URL).rstrip("/")
         return cls(dashboard_url=url, **values)
 
 
@@ -98,7 +98,8 @@ class ChatConfig:
     api_key: str = field(repr=False)
     #: Tried in this order; a model that fails is skipped for a while.
     models: tuple[str, ...]
-    #: Questions one client (one IP address) may ask per hour.
+    #: Questions one client may ask per hour: one person signed in with CERN,
+    #: else one IP address.
     per_client_hourly: int
     #: Questions the whole deployment answers per hour, across every client.
     global_hourly: int
