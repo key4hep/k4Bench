@@ -108,11 +108,12 @@ class _Store:
         return _Response(text="".join(f'<a href="{name}">{name}</a>' for name in node))
 
     def downloads(self) -> list[tuple[str, str]]:
-        """``(night, file)`` of every file request since the last call, then forgets them."""
+        """``(night, file)`` of every request for a run's or report's file
+        since the last call, then forgets them."""
         got = sorted(
             (url.rsplit("/", 2)[-2], url.rsplit("/", 1)[-1])
             for url, n in self.requests.items() for _ in range(n)
-            if not isinstance(self.tree.get(url), list)
+            if not isinstance(self.tree.get(url), list) and not url.endswith("/index.json")
         )
         self.requests.clear()
         return got
@@ -300,3 +301,33 @@ def test_a_load_is_read_again_once_its_files_arrive(tmp_path):
     shutil.copy(RECO_RUN / "baseline_events.json", run_dir)
     assert set(cached_load_event_timing(str(run_dir))) == {"baseline"}
     st.cache_data.clear()
+
+
+def _drawn(at: AppTest) -> list:
+    """What the page shows: every control's choices and every line of text."""
+    return [
+        [(s.label, s.options, s.value) for s in (*at.selectbox, *at.select_slider)],
+        [e.value for e in (*at.markdown, *at.caption, *at.warning, *at.info, *at.error)],
+    ]
+
+
+@pytest.mark.parametrize("tab", ["Overview", "Memory"])
+def test_the_store_s_indexes_spare_the_listings_and_change_nothing(store, tab):
+    listed = _drawn(_open(tab))
+    platform = f"{BASE}/runs/reco/CLD/{DET}/{PLAT}"
+    history = {f"{platform}/key4hep-{release}" for release in RUNS} | {
+        platform, f"{BASE}/reports/reco",
+    }
+    assert history <= set(store.requests)
+
+    store.tree[f"{platform}/index.json"] = json.dumps({"schema": 1, "releases": {
+        f"key4hep-{release}": {SAMPLE: nights} for release, nights in RUNS.items()
+    }}).encode()
+    store.tree[f"{BASE}/reports/reco/index.json"] = json.dumps({
+        "schema": 1, "nights": sorted(night for nights in RUNS.values() for night in nights),
+    }).encode()
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    store.requests.clear()
+    assert _drawn(_open(tab)) == listed
+    assert not history & set(store.requests)

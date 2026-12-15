@@ -17,9 +17,17 @@ laid out as :mod:`k4bench.layout` defines::
                     {config}_events.json
                     {config}_regions.json
                     {config}.log
+              index.json                        what the platform's releases hold
+      reports/{suite}/index.json                the nights below it
       reports/{suite}/{YYYY-MM-DD}/report.json, blame.json
 
 Every function reading runs takes the suite it reads right after *base_url*.
+
+A listing takes WebEOS about 50 ms per entry the first time, a file next to
+nothing, so the functions that browse the whole history take ``indexed=True`` to
+read the store's indexes instead (:mod:`k4bench.store_index`), and list the
+directories only without one. The dashboard does; the nightly report does not,
+since what it judges must not depend on an index being current.
 
 A run is downloaded into a local cache either whole (:func:`ensure_run_cached`)
 or file by file, only the files a reader asks for (:func:`ensure_run_artifacts`).
@@ -48,8 +56,9 @@ from urllib3.util import Retry
 
 from k4bench.artifacts import RUN_INFO, matching
 from k4bench.layout import (
-    concept_of, concept_path, report_path, run_path, run_url, store_url,
+    concept_of, concept_path, index_path, report_path, run_path, run_url, store_url,
 )
+from k4bench.store_index import SCHEMA as _INDEX_SCHEMA
 
 _log = logging.getLogger(__name__)
 
@@ -252,6 +261,34 @@ def list_platforms(base_url: str, suite: str, detector: str) -> list[str]:
     return _list_subdirs(run_url(base_url, suite, detector))
 
 
+def _indexed_releases(
+    base_url: str, suite: str, detector: str, platform: str,
+) -> dict[str, dict[str, list[str]]] | None:
+    """``{stack: {sample: [date, ...]}}`` of *(detector, platform)* from its
+    index (:mod:`k4bench.store_index`); ``None`` when there is none to read."""
+    releases = _read_index(base_url, run_path(suite, detector, platform)).get("releases")
+    if isinstance(releases, dict) and all(
+        isinstance(samples, dict) and all(_is_names(dates) for dates in samples.values())
+        for samples in releases.values()
+    ):
+        return releases
+    return None
+
+
+def _read_index(base_url: str, directory: str) -> dict:
+    """The index of the store-relative *directory*; empty when it has none,
+    it did not arrive, or it is not one this code understands, for each of
+    which the caller lists the directories instead."""
+    index = _fetch_json(
+        store_url(base_url, index_path(directory)), strict=False, missing_is_normal=True,
+    )
+    return index if isinstance(index, dict) and index.get("schema") == _INDEX_SCHEMA else {}
+
+
+def _is_names(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
 def list_samples(base_url: str, suite: str, detector: str, platform: str, stack: str) -> list[str]:
     """Return available physics samples for *(detector, platform, stack)*."""
     return sorted(_list_subdirs(run_url(base_url, suite, detector, platform, stack)))
@@ -259,6 +296,7 @@ def list_samples(base_url: str, suite: str, detector: str, platform: str, stack:
 
 def scan_stack_samples(
     base_url: str, suite: str, detector: str, platform: str, *, strict: bool = False,
+    indexed: bool = False,
 ) -> dict[str, list[str]]:
     """Return ``{stack: [samples]}`` for *(detector, platform)*, newest stack first.
 
@@ -268,8 +306,13 @@ def scan_stack_samples(
     between Key4hep releases; callers derive the union and the per-sample stacks
     from this map. Stacks whose listing fails are skipped (logged); with
     *strict*, the first that fails without an answer stops the scan and raises
-    :class:`IncompleteFetch` carrying what was listed.
+    :class:`IncompleteFetch` carrying what was listed. With *indexed*, the
+    platform's index answers in place of the listings when it has one.
     """
+    if indexed and (
+        releases := _indexed_releases(base_url, suite, detector, platform)
+    ) is not None:
+        return {stack: sorted(releases[stack]) for stack in sorted(releases, reverse=True)}
     stacks = sorted(_list_subdirs(run_url(base_url, suite, detector, platform)), reverse=True)
     listed, failures = _list_each(
         {stack: run_url(base_url, suite, detector, platform, stack) for stack in stacks},
@@ -302,6 +345,7 @@ def list_run_dates_all_stacks(
     sample: str,
     *,
     strict: bool = False,
+    indexed: bool = False,
 ) -> dict[str, list[str]]:
     """Return ``{stack: [run_dates]}`` for *(detector, platform, sample)*.
 
@@ -311,8 +355,17 @@ def list_run_dates_all_stacks(
     and lets the caller download only the runs inside the selected window.
     Stacks that do not contain *sample* (a 404) or whose listing fails are
     skipped; with *strict*, the first that fails without an answer stops the
-    scan and raises :class:`IncompleteFetch` carrying what was listed.
+    scan and raises :class:`IncompleteFetch` carrying what was listed. With
+    *indexed*, the platform's index answers in place of the listings when it
+    has one.
     """
+    if indexed and (
+        releases := _indexed_releases(base_url, suite, detector, platform)
+    ) is not None:
+        return {
+            stack: sorted(samples[sample])
+            for stack, samples in sorted(releases.items()) if samples.get(sample)
+        }
     stacks = _list_subdirs(run_url(base_url, suite, detector, platform))
     listed, failures = _list_each(
         {stack: run_url(base_url, suite, detector, platform, stack, sample) for stack in stacks},
@@ -776,12 +829,19 @@ def fetch_runs_windowed(
     return results
 
 
-def list_stacks(base_url: str, suite: str, detector: str, platform: str) -> list[str]:
+def list_stacks(
+    base_url: str, suite: str, detector: str, platform: str, *, indexed: bool = False,
+) -> list[str]:
     """Return the Key4hep releases benchmarked for *(detector, platform)*, newest first.
 
     Directory names as stored (``key4hep-{YYYY-MM-DD}``). Discovery only — one
-    listing, no downloads.
+    listing, no downloads; with *indexed*, the platform's index in its place
+    when it has one.
     """
+    if indexed and (
+        releases := _indexed_releases(base_url, suite, detector, platform)
+    ) is not None:
+        return sorted(releases, reverse=True)
     return sorted(_list_subdirs(run_url(base_url, suite, detector, platform)), reverse=True)
 
 
@@ -974,15 +1034,21 @@ def fetch_run_commit(
     return None
 
 
-def list_report_dates(base_url: str, suite: str) -> list[str]:
+def list_report_dates(base_url: str, suite: str, *, indexed: bool = False) -> list[str]:
     """Return *suite*'s nightly regression-report dates (newest first).
 
     Reports live at ``{base_url}/reports/{suite}/{YYYY-MM-DD}/report.json``,
     written by the nightly ``regression-report`` CI job. An absent report tree
     (a 404: no report generated yet) is not an error — it returns an empty
     list. Any other failure raises: a listing the server did not answer says
-    nothing about whether reports exist, and must not read as "none yet".
+    nothing about whether reports exist, and must not read as "none yet". With
+    *indexed*, the suite's report index answers in place of the listing when it
+    has one.
     """
+    if indexed and _is_names(
+        nights := _read_index(base_url, report_path(suite)).get("nights")
+    ):
+        return sorted(nights, reverse=True)
     try:
         return sorted(_list_subdirs(store_url(base_url, report_path(suite))), reverse=True)
     except requests.RequestException as exc:

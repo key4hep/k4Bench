@@ -111,7 +111,8 @@ def test_report_listing_that_did_not_answer_is_not_cached(monkeypatch):
         ["2026-09-24", "2026-09-23"],
     ])
 
-    def list_report_dates(base_url, suite):
+    def list_report_dates(base_url, suite, *, indexed=False):
+        assert indexed, "the dashboard browses the nights by their index"
         answer = next(answers)
         if isinstance(answer, Exception):
             raise answer
@@ -134,8 +135,9 @@ def test_discovery_that_stopped_short_raises_and_is_read_again(monkeypatch, name
     complete = {"key4hep-2026-09-24": ["x"], "key4hep-2026-09-23": ["x"]}
     calls = []
 
-    def listing(*a, strict=False):
+    def listing(*a, strict=False, indexed=False):
         assert strict, "the cached listing must run strict to see a stall"
+        assert indexed, "the dashboard browses the history by its index"
         calls.append(a)
         if len(calls) == 1:
             raise remote.IncompleteFetch(
