@@ -324,10 +324,11 @@ export default function ({ setTriggerValue }) { setTriggerValue("shown", true); 
 
 #: Draws nothing; asks the intranet-only path (:data:`chat.access.INTRANET_PATH`)
 #: for a code and triggers ``probed`` with what it got: ``{"code": …}``,
-#: ``{"refused": true}`` for a 403, which only the dashboard's own endpoint
-#: gives and only to a request that did not come through the intranet route, or
-#: ``{}`` for anything else, from a timeout or a dropped connection (as the
-#: router may treat a request from outside CERN) to a server error.
+#: ``{"refused": true}`` for a 403, from the dashboard's own endpoint (a request
+#: that did not come through the intranet route) or from the router refusing an
+#: address outside CERN, or ``{}`` for anything else, from a timeout or a
+#: dropped connection (as the router may also treat a request from outside CERN)
+#: to a server error.
 _probe = st.components.v2.component("k4b_chat_probe", js="""
 export default function ({ data, setTriggerValue }) {
   let live = true;

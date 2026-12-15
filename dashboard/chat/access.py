@@ -13,6 +13,11 @@ path too, to anyone. So the intranet route marks the requests it forwards with
 :data:`ROUTE_HEADER` set to :data:`INTRANET`, the public route deletes that
 header from every request, whoever sent it, and :func:`intranet` answers only
 a request that carries the mark: without the intranet route nobody is inside.
+
+The codes live in the process, so a code is redeemable only by a session on the
+pod that minted it. That holds with the Deployment's single replica; with more,
+the two routes would not share the router's stickiness cookie, and a probe could
+reach another pod than the session's websocket.
 """
 
 from __future__ import annotations
@@ -57,8 +62,8 @@ class OneTimeCodes:
     def mint(self, identity: str) -> str:
         """A new code standing for *identity*."""
         code = secrets.token_urlsafe(32)
-        now = self.clock()
         with self._lock:
+            now = self.clock()
             self._expire(now)
             self._codes[code] = (identity, now + self.lifetime)
             while len(self._codes) > self.capacity:
