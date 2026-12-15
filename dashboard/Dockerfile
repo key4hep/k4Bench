@@ -26,7 +26,8 @@ ENV HOME=/tmp
 WORKDIR /app/dashboard
 EXPOSE 8080
 
-CMD ["streamlit", "run", "app.py", \
+# server.py serves app.py together with the chat's own routes.
+CMD ["streamlit", "run", "server.py", \
      "--server.port=8080", \
      "--server.address=0.0.0.0", \
      "--server.headless=true", \
