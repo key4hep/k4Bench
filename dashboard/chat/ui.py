@@ -19,6 +19,15 @@ up and to the left), the browser remembers that size, and a double-click on a
 handle goes back to the default size. A table wider than the window scrolls
 sideways inside it.
 
+A pill floating over the bottom of the messages stops an answer, and so does
+Escape in the window or sending another question. A click inside a fragment
+waits for the fragment's run to end, so the pill clicks a hidden button drawn
+by the page itself, whose rerun Streamlit lets interrupt the answer at its next
+Streamlit call. The model's stream is read on a thread of its own
+(:func:`chat.llm.in_background`), so the answer makes such calls even while a
+model thinks. What was written by then stays in the conversation, marked as
+stopped; so does an answer a page interaction interrupts.
+
 The model router (which models are down) and the rate limiter are process-wide
 state of their own, not Streamlit caches: the sidebar's "Refresh Data" clears
 every cache, and must not hand anyone a fresh question allowance.
@@ -29,12 +38,15 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 
 import streamlit as st
 
 from chat.agent import ToolFinished, ToolStarted, TurnFinished, compact_history, run_turn
 from chat.limits import RateLimiter
-from chat.llm import ModelFailed, ModelRouter, ModelSelected, NoModelAvailable, TextDelta
+from chat.llm import (
+    ModelFailed, ModelRouter, ModelSelected, NoModelAvailable, TextDelta, in_background,
+)
 from chat.prompt import system_prompt
 from chat.store import DashboardStore
 from chat.tools import Toolbox
@@ -45,6 +57,9 @@ _log = logging.getLogger(__name__)
 
 _OPEN = "chat_open"
 _PENDING = "chat_pending"
+#: The question being answered, its record so far and whether the exchange is
+#: kept yet: still there unkept when a run starts, the answer was stopped.
+_LIVE = "chat_live"
 #: What the window shows: ``{"role", "content", "model", "lookups", "notes"}``.
 _TRANSCRIPT = "chat_transcript"
 #: What the model is sent: the conversation in chat-completions messages.
@@ -114,6 +129,30 @@ _CSS = """
     margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .st-key-k4b_chat_messages { border-radius: 0.6rem; height: 100% !important; }
+/* The stop pill floats over the bottom of the messages, taking no room. */
+.st-key-k4b_chat_panel > [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_stopbar),
+.st-key-k4b_chat_stopbar {
+    position: relative; height: 0 !important; min-height: 0; margin-top: -0.4rem;
+    overflow: visible; z-index: 3;
+}
+.st-key-k4b_chat_stopbar [data-testid="stElementContainer"] {
+    position: absolute; bottom: 0.6rem; left: 50%; transform: translateX(-50%); width: auto !important;
+}
+.k4b-chat-stop {
+    display: inline-flex; align-items: center; gap: 0.5rem; white-space: nowrap;
+    padding: 0.32rem 0.95rem 0.32rem 0.75rem; border-radius: 999px;
+    border: 1px solid var(--k4b-border); background: light-dark(#ffffff, #1c1e26); color: inherit;
+    font: inherit; font-size: 0.82rem; font-weight: 500; cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+.k4b-chat-stop:hover { background: light-dark(#f2f3f6, #272a35); border-color: var(--k4b-muted); }
+.k4b-chat-stop:active { transform: scale(0.96); }
+.k4b-chat-stop:focus-visible { outline: 2px solid var(--k4b-muted); outline-offset: 2px; }
+.k4b-chat-stop:disabled { cursor: default; opacity: 0.65; transform: none; }
+.k4b-chat-stop-icon {
+    width: 0.62rem; height: 0.62rem; border-radius: 2px; background: currentColor; flex: none;
+}
 .st-key-k4b_chat_messages table {
     display: block; width: max-content; max-width: 100%; overflow-x: auto;
 }
@@ -132,7 +171,10 @@ _CSS = """
 .k4b-chat-edge-corner:hover, .k4b-chat-resizing .k4b-chat-edge-corner { color: var(--k4b-muted); }
 [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_script),
 [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_quiet),
-.st-key-k4b_chat_script, .st-key-k4b_chat_quiet { display: none !important; }
+[data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_stopper),
+.st-key-k4b_chat_script, .st-key-k4b_chat_quiet, .st-key-k4b_chat_stopper {
+    display: none !important;
+}
 body:has(.k4b-chat-busy) [data-testid="stStatusWidget"] { visibility: hidden; }
 .k4b-typing { display: inline-flex; gap: 0.3rem; align-items: center; height: 1.6rem; }
 .k4b-typing span {
@@ -154,17 +196,28 @@ _TYPING = '<div class="k4b-typing" aria-label="Thinking"><span></span><span></sp
 #: Present while a question is being answered: hides the page's own "running"
 #: indicator, since the page behind the chat is not changing.
 _BUSY = '<span class="k4b-chat-busy"></span>'
+#: Shown while a question is being answered; the script below makes it stop
+#: the answer.
+_STOP = (
+    '<button type="button" class="k4b-chat-stop" title="Stop the answer (Esc)">'
+    '<span class="k4b-chat-stop-icon"></span>Stop</button>'
+)
+#: What the model is told of an answer the viewer stopped.
+_STOPPED_NOTE = "[The viewer stopped this answer here.]"
 
 #: Runs in the page itself (``st.html`` does not iframe it) and installs itself
 #: once per browser tab: every redraw of the window finds it already there. The
-#: handles are added to the window wherever it is drawn anew. It must not hold
-#: a "<" before a letter or "/": the sanitiser drops such a script whole.
+#: handles are added to the window wherever it is drawn anew. While an answer is
+#: written, the stop pill, Escape in the window and sending another question
+#: click the page's hidden stop button. It must not hold a "<" before a letter
+#: or "/": the sanitiser drops such a script whole.
 _JS = """
 <script>
 (() => {
   if (window.__k4bChatResize) return;
   window.__k4bChatResize = true;
   const STORE = "k4b-chat-size", PANEL = ".st-key-k4b_chat_panel";
+  const PILL = ".k4b-chat-stop", STOPPER = ".st-key-k4b_chat_stopper button";
   const root = document.documentElement;
   const rem = () => parseFloat(getComputedStyle(root).fontSize) || 16;
   const size = (v) => (typeof v === "number" && v > 0 ? v : null);
@@ -246,6 +299,27 @@ _JS = """
     }
   };
 
+  // Once per answer: the pill then says the stop is on its way, which takes
+  // the page's rerun.
+  const stop = () => {
+    const pill = document.querySelector(PILL), button = document.querySelector(STOPPER);
+    if (!pill || pill.disabled || !button) return;
+    pill.disabled = true;
+    pill.lastChild.textContent = "Stopping…";
+    button.click();
+  };
+  const inPanel = (el, sel) => !!(el && el.closest && el.closest(PANEL + (sel ? " " + sel : "")));
+  document.addEventListener("click", (ev) => {
+    if (inPanel(ev.target, PILL) || inPanel(ev.target, '[data-testid="stChatInputSubmitButton"]')) stop();
+  }, true);
+  document.addEventListener("keydown", (ev) => {
+    if (!document.querySelector(PILL) || !inPanel(ev.target)) return;
+    const asking = ev.key === "Enter" && !ev.isComposing
+      && !(ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey)
+      && ev.target.tagName === "TEXTAREA" && ev.target.value.trim();
+    if (ev.key === "Escape" || asking) stop();
+  }, true);
+
   let pending = null;
   const check = () => {
     pending = null;
@@ -290,11 +364,17 @@ def render_chat(config: Config) -> None:
     if config.chat is None or not config.data_url:
         return
     st.markdown(_CSS, unsafe_allow_html=True)
+    # Drawn by the page, outside the window's fragment, so that its click
+    # interrupts an answer (see the module docstring); hidden, the window's
+    # stop pill clicks it.
+    with st.container(key="k4b_chat_stopper"):
+        st.button("Stop", key="k4b_chat_stop")
     _chat_window(config)
 
 
 @st.fragment
 def _chat_window(config: Config) -> None:
+    _keep_stopped_answer()
     with st.container(key="k4b_chat"):
         with st.container(key="k4b_chat_script"):
             st.html(_JS, unsafe_allow_javascript=True)
@@ -313,7 +393,7 @@ def _panel(config: Config) -> None:
     transcript: list[dict] = st.session_state.setdefault(_TRANSCRIPT, [])
 
     header = st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False)
-    header.markdown("#### Ask k4Bench", width="stretch")
+    header.markdown("#### Ask k4Bench AI", width="stretch")
     header.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
                   on_click=_reset, help="New chat")
     header.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
@@ -339,6 +419,8 @@ def _panel(config: Config) -> None:
                 for i, text in enumerate(SUGGESTIONS):
                     st.button(text, key=f"k4b_chat_suggestion_{i}", on_click=_ask, args=(text,),
                               width="stretch")
+    with st.container(key="k4b_chat_stopbar"):
+        stop_slot = st.empty()
 
     question = st.chat_input(
         "Ask about a regression, a night, a release…", max_chars=MAX_QUESTION_CHARS,
@@ -348,7 +430,7 @@ def _panel(config: Config) -> None:
     if question:
         intro.empty()
         with live:
-            _answer(config, chat, question)
+            _answer(config, chat, question, stop_slot)
 
 
 def _set_open(value: bool) -> None:
@@ -362,9 +444,76 @@ def _ask(question: str) -> None:
 def _reset() -> None:
     st.session_state[_TRANSCRIPT] = []
     st.session_state[_MESSAGES] = []
+    st.session_state.pop(_LIVE, None)
 
 
-def _answer(config: Config, chat: ChatConfig, question: str) -> None:
+def _keep_stopped_answer() -> None:
+    """Keep the answer the last run was stopped in, as far as it got: in the
+    window, marked as stopped, and for the model, so a follow-up can refer to
+    it. An answer kept before the stop landed stays as it was answered."""
+    live = st.session_state.get(_LIVE)
+    if live is None:
+        return
+    transcript, messages = _conversation()
+    if not live["kept"]:
+        question, record = live["question"], live["record"]
+        partial = record["content"].strip()
+        record = {**record, "content": partial or "*Stopped before any answer was written.*",
+                  "model": None,
+                  "notes": [*record["notes"], "Stopped"] if partial else record["notes"]}
+        _keep(live, transcript, messages, record, [
+            {"role": "user", "content": question},
+            {"role": "assistant",
+             "content": f"{partial}\n\n{_STOPPED_NOTE}" if partial else _STOPPED_NOTE},
+        ])
+    st.session_state.pop(_LIVE, None)
+
+
+def _conversation() -> tuple[list[dict], list[dict]]:
+    """The window's transcript and the conversation the model is sent."""
+    return st.session_state.setdefault(_TRANSCRIPT, []), st.session_state.setdefault(_MESSAGES, [])
+
+
+def _keep(
+    live: dict, transcript: list[dict], messages: list[dict], record: dict,
+    new_messages: list[dict],
+) -> None:
+    """Add *live*'s exchange to *transcript* and *messages* (see
+    :func:`_conversation`), once, both kept bounded: the raw tool results are
+    trimmed as they would be for the next question.
+
+    It changes the two lists in place and makes no Streamlit call: reading or
+    writing the session state is where Streamlit can stop a run, and a stop
+    landing halfway would keep the exchange twice, or not at all."""
+    if live["kept"]:
+        return
+    transcript.extend([{"role": "user", "content": live["question"]}, record])
+    del transcript[:-MAX_TRANSCRIPT]
+    messages[:] = compact_history(messages + new_messages)
+    live["kept"] = True
+
+
+def _checkpoint() -> None:
+    """Somewhere Streamlit may stop the run: it checks for an interrupting
+    rerun whenever the session state is read."""
+    _ = _OPEN in st.session_state
+
+
+@dataclass(frozen=True)
+class _Interruptible:
+    """*router*, its streams read on a thread of their own so that the window's
+    run reaches :func:`_checkpoint` while a model thinks."""
+
+    router: ModelRouter
+
+    def complete(self, *args, **kwargs):
+        stop = threading.Event()
+        return in_background(
+            self.router.complete(*args, **kwargs, cancelled=stop), _checkpoint, stop=stop,
+        )
+
+
+def _answer(config: Config, chat: ChatConfig, question: str, stop_slot) -> None:
     # The input's own limit is the browser's; the server checks it again.
     if len(question) > MAX_QUESTION_CHARS:
         st.warning(f"Please keep questions under {MAX_QUESTION_CHARS} characters.")
@@ -384,10 +533,14 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         view=lambda: view.as_dict() if view else None,
     )
     system = system_prompt(view.as_dict() if view else None)
-    messages: list[dict] = st.session_state.setdefault(_MESSAGES, [])
+    transcript, messages = _conversation()
 
     record = {"role": "assistant", "content": "", "model": None, "lookups": [], "notes": []}
     new_messages: list[dict] = []
+    # Until it is answered: a stop leaves it here for the next run to keep.
+    live = {"question": question, "record": record, "kept": False}
+    st.session_state[_LIVE] = live
+    stop_slot.html(_STOP)
     with st.chat_message("assistant"):
         steps = st.empty()
         body = st.empty()
@@ -396,16 +549,21 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
         quiet = st.empty()
         body.markdown(_TYPING, unsafe_allow_html=True)
         status = None
+        turn = None
         text, shown_at = "", 0.0
         try:
             with quiet.container(key="k4b_chat_quiet"):
                 st.html(_BUSY)
-                for event in run_turn(router, toolbox, system, compact_history(messages), question):
+                turn = run_turn(
+                    _Interruptible(router), toolbox, system, compact_history(messages), question,
+                )
+                for event in turn:
                     if isinstance(event, ModelSelected):
-                        text = ""
+                        text = record["content"] = ""
                         body.markdown(_TYPING, unsafe_allow_html=True)
                     elif isinstance(event, TextDelta):
                         text += event.text
+                        record["content"] = text
                         if time.monotonic() - shown_at > 0.08:
                             body.markdown(text + " ▌")
                             shown_at = time.monotonic()
@@ -441,20 +599,20 @@ def _answer(config: Config, chat: ChatConfig, question: str) -> None:
             _log.exception("chat: turn failed")
             record["content"] = "Something went wrong while answering. Please try again."
         finally:
+            if turn is not None:
+                turn.close()
             toolbox.close()
+        # Kept before anything else is drawn: a stop landing in the drawing
+        # below must not turn the finished answer into a stopped one.
+        _keep(live, transcript, messages, record, new_messages)
         quiet.empty()
         if status is not None:
             n = len(record["lookups"])
             status.update(label=f"{n} data lookup{'s' if n != 1 else ''}", state="complete")
         body.markdown(record["content"])
         _footer(record)
-    # Kept only once answered: a page interaction that interrupts the answer
-    # leaves no question without its answer behind. Both are kept bounded: the
-    # raw tool results are trimmed as they would be for the next question.
-    transcript = st.session_state[_TRANSCRIPT]
-    transcript.extend([{"role": "user", "content": question}, record])
-    del transcript[:-MAX_TRANSCRIPT]
-    st.session_state[_MESSAGES] = compact_history(messages + new_messages)
+    stop_slot.empty()
+    st.session_state.pop(_LIVE, None)
 
 
 def _show(record: dict) -> None:
