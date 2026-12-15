@@ -358,7 +358,7 @@ def test_a_night_without_a_summary_is_summarized_from_its_report(monkeypatch):
         detector="CLD", platform="PLAT", sample="Zbb", k4h_release="key4hep-2026-09-24",
         run_date="2026-09-24", run_id="2026-09-24",
     )]))
-    summaries = {"2026-09-24": None, "2026-09-23": {"schema": -1}}
+    summaries = {"2026-09-24": None, "2026-09-23": {"schema": -1}, "2026-09-22": {}}
     read: list[str] = []
 
     def fetch_report(base_url, suite, date, *, strict=False):
@@ -368,12 +368,15 @@ def test_a_night_without_a_summary_is_summarized_from_its_report(monkeypatch):
     monkeypatch.setattr(remote, "fetch_report_summary",
                         lambda base_url, suite, date, *, strict=False: summaries[date])
     monkeypatch.setattr(remote, "fetch_report", fetch_report)
-    got = remote_cache.cached_fetch_summaries(BASE, SIM, ("2026-09-24", "2026-09-23"))
-    # Neither an absent summary nor one of another schema hides the night.
+    got = remote_cache.cached_fetch_summaries(
+        BASE, SIM, ("2026-09-24", "2026-09-23", "2026-09-22"),
+    )
+    # Neither an absent summary, nor one of another schema, nor an empty one
+    # hides the night.
     assert {n: list(s.groups["detector"]) for n, s in got.items()} == {
-        "2026-09-24": ["CLD"], "2026-09-23": ["CLD"],
+        "2026-09-24": ["CLD"], "2026-09-23": ["CLD"], "2026-09-22": ["CLD"],
     }
-    assert sorted(read) == ["2026-09-23", "2026-09-24"]
+    assert sorted(read) == ["2026-09-22", "2026-09-23", "2026-09-24"]
 
 
 def test_a_summary_that_did_not_answer_is_read_again(monkeypatch):

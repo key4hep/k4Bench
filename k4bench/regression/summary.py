@@ -28,7 +28,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,6 +130,19 @@ class NightSummary:
         return cls(groups, values, str(data.get("generated_at") or ""))
 
 
+def _publish(target: Path, content: str) -> None:
+    """Write *content* as *target* with one rename: a reader finds the old file
+    or all of the new one."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(content)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m k4bench.regression.summary",
@@ -137,12 +152,16 @@ def main(argv: list[str] | None = None) -> int:
     failed = 0
     for path in parser.parse_args(argv).reports:
         target = path.with_name(FILENAME)
+        if path.name == FILENAME:
+            print(f"ERROR: {path} is a summary, not a report", file=sys.stderr)
+            failed += 1
+            continue
         try:
+            summary = summarize(report_from_json(json.loads(path.read_text())))
+            _publish(target, json.dumps(summary, separators=(",", ":"), allow_nan=False))
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:
             # None is better than one of the report there was before.
             target.unlink(missing_ok=True)
-            summary = summarize(report_from_json(json.loads(path.read_text())))
-            target.write_text(json.dumps(summary, separators=(",", ":"), allow_nan=False))
-        except (OSError, KeyError, TypeError, ValueError, AttributeError) as err:
             print(f"ERROR: {path} was not summarized: {err!r}", file=sys.stderr)
             failed += 1
             continue

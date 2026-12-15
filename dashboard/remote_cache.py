@@ -246,10 +246,10 @@ def _fetch_summary(base_url: str, suite: str, date: str) -> NightSummary | None:
     from k4bench.regression.summary import NightSummary
     from k4bench.remote import fetch_report_summary
 
-    if raw := fetch_report_summary(base_url, suite, date, strict=True):
+    if (raw := fetch_report_summary(base_url, suite, date, strict=True)) is not None:
         try:
             return NightSummary.from_json(raw)
-        except (KeyError, TypeError, ValueError, IndexError) as exc:
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
             _log.warning("summarizing the %s report of %s here — %s", suite, date, exc)
     report = _read_report(base_url, suite, date)
     return None if report is None else NightSummary.of(report)

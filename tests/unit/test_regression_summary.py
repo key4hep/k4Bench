@@ -132,3 +132,18 @@ def test_the_cli_leaves_no_summary_of_a_report_it_could_not_read(tmp_path):
     stale.write_text("{}")
     assert summary_mod.main([str(report)]) == 1
     assert not stale.exists()
+
+
+def test_the_cli_refuses_a_summary_for_a_report(tmp_path):
+    summary = tmp_path / summary_mod.FILENAME
+    summary.write_text(json.dumps(summarize(_report())))
+    assert summary_mod.main([str(summary)]) == 1
+    # Neither read nor removed.
+    assert json.loads(summary.read_text()) == json.loads(json.dumps(summarize(_report())))
+
+
+def test_the_cli_leaves_no_temporary_file(tmp_path):
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps(to_json(_report())))
+    assert summary_mod.main([str(report)]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["report.json", summary_mod.FILENAME]

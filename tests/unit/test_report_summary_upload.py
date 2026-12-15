@@ -24,7 +24,7 @@ _EOS = {
 def _removal() -> str:
     """The script's lines that remove the old summary."""
     text = SCRIPT.read_text()
-    start = text.index('if ! xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json"')
+    start = text.index('if ! RM_ERROR="$(xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json"')
     return text[start:text.index("fi\nfi\n", start) + len("fi\nfi\n")]
 
 

@@ -391,8 +391,11 @@ def render(
         scope_badges, latest_night, platform, sample, key_prefix,
     )
     groups = load_groups(night)
-    if not groups:
+    if groups is None:
         st.warning(f"Could not load the {night} report from EOS. Reload the page to try again.")
+        return
+    if not groups:
+        st.info(f"The {night} report has no run group for **{sample}** on **{platform}**.")
         return
     _render_regression_banner(groups, night)
     _render_detector_status(groups, night, platform, sample)

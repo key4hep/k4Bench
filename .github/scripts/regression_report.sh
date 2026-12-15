@@ -160,10 +160,10 @@ xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_REPORT_DIR}"
 # then summarizes the report itself. One that could not be removed would be
 # trusted beside the new report, so the report is not replaced: EOS answers a
 # missing file with error 3011, and anything else leaves it unknown.
-if ! xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json" 2>/dev/null; then
+if ! RM_ERROR="$(xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json" 2>&1)"; then
     if STAT_ERROR="$(xrdfs "${EOS_FQDN}" stat "${EOS_REPORT_DIR}/summary.json" 2>&1)" \
         || [[ "${STAT_ERROR}" != *"[3011]"* ]]; then
-        echo "ERROR: could not remove ${EOS_REPORT_DIR}/summary.json, so the report is not replaced: ${STAT_ERROR}" >&2
+        echo "ERROR: could not remove ${EOS_REPORT_DIR}/summary.json, so the report is not replaced: ${RM_ERROR} / ${STAT_ERROR}" >&2
         exit 1
     fi
 fi
