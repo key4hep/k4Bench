@@ -1327,8 +1327,11 @@ chat button is drawn, the browser asks that path, unseen. From inside CERN it
 answers with a one-time code, which the session redeems; from outside the
 router refuses it, and so does the dashboard when the request did not come
 through the intranet route (the route marks what it forwards with an
-`X-K4bench-Route` header, which the public route deletes). The dashboard logs
-which side each opened chat was on (`chat: opened inside CERN`).
+`X-K4bench-Route` header, which the public route deletes). A refusal is
+final; an answer that settles nothing, such as a timeout, a dropped connection
+or a server error, counts as outside and is asked again the next time the chat
+is opened, up to three times a session. The dashboard logs which side each
+opened chat was on (`chat: opened inside CERN`), once the answer is in.
 `streamlit run app.py` serves no such path, so a local dashboard is always
 outside; `streamlit run server.py` serves it.
 

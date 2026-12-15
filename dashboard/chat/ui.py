@@ -41,6 +41,7 @@ every cache, and must not hand anyone a fresh question allowance.
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 
@@ -60,8 +61,21 @@ from config import ChatConfig, Config
 _log = logging.getLogger(__name__)
 
 _OPEN = "chat_open"
-#: Whether this session is inside the CERN network, once the probe has answered.
-_INSIDE = "chat_inside"
+#: Which side of the CERN network this session is on, from its last intranet
+#: probe: :data:`INSIDE`, :data:`OUTSIDE`, or :data:`UNKNOWN` when the probe
+#: was inconclusive (a timeout, a network error, a server error); absent until
+#: the first probe answers. Anything but :data:`INSIDE` counts as outside.
+_SIDE = "chat_side"
+#: Intranet probes this session has drawn, one key each (``k4b_chat_probe_<n>``).
+_PROBES = "chat_probes"
+#: Whether a probe is drawn and its answer awaited.
+_PROBING = "chat_probing"
+#: Whether a chat was opened while a probe was awaited, to be logged once it answers.
+_OPENED_WHILE_PROBING = "chat_opened_while_probing"
+INSIDE, OUTSIDE, UNKNOWN = "inside", "outside", "unknown"
+#: Probes one session may draw: the first, then one more on each opening of the
+#: chat after an inconclusive answer, up to this many in all.
+MAX_PROBES = 3
 _PENDING = "chat_pending"
 #: The :class:`chat.answering.Answer` being written, until it is in the conversation.
 _ANSWER = "chat_answer"
@@ -309,19 +323,29 @@ export default function ({ setTriggerValue }) { setTriggerValue("shown", true); 
 """)
 
 #: Draws nothing; asks the intranet-only path (:data:`chat.access.INTRANET_PATH`)
-#: for a code and triggers ``probed`` with it, or with ``""`` when the path
-#: refuses or cannot be reached, as from outside CERN.
+#: for a code and triggers ``probed`` with what it got: ``{"code": …}``,
+#: ``{"refused": true}`` for a 403, which only the dashboard's own endpoint
+#: gives and only to a request that did not come through the intranet route, or
+#: ``{}`` for anything else, from a timeout or a dropped connection (as the
+#: router may treat a request from outside CERN) to a server error.
 _probe = st.components.v2.component("k4b_chat_probe", js="""
 export default function ({ data, setTriggerValue }) {
   let live = true;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 5000);
   fetch(data, { cache: "no-store", credentials: "same-origin", signal: abort.signal })
-    .then((response) => (response.ok ? response.json() : null))
-    .catch(() => null)
-    .then((body) => {
+    .then((response) => {
+      if (response.status === 403) return { refused: true };
+      if (!response.ok) return {};
+      return response.json().then(
+        (body) => (body && typeof body.code === "string" ? { code: body.code } : {}),
+        () => ({}),
+      );
+    })
+    .catch(() => ({}))
+    .then((result) => {
       clearTimeout(timer);
-      if (live) setTriggerValue("probed", body && typeof body.code === "string" ? body.code : "");
+      if (live) setTriggerValue("probed", result);
     });
   return () => { live = false; clearTimeout(timer); abort.abort(); };
 }
@@ -364,8 +388,10 @@ def _chat_window(config: Config) -> None:
     with st.container(key="k4b_chat"):
         with st.container(key="k4b_chat_script"):
             st.html(_JS, unsafe_allow_javascript=True)
-            if _INSIDE not in st.session_state:
-                _probe(key="k4b_chat_probe", data=INTRANET_PATH, on_probed_change=_probed)
+            if _probe_due():
+                key = f"k4b_chat_probe_{st.session_state.get(_PROBES, 0)}"
+                st.session_state[_PROBING] = True
+                _probe(key=key, data=INTRANET_PATH, on_probed_change=functools.partial(_probed, key))
         if not st.session_state.get(_OPEN):
             st.button(
                 "", icon=":material/forum:", type="primary", key="k4b_chat_bubble",
@@ -432,23 +458,49 @@ def _panel(config: Config) -> None:
 
 def _set_open(value: bool) -> None:
     st.session_state[_OPEN] = value
-    if value:
-        _log_access()
+    if not value:
+        return
+    if (st.session_state.get(_SIDE) == UNKNOWN
+            and st.session_state.get(_PROBES, 0) < MAX_PROBES):
+        st.session_state[_PROBING] = True
+    if _probe_due():
+        st.session_state[_OPENED_WHILE_PROBING] = True
+    else:
+        _log_side()
 
 
-def _log_access() -> None:
+def _probe_due() -> bool:
+    """Whether the window draws an intranet probe: before the first answer,
+    and when an opening of the chat asked for another (:func:`_set_open`)."""
+    return _SIDE not in st.session_state or bool(st.session_state.get(_PROBING))
+
+
+def _probed(key: str) -> None:
+    """:data:`_probe`'s callback, for the probe drawn as *key*: the session
+    is inside CERN when the probe brought back a code the intranet path
+    minted, unused and in time; outside when the path refused it; unknown
+    otherwise, and then probed again on a later opening of the chat."""
+    result = st.session_state[key].get("probed")
+    result = result if isinstance(result, dict) else {}
+    if CODES.redeem(result.get("code")) == INTRANET:
+        side = INSIDE
+    elif result.get("refused") is True:
+        side = OUTSIDE
+    else:
+        side = UNKNOWN
+    st.session_state[_SIDE] = side
+    st.session_state[_PROBES] = st.session_state.get(_PROBES, 0) + 1
+    st.session_state[_PROBING] = False
+    if st.session_state.pop(_OPENED_WHILE_PROBING, False):
+        _log_side()
+
+
+def _log_side() -> None:
     """Log which side of the CERN network the chat was opened from."""
-    inside = st.session_state.get(_INSIDE)
-    where = "before the intranet probe answered" if inside is None else (
-        "inside CERN" if inside else "outside CERN")
+    side = st.session_state.get(_SIDE)
+    where = {INSIDE: "inside CERN", OUTSIDE: "outside CERN"}.get(
+        side, "outside CERN (the intranet probe was inconclusive)")
     _log.info("chat: opened %s", where)
-
-
-def _probed() -> None:
-    """:data:`_probe`'s callback: the session is inside CERN when the code it
-    brought back is one the intranet path minted, unused and in time."""
-    code = st.session_state["k4b_chat_probe"].get("probed")
-    st.session_state[_INSIDE] = CODES.redeem(code) == INTRANET
 
 
 def _ask(question: str) -> None:
