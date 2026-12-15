@@ -1899,7 +1899,8 @@ def test_outside_cern_the_button_opens_the_sign_in_not_the_chat(_sign_ins):
     assert not at.exception
     assert not at.chat_input
     assert any("Sign in with your CERN account" in m.value for m in at.markdown)
-    assert any("CERN sign-in window has opened" in c.value for c in at.caption)
+    # The chat button opens the card only; its own button opens the popup.
+    assert any("The button opens a small CERN sign-in window" in c.value for c in at.caption)
     assert [b.key for b in at.button] == ["k4b_chat_close", "k4b_chat_sign_in"]
 
 
@@ -2177,10 +2178,9 @@ def test_an_expired_sign_in_is_dropped_inside_cern_too(monkeypatch):
     assert ui._client_id() == "10.0.0.1"
 
 
-def test_the_sign_in_card_says_a_window_opened_only_after_a_click(_sign_ins):
+def test_the_sign_in_card_says_a_window_opened_only_after_its_button_was_clicked(_sign_ins):
     at = _window(side="outside", sso=True)
-    at.session_state["chat_open"] = True
-    at.run()
+    at.button(key="k4b_chat_bubble").click().run()
 
     assert any("The button opens a small CERN sign-in window" in c.value for c in at.caption)
 
