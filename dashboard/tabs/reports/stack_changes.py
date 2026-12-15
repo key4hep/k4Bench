@@ -31,17 +31,18 @@ from k4bench.provenance.diff import (
     git_comparable_pair, measured_stacks_comparable,
 )
 from k4bench.provenance.stack import StackSnapshot
-from k4bench.regression.models import MetricVerdict, NightlyReport
+from k4bench.regression.models import MetricVerdict
 from k4bench.regression.render import SUITE_PROGRAMS
+from k4bench.regression.summary import NightSummary
 from k4bench.labels import pretty_release, pretty_sample
 from k4bench.layout import stack_dir
 from sections import STACK_CHANGES_PLATFORM_WIDE, SectionScope
 from remote_cache import (
     cached_fetch_blame,
-    cached_fetch_reports,
     cached_fetch_runs_windowed,
     cached_fetch_stack_packages,
     cached_fetch_stack_snapshot,
+    cached_fetch_summaries,
     cached_list_detectors,
     cached_list_report_dates,
     cached_list_run_dates,
@@ -471,7 +472,8 @@ def _regressions_in_range(
     reports, platform: str, older_release: str, newer_release: str,
     *, detector: str | None = None, sample: str | None = None,
 ) -> list:
-    """Confirmed regressions across *reports* (parsed reports) whose onset
+    """Confirmed regressions across *reports* (night summaries, or anything
+    else listing a night's ``regressions``) whose onset
     falls in ``(older_release, newer_release]``, deduped per distinct onset
     *run* and sorted worst-first with unknown magnitude last. *detector* and
     *sample* narrow the selection to one sidebar scope; ``None`` keeps the
@@ -514,11 +516,12 @@ def _regressions_in_range(
 
 def _reports_since(
     data_url: str, suite: str, dates: list[str], base_release: str,
-) -> list[NightlyReport]:
-    """Batch-fetch the parseable reports at/after *base_release*."""
+) -> list[NightSummary]:
+    """The summaries of the report nights at/after *base_release*, in one batch:
+    the regressions they list are all the range's list and drill-down read."""
     report_dates = tuple(date for date in dates if date >= base_release)
-    report_map = cached_fetch_reports(data_url, suite, report_dates)
-    return [report_map[date] for date in report_dates if date in report_map]
+    summaries = cached_fetch_summaries(data_url, suite, report_dates)
+    return [summaries[date] for date in report_dates if date in summaries]
 
 
 def _render_regressions_in_range(

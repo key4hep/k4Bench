@@ -84,11 +84,12 @@ def _app(dashboard_dir, stack_names, packages, from_release, to_release,
     _tab.cached_fetch_stack_packages = (
         lambda url, suite, detector, platform, stack: packages.get(stack)
     )
-    # The reverse view reads the nightly reports; stub those too so the tab is
+    # The reverse view reads the night summaries; stub those too so the tab is
     # hermetic (default: no reports, so the reverse section is empty).
+    from k4bench.regression.summary import NightSummary
     _tab.cached_list_report_dates = lambda url, suite: report_dates
-    _tab.cached_fetch_reports = lambda url, suite, dates: {
-        date: reports_map[date] for date in dates if reports_map.get(date)
+    _tab.cached_fetch_summaries = lambda url, suite, dates: {
+        date: NightSummary.of(reports_map[date]) for date in dates if reports_map.get(date)
     }
     _tab.cached_fetch_blame = lambda url, suite, date: blame_map.get(date)
     # Trend history is tested by the shared Regressions component. Keep this
@@ -287,7 +288,7 @@ def test_reports_since_fetches_the_historical_window_in_one_batch(monkeypatch):
         seen["dates"] = dates
         return {date: {"night": date} for date in dates if date != "2026-07-09"}
 
-    monkeypatch.setattr(stack_changes, "cached_fetch_reports", _batch)
+    monkeypatch.setattr(stack_changes, "cached_fetch_summaries", _batch)
     reports = stack_changes._reports_since(
         "url", "sim",
         ["2026-07-08", "2026-07-09", "2026-07-10"],

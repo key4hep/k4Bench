@@ -3,6 +3,7 @@ keeps of a report, and that it reads back as it was written."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import pytest
@@ -147,3 +148,55 @@ def test_the_cli_leaves_no_temporary_file(tmp_path):
     report.write_text(json.dumps(to_json(_report())))
     assert summary_mod.main([str(report)]) == 0
     assert sorted(p.name for p in tmp_path.iterdir()) == ["report.json", summary_mod.FILENAME]
+
+
+def test_regressions_keep_every_field_but_the_evidence():
+    from k4bench.regression.models import ReleasePoint
+
+    point = ReleasePoint(run_date="2026-12-13", value=100.0)
+    step = _verdict(
+        sub_detector="Pandora", severity=Severity.CONFIRMED, direction=Direction.UP,
+        pct_change=float("inf"), onset_run_id="2026-12-14", onset_run_date="2026-12-14",
+        last_accepted_run_id="2026-12-13", last_accepted_run_date="2026-12-13",
+        history=(point,),
+    )
+    report = NightlyReport(generated_at="", groups=[_group("CLD", [_verdict(), step])])
+    stored = json.loads(json.dumps(summarize(report), allow_nan=False))
+    (read,) = NightSummary.from_json(stored).regressions
+    # A component's regression is listed, its evidence left out, and a number
+    # JSON cannot hold read back as unknown.
+    assert read == dataclasses.replace(step, history=(), pct_change=None)
+    assert NightSummary.of(_report()).regressions == tuple(
+        dataclasses.replace(v, history=()) for v in _report().regressions
+    )
+
+
+def test_a_regression_column_this_version_does_not_know_is_left_out():
+    stored = json.loads(json.dumps(summarize(_report())))
+    stored["regressions"]["written_by_a_newer_version"] = [1] * len(
+        stored["regressions"]["detector"]
+    )
+    assert NightSummary.from_json(stored).regressions == NightSummary.of(_report()).regressions
+
+
+@pytest.mark.parametrize("damage", ["shortened", "emptied", "dropped", "no columns"])
+def test_a_regressions_table_that_would_list_fewer_is_refused(damage):
+    stored = json.loads(json.dumps(summarize(_report())))
+    table = stored["regressions"]
+    assert len(table["detector"]) == 2
+    if damage == "shortened":
+        table["severity"] = []
+    elif damage == "emptied":
+        table["detector"] = []
+    elif damage == "dropped":
+        del table["onset_run_id"]
+    else:
+        stored["regressions"] = {}
+    with pytest.raises(ValueError):
+        NightSummary.from_json(stored)
+
+
+def test_a_night_without_regressions_has_an_empty_table():
+    report = NightlyReport(generated_at="", groups=[_group("CLD", [_verdict()])])
+    stored = json.loads(json.dumps(summarize(report)))
+    assert NightSummary.from_json(stored).regressions == ()
