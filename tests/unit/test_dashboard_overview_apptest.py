@@ -556,6 +556,118 @@ def test_figures_read_no_report():
     assert len(at.get("plotly_chart")) == 1
 
 
+def _generations_app(dashboard_dir, dates, reports, window, case) -> None:
+    """Regression Status with the night's summary and report kept from two runs
+    of the report job: *case* says which is the older one, or that the store's
+    own summary is stale."""
+    import copy as _copy
+    import sys as _sys
+    if dashboard_dir not in _sys.path:
+        _sys.path.insert(0, dashboard_dir)
+    import streamlit as _st
+
+    from k4bench.regression.render import from_json
+    from k4bench.regression.summary import NightSummary
+    from tabs.reports import overview as ov
+
+    rebuilt = _copy.deepcopy(reports["2026-07-11"])
+    rebuilt["generated_at"] = "2026-07-11T09:00:00+00:00"
+    for group in rebuilt["groups"]:
+        for v in group["verdicts"]:
+            if group["detector"] == "CLD_o2_v08" and v["metric"] == "wall_time_s":
+                v["severity"] = "CONFIRMED"
+    versions = {"old": reports, "new": {**reports, "2026-07-11": rebuilt}}
+    kept = _st.session_state.setdefault("_kept", {
+        "summary": "old" if case in ("summary", "store") else "new",
+        "report": "old" if case == "report" else "new",
+    })
+
+    def _forget(url, suite, night):
+        kept["report"] = "new"
+        if case != "store":
+            kept["summary"] = "new"
+
+    ov.cached_list_report_dates = lambda url, suite: dates
+    ov.cached_fetch_summaries = lambda url, suite, nights: {
+        n: NightSummary.of(from_json(versions[kept["summary"]][n]))
+        for n in nights if n in reports
+    }
+    ov.cached_fetch_reports = lambda url, suite, nights: {
+        n: from_json(versions[kept["report"]][n]) for n in nights if n in reports
+    }
+    ov.forget_night = _forget
+    ov.mail.cached_fetch_blame = lambda url, suite, night: None
+    _st.session_state.setdefault("det_ov_view_mode", "Regression Status")
+    ov.render(
+        "https://example.invalid", "sim", "https://dash.invalid",
+        "PLAT", "single_e_10GeV", window,
+    )
+
+
+@pytest.mark.parametrize("older", ["summary", "report"])
+def test_a_summary_and_report_of_two_builds_are_read_again(older):
+    at = AppTest.from_function(
+        _generations_app, args=(str(_DASHBOARD_DIR), DATES, REPORTS, _WINDOW, older),
+        default_timeout=30,
+    ).run()
+    assert not at.exception, at.exception
+    assert not at.warning
+    # The picker and the roster both describe the rebuilt report.
+    picker = at.selectbox(key="det_ov_report_night")
+    assert picker.value == "2026-07-11"
+    assert "🔴 2026-07-11" in picker.options
+    assert {m.label: m.value for m in at.metric}["🔴 Regressed"] == "1"
+
+
+def test_a_stale_summary_in_the_store_is_named_once():
+    at = AppTest.from_function(
+        _generations_app, args=(str(_DASHBOARD_DIR), DATES, REPORTS, _WINDOW, "store"),
+        default_timeout=30,
+    ).run()
+    assert not at.exception, at.exception
+    assert [w.value for w in at.warning] == [
+        "The summary of the 2026-07-11 report on EOS does not describe it, so this "
+        "night's badges and trend may not match its verdicts."
+    ]
+    assert {m.label: m.value for m in at.metric}["🔴 Regressed"] == "1"
+
+
+def _missing_summary_app(dashboard_dir, dates, reports, window) -> None:
+    import sys as _sys
+    if dashboard_dir not in _sys.path:
+        _sys.path.insert(0, dashboard_dir)
+    from k4bench.regression.render import from_json
+    from k4bench.regression.summary import NightSummary
+    from tabs.reports import overview as ov
+
+    ov.cached_list_report_dates = lambda url, suite: dates
+    # The newest night's summary did not arrive; its report did.
+    ov.cached_fetch_summaries = lambda url, suite, nights: {
+        n: NightSummary.of(from_json(reports[n]))
+        for n in nights if n in reports and n != dates[0]
+    }
+    ov.cached_fetch_reports = lambda url, suite, nights: {
+        n: from_json(reports[n]) for n in nights if n in reports
+    }
+    ov.mail.cached_fetch_blame = lambda url, suite, night: None
+    ov.render(
+        "https://example.invalid", "sim", "https://dash.invalid",
+        "PLAT", "single_e_10GeV", window,
+    )
+
+
+def test_the_newest_night_is_drawn_from_its_report_without_a_summary():
+    at = AppTest.from_function(
+        _missing_summary_app, args=(str(_DASHBOARD_DIR), DATES, REPORTS, _WINDOW),
+        default_timeout=30,
+    ).run()
+    assert not at.exception, at.exception
+    assert not at.warning
+    assert len(at.get("plotly_chart")) == 1
+    captions = "\n".join(str(c.value) for c in at.caption)
+    assert "Latest night: **2026-07-11**" in captions
+
+
 def test_status_view_renders_banner_and_roster():
     at = _status_view(_run())
     by_label = {m.label: m.value for m in at.metric}

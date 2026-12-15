@@ -102,6 +102,9 @@ class NightSummary:
     #: ``release_date`` of the release it ran, as its verdict names them), and
     #: its group's identity, release, ``run_date`` and reliability.
     values: pd.DataFrame
+    #: When its report was built: the report's own ``generated_at``, which
+    #: tells a summary of one report from a summary of the report replacing it.
+    generated_at: str = ""
 
     @classmethod
     def of(cls, report: NightlyReport) -> NightSummary:
@@ -122,7 +125,7 @@ class NightSummary:
         for column in _INHERITED:
             entries = stored_groups[column]
             values[column] = [entries[index] for index in of_group]
-        return cls(groups, values)
+        return cls(groups, values, str(data.get("generated_at") or ""))
 
 
 def main(argv: list[str] | None = None) -> int:

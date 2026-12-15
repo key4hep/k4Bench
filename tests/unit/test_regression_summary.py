@@ -72,6 +72,7 @@ def test_a_summary_reads_back_as_it_was_written():
     assert read.groups.equals(made.groups)
     assert read.values.equals(made.values)
     assert stored["suite"] == RECO
+    assert read.generated_at == made.generated_at == _report().generated_at
 
 
 def test_every_group_is_kept_with_its_state():

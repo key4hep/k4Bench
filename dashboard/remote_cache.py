@@ -300,6 +300,13 @@ def _fetch_nights(
     return nights
 
 
+def forget_night(base_url: str, suite: str, date: str) -> None:
+    """Drop the kept report and summary of one night, so that both are read
+    from the store again."""
+    forget(_fetch_report, base_url, suite, date)
+    forget(_fetch_summary, base_url, suite, date)
+
+
 def cached_fetch_reports(
     base_url: str, suite: str, dates: tuple[str, ...]
 ) -> dict[str, NightlyReport]:

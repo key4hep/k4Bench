@@ -525,6 +525,9 @@ class OverviewInputs:
     #: The nights the Nightly Report view offers and their badges, unfiltered
     #: by the scope.
     mail_badges: dict[str, str]
+    #: When the report each summary was made of was built, by night
+    #: (:attr:`NightSummary.generated_at`).
+    generations: dict[str, str]
     #: Every detector the scope knows about, and its colour/dash/symbol.
     detectors: list[str]
     styles: dict[str, tuple[str, str, str]]
@@ -655,6 +658,7 @@ def overview_inputs(
         # sidebar scope, since the mail is the whole night. Stragglers are left
         # out for the same reason as above.
         mail_badges=night_badges(summaries, fetch_nights),
+        generations={n: night.generated_at for n, night in summaries.items()},
         detectors=detectors,
         styles=detector_styles(detectors, palette),
         scoped_detectors=scoped_detectors,

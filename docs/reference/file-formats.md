@@ -791,12 +791,18 @@ naming its group by position; `failed` says whether its configuration failed, an
 verdict is left out but counts towards its group's `state`. The format is the
 same for every suite.
 
-A summary says nothing its report does not. The report job writes it after the
-report and removes the old one before replacing a report, so a summary never
-describes another report than the one beside it. Only the dashboard reads them,
-for the Overview's figures and night pickers and Run Trends' regression markers;
-where one is missing or of another schema it summarizes the report itself, which
-is slower and shows the same. To write the summaries of reports by hand:
+A summary says nothing its report does not, and its `generated_at` is its
+report's. The report job writes it after the report and removes the old one
+before replacing a report; when that removal fails and the old one may still be
+there, it leaves the report as it was and fails. So a summary never describes
+another report than the one beside it. Only the dashboard reads them, for the
+Overview's figures and night pickers and Run Trends' regression markers; where
+one is missing or of another schema it summarizes the report itself, which is
+slower and shows the same. A night the Overview opens whose report was built at
+another time than the summary it holds (kept from before a re-run of the report
+job) is read again, both files. A summary that does not arrive is made from
+the report for the newest night and a linked one; other nights are left out
+and read again on the next interaction. To write the summaries of reports by hand:
 
 ```bash
 python -m k4bench.regression.summary reports/sim/*/report.json
