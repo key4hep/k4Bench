@@ -20,21 +20,23 @@ OLD, NEW = "key4hep-2026-12-12", "key4hep-2026-12-14"
 CLD = run_path(SIM, "CLD_o2_v08", PLAT)
 
 # The XRootD clients over a local directory, as the real ones behave: a session
-# echoes every command, reports an error on stderr, and exits with 0 regardless.
+# prompts for every command, echoes a long one scrolled to 80 columns, reports an
+# error on stderr, and exits with 0 regardless.
 XRDFS = """#!/bin/bash
 shift
 if [[ "${1:-}" == rm ]]; then rm "${EOS_LOCAL}$2" 2>/dev/null || exit 54; exit 0; fi
 echo session >> "${EOS_LOCAL}/sessions"
+prompt="[eos.example:1094] / > "
 while read -r _ path; do
     if [[ -n "${STOPS_AT:-}" && "${path}" == *"${STOPS_AT}" ]]; then exit 0; fi
-    echo "[eos.example:1094] / > ls ${path}"
+    echo "${prompt}"$'\\r<'"${path: -50}"
     if [[ -d "${EOS_LOCAL}${path}" ]]; then
         find "${EOS_LOCAL}${path}" -mindepth 1 -maxdepth 1 -printf "${path}/%f\\n"
     else
         echo "[ERROR] Server responded with an error: [3011] No such file; ${path}" >&2
     fi
 done
-echo "[eos.example:1094] / > Goodbye."
+echo "${prompt}Goodbye."
 """
 XRDCP = """#!/bin/bash
 [[ -z "${COPY_FAILS:-}" ]] || { echo "[ERROR] no space left" >&2; exit 51; }

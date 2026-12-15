@@ -49,6 +49,9 @@ SCHEMA = 1
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
+#: What ``xrdfs`` puts before every command it reads, and before its farewell.
+_PROMPT = re.compile(r"\[[^]]+\] \S+ > ")
+
 #: How often an index is written before the directories are taken to change
 #: faster than they can be listed.
 _ATTEMPTS = 5
@@ -82,19 +85,23 @@ class Store:
         """What each of the store-relative *directories* holds, sorted, hidden
         names left out, read over one connection.
 
-        ``xrdfs`` reads commands from its standard input, echoes each, and
-        exits with 0 whatever became of them. So a directory whose command was
-        not echoed, or any error reported, fails the whole reading: a directory
-        that could not be listed must never pass for an empty one.
+        ``xrdfs`` reads commands from its standard input, prompting for each,
+        and exits with 0 whatever became of them. So a session that did not
+        prompt for every command and then take its leave, or that reported any
+        error, fails the whole reading: a directory that could not be listed
+        must never pass for an empty one. (The commands it echoes say less: it
+        scrolls a long one to the width of a terminal.)
         """
         wanted = {f"{self.root}/{directory}": directory for directory in directories}
         if not wanted:
             return {}
         done = _run(["xrdfs", self.host], "".join(f"ls {path}\n" for path in wanted))
         lines = done.stdout.splitlines()
-        echoed = {line.rpartition("> ls ")[2] for line in lines if "> ls " in line}
-        if "[ERROR]" in done.stderr or "[FATAL]" in done.stderr or not echoed >= set(wanted):
+        prompts = [line for line in lines if _PROMPT.match(line)]
+        if "[ERROR]" in done.stderr or "[FATAL]" in done.stderr:
             raise StoreError(f"could not list {self.host}: {done.stderr.strip()[-500:]}")
+        if len(prompts) != len(wanted) + 1 or not prompts[-1].endswith("Goodbye."):
+            raise StoreError(f"could not list {self.host}: the session ended early")
         found: dict[str, list[str]] = {directory: [] for directory in wanted.values()}
         for line in lines:
             parent, _, name = line.rpartition("/")
