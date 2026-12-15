@@ -760,13 +760,14 @@ Replacing files inside an existing run or night needs neither.
 
 A night's `report.json` is read whole or not at all, and a simulation report
 reaches 20 MB, most of it each verdict's history, hosts and event profile. A view
-that compares many nights takes one value and one severity per metric of each.
+that compares many nights takes one value and one severity per metric of each,
+and the confirmed regressions without the evidence behind them.
 So every report has a `summary.json` beside it, written by
 `k4bench/regression/summary.py`, about a thirtieth of a simulation report's size:
 
 ```json
 {
-  "schema": 1, "suite": "sim", "generated_at": "2026-12-14T21:00:00+00:00",
+  "schema": 2, "suite": "sim", "generated_at": "2026-12-14T21:00:00+00:00",
   "groups": {
     "detector": ["CLD_o2_v08"], "platform": ["…"], "sample": ["Zbb"],
     "k4h_release": ["key4hep-2026-12-14"], "run_date": ["2026-12-14"],
@@ -777,6 +778,10 @@ So every report has a `summary.json` beside it, written by
     "group": [0], "label": ["baseline"], "metric": ["wall_time_s"],
     "value": [812.4], "severity": ["WATCH"], "failed": [false],
     "run_id": ["2026-12-14"], "release_date": ["2026-12-14"]
+  },
+  "regressions": {
+    "detector": ["CLD_o2_v08"], "metric": ["wall_time_s"], "severity": ["CONFIRMED"],
+    "onset_run_date": ["2026-12-14"], "last_accepted_run_date": ["2026-12-13"], "…": []
   }
 }
 ```
@@ -788,15 +793,19 @@ the report, whatever became of it: `state` is its worst state (`FAILURE`,
 read. `values` has one entry per metric of a whole run that has a finite value,
 naming its group by position; `failed` says whether its configuration failed, and
 `run_id` and `release_date` are its verdict's own. A component's or region's
-verdict is left out but counts towards its group's `state`. The format is the
-same for every suite.
+value is left out but counts towards its group's `state`. `regressions` has
+every confirmed verdict of the report, components' and regions' included, with
+every field a verdict in `report.json` has except its evidence: `history`,
+`region_deltas`, `event_profile` and `component_deltas`. The format is the same
+for every suite.
 
 A summary says nothing its report does not, and its `generated_at` is its
 report's. The report job writes it after the report and removes the old one
 before replacing a report; when that removal fails and the old one may still be
 there, it leaves the report as it was and fails. So a summary never describes
 another report than the one beside it. Only the dashboard reads them, for the
-Overview's figures and night pickers and Run Trends' regression markers; where
+Overview's figures and night pickers, Run Trends' regression markers and Stack
+Changes' regressions in a release range; where
 one is missing or of another schema it summarizes the report itself, which is
 slower and shows the same. A night the Overview opens whose report was built at
 another time than the summary it holds (kept from before a re-run of the report
