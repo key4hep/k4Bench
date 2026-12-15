@@ -11,17 +11,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
 
-from k4bench.analysis import loader
+from k4bench.analysis.loader import parse_day
 from k4bench.labels import pretty_release
 
 #: How many of the newest releases the window opens on.
 DEFAULT_RELEASES = 10
-
-
-def parse_day(raw: str) -> date | None:
-    """The date a ``YYYY-MM-DD`` directory name spells, or ``None``."""
-    day = loader.release_day(raw)
-    return date.fromisoformat(day) if day else None
 
 
 def to_dates(raw: Iterable[str]) -> list[date]:

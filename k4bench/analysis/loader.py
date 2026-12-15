@@ -96,20 +96,25 @@ def failed_config_mask(df: pd.DataFrame) -> pd.Series:
     return (recorded & returncodes.ne(0).fillna(True)).astype(bool)
 
 
-def release_day(value: object) -> str:
-    """*value* as a ``YYYY-MM-DD`` day, or ``""`` when it names none.
+def parse_day(value: object) -> date | None:
+    """The day *value* names, or ``None`` when it names none.
 
-    A string already spelled that way is checked without pandas, whose parse of
-    a single value costs a few hundred times more: the dashboard asks this of
-    every verdict and store directory it draws."""
+    A ``YYYY-MM-DD`` string is read without pandas, whose parse of a single
+    value costs a few hundred times more: the dashboard asks this of every
+    verdict and store directory it draws."""
     if isinstance(value, str) and _ISO_DAY.fullmatch(value):
         try:
-            date.fromisoformat(value)
-            return value
+            return date.fromisoformat(value)
         except ValueError:
             pass
     day = pd.to_datetime(value, errors="coerce")
-    return "" if pd.isna(day) else day.strftime("%Y-%m-%d")
+    return None if pd.isna(day) else day.date()
+
+
+def release_day(value: object) -> str:
+    """*value* as a ``YYYY-MM-DD`` day, or ``""`` when it names none."""
+    day = parse_day(value)
+    return day.isoformat() if day else ""
 
 
 def run_key(run_id: object, release: object) -> str:

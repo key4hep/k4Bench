@@ -350,12 +350,12 @@ def test_a_link_to_a_level_published_since_its_listing_was_cached_opens_it(
     assert _picked(at)[1:5] == (detector, platform, stack, sample)
     assert not at.warning
     assert not [c for c in _captions(at) if c.startswith("⚠️")]
-    # The trend window's releases and run dates are read afresh too, so its
-    # history holds what the link opened.
-    assert {
-        ("cached_list_run_dates", (detector, platform, sample)),
-        ("cached_list_stacks", (detector, platform)),
-    } <= set(at.session_state["forgotten"])
+    # The trend window offers the link's release, and its run dates are read
+    # afresh too, so its history holds what the link opened.
+    assert stack in at.session_state["picked"].releases
+    assert ("cached_list_run_dates", (detector, platform, sample)) in (
+        at.session_state["forgotten"]
+    )
 
 
 def test_a_link_the_cache_already_holds_reads_nothing_again():
@@ -526,7 +526,7 @@ def _window_app(
     selection = sidebar.RunSelection(RunRef(
         window_kwargs.get("suite", "sim"), st.session_state.get("detector", "CLD_o2_v09"),
         "PLAT", "key4hep-2026-10-10", "single_e-_10GeV", "2026-10-10",
-    ), "/cache/run")
+    ), "/cache/run", releases=tuple(st.session_state.get("scanned", ())))
     # A test changes section mid-session through "across".
     st.session_state["window"] = window = sidebar.pick_trend_window(
         "https://store.invalid", selection, "/cache",
@@ -571,7 +571,7 @@ LONG_RUNS = {_rel(d): [f"2026-{d}"] for d in ("09-24", "09-26", "09-28", "10-10"
 
 def _run_window(
     run_dates, report_nights=REPORT_NIGHTS, platform_stacks=PLATFORM_STACKS,
-    across=True, params=None, **window_kwargs,
+    across=True, params=None, scanned=(), **window_kwargs,
 ) -> AppTest:
     at = AppTest.from_function(
         _window_app,
@@ -581,6 +581,7 @@ def _run_window(
         ),
         default_timeout=30,
     )
+    at.session_state["scanned"] = scanned
     for key, value in (params or {}).items():
         at.query_params[key] = value
     at.run()
@@ -668,6 +669,24 @@ def test_across_detectors_the_run_dates_are_listed_only_when_a_history_asks():
     assert at.session_state["suites"] == []
     assert _listed(at) == (f"/cache/{_rel('09-24')}/2026-09-24", f"/cache/{_rel('09-26')}/2026-09-26")
     assert at.session_state["suites"] == ["sim"]
+
+
+@pytest.mark.parametrize("last, nights_to", [("10-10", "10-11"), ("10-08", "10-09")])
+def test_across_detectors_a_release_only_the_sidebars_scan_holds_is_offered(last, nights_to):
+    # The platform's listing was cached before 10-10 was published, the scan
+    # behind the Stack selector after it.
+    linked = f"{_rel('10-08')}..{_rel(last)}"
+    at = _run_window(
+        LONG_RUNS, platform_stacks=PLATFORM_STACKS[2:], scanned=(_rel("10-10"), _rel("10-08")),
+        params={"releases": linked},
+    )
+    assert at.select_slider[0].value == (_rel("10-08"), _rel(last))
+    assert _query(at)["releases"] == linked
+    # Without 10-10, the nights that judged it would count as 10-08's.
+    assert at.session_state["window"].dates == (
+        date(2026, 10, 8), date.fromisoformat(f"2026-{nights_to}"),
+    )
+    assert at.session_state["suites"] == []
 
 
 def test_across_detectors_a_window_without_the_detectors_runs_downloads_nothing():

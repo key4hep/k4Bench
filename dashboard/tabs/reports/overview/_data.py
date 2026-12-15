@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import pandas as pd
 
+from k4bench.analysis.loader import parse_day
 from k4bench.labels import BASELINE_LABEL
 from k4bench.regression.models import NightlyReport, RunGroupReport, Severity
 from k4bench.regression.render import detector_badge
@@ -27,7 +28,6 @@ from tabs._regression_flags import (
     failed_config_labels,
     pretty_metric,
 )
-from trend_window import parse_day
 from ui_utils import DASHES, PALETTE_NAMES, PALETTES, SYMBOLS, auto_palette_index
 
 #: The one config compared across detectors — the unpatched full-detector run

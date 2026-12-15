@@ -36,7 +36,6 @@ from remote_cache import (
     cached_list_report_dates,
     cached_list_run_dates,
     cached_list_runs,
-    cached_list_stacks,
     cached_scan_stack_samples,
     forget,
     list_platform_stacks,
@@ -88,6 +87,9 @@ class RunSelection:
     #: The store it is downloaded from, and the cache it is downloaded into.
     base_url: str = ""
     cache_dir: str = ""
+    #: The releases the Stack selector offers: those holding the sample for
+    #: the detector, newest first.
+    releases: tuple[str, ...] = ()
 
     @property
     def detector(self) -> str:
@@ -213,7 +215,7 @@ def pick_run(
         unsafe_allow_html=True,
     )
     # Whether a listing was read again for a link: then the trend window's
-    # releases and run dates are too, so its history holds what the link opened.
+    # run dates are too, so its history holds what the link opened.
     reread: list[str] = []
 
     try:
@@ -315,7 +317,6 @@ def pick_run(
     )
     if reread:
         forget(cached_list_run_dates, base_url, suite, detector, platform, sample)
-        forget(cached_list_stacks, base_url, suite, detector, platform)
     if run is None:
         return None
     ref = RunRef(suite, detector, platform, stack, sample, run)
@@ -326,7 +327,7 @@ def pick_run(
     except Exception as err:
         st.error(f"Failed to download the run measured {run} with {stack}: {err}")
         return None
-    return RunSelection(ref, data_dir, base_url, cache_dir)
+    return RunSelection(ref, data_dir, base_url, cache_dir, tuple(stacks))
 
 
 def _linked(key: str, param: str) -> str | None:
@@ -498,7 +499,12 @@ def pick_trend_window(
         except Exception as err:
             st.warning(f"Could not scan trend run dates: {err}")
             stacks_dates, complete = {}, False
-    releases = dated_releases([*platform_stacks, *(stacks_dates or ())])
+    # The selected detector's own releases are folded into the platform's, so a
+    # listing cached before one of them was published cannot hide it, nor count
+    # the nights that judged it as the release before's.
+    releases = dated_releases([
+        *platform_stacks, *(run.releases if stacks_dates is None else stacks_dates),
+    ])
 
     # The nightly report nights — one cached directory listing, the same one
     # the Overview tab reads. They bound the nights the Overview draws.
