@@ -6,6 +6,8 @@ comments' ``/?tab=…`` deep links open it; every other page has its own path.
 """
 from __future__ import annotations
 
+import gc
+
 import streamlit as st
 
 import sim_page
@@ -28,3 +30,7 @@ PAGES = [
 
 configure_page()
 st.navigation(PAGES, position="top").run()
+# The garbage a page run leaves is collected once it is over, as Streamlit
+# would after every run: not after each fragment run (see .streamlit/config.toml),
+# which a fragment run does not reach.
+gc.collect()
