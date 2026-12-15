@@ -1,0 +1,8 @@
+# Read by `streamlit run app.py` from this directory, the container's included.
+
+[runner]
+# Streamlit collects garbage in full after every run, a fragment's included.
+# With the dashboard's caches in memory one collection takes ~0.4 s of CPU, and
+# the chat window redraws an answer being written every 0.3 s: answering would
+# be all collecting. app.py collects after each page run instead.
+postScriptGC = false
