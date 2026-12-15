@@ -44,10 +44,20 @@ from __future__ import annotations
 import functools
 import logging
 import threading
+import time
 
 import streamlit as st
 
-from chat.access import CODES, INTRANET, INTRANET_PATH
+from chat.access import (
+    CODES,
+    IDENTITY_COOKIE,
+    INTRANET,
+    INTRANET_PATH,
+    SSO_CHANNEL,
+    SSO_START_PATH,
+    signed_in,
+    verify_identity,
+)
 from chat.agent import compact_history
 from chat.answering import Answer
 from chat.limits import RateLimiter
@@ -66,16 +76,28 @@ _OPEN = "chat_open"
 #: was inconclusive (a timeout, a network error, a server error); absent until
 #: the first probe answers. Anything but :data:`INSIDE` counts as outside.
 _SIDE = "chat_side"
+#: When the probe last found the session inside, on :func:`time.monotonic`.
+_SIDE_AT = "chat_side_at"
 #: Intranet probes this session has drawn, one key each (``k4b_chat_probe_<n>``).
 _PROBES = "chat_probes"
+#: Inconclusive answers this session's probes have had.
+_INCONCLUSIVE = "chat_inconclusive"
 #: Whether a probe is drawn and its answer awaited.
 _PROBING = "chat_probing"
 #: Whether a chat was opened while a probe was awaited, to be logged once it answers.
 _OPENED_WHILE_PROBING = "chat_opened_while_probing"
 INSIDE, OUTSIDE, UNKNOWN = "inside", "outside", "unknown"
-#: Probes one session may draw: the first, then one more on each opening of the
-#: chat after an inconclusive answer, up to this many in all.
+#: Inconclusive probe answers one session may have: after the first, another
+#: probe on each opening of the chat, until this many.
 MAX_PROBES = 3
+#: Seconds a session found inside counts as inside without asking again; then
+#: the next opening of the chat, or the next question, probes again, and the
+#: session counts as inside until the answer says otherwise.
+INSIDE_LIFETIME = 3600.0
+#: The CERN identity signed in, in this session or by the browser's cookie.
+_USER = "chat_user"
+#: Whether the last sign-in in the popup failed.
+_SIGN_IN_FAILED = "chat_sign_in_failed"
 _PENDING = "chat_pending"
 #: The :class:`chat.answering.Answer` being written, until it is in the conversation.
 _ANSWER = "chat_answer"
@@ -144,6 +166,21 @@ _CSS = """
     overflow-y: auto !important;
 }
 .st-key-k4b_chat_panel h4 { padding: 0; margin: 0; }
+/* Signing in: a card as tall as its content, not the chat's height. */
+.st-key-k4b_chat_panel:has(.st-key-k4b_chat_signin) { height: auto !important; }
+.st-key-k4b_chat_signin { padding: 1.4rem 0.6rem 1rem; text-align: center; }
+.st-key-k4b_chat_signin_icon p {
+    display: flex; align-items: center; justify-content: center;
+    width: 3.4rem; height: 3.4rem; margin: 0 0 0.2rem; border-radius: 50%;
+    font-size: 1.7rem; line-height: 1;
+    background: light-dark(rgba(49, 51, 63, 0.06), rgba(250, 250, 250, 0.08));
+}
+.st-key-k4b_chat_signin p { margin-bottom: 0; }
+.st-key-k4b_chat_signin_note p {
+    color: var(--k4b-muted); font-size: 0.9rem; text-align: center; text-wrap: balance;
+}
+.st-key-k4b_chat_signin .st-key-k4b_chat_sign_in { margin-top: 0.4rem; }
+.st-key-k4b_chat_signin [data-testid="stCaptionContainer"] p { text-align: center; text-wrap: balance; }
 .st-key-k4b_chat_panel [data-testid="stCaptionContainer"] { font-size: 0.72rem; }
 .st-key-k4b_chat_panel > [data-testid="stElementContainer"] [data-testid="stCaptionContainer"] {
     margin: 0;
@@ -352,6 +389,43 @@ export default function ({ data, setTriggerValue }) {
 }
 """)
 
+#: Drawn, hidden, while the session may not ask: a click on the chat button or
+#: on the window's sign-in button opens CERN's sign-in in a popup, within the
+#: click, as browsers require of a popup. The popup ends by posting on
+#: :data:`chat.access.SSO_CHANNEL`; a message for this tab triggers
+#: ``signed_in`` with its code, or ``failed``. The tab's id lives in its
+#: ``sessionStorage``, so each browser tab has its own.
+_sso = st.components.v2.component("k4b_chat_sso", js="""
+export default function ({ data, setTriggerValue }) {
+  let tab = sessionStorage.getItem("k4b-chat-tab");
+  if (!tab) {
+    tab = crypto.randomUUID().replaceAll("-", "");
+    sessionStorage.setItem("k4b-chat-tab", tab);
+  }
+  const start = `${data.start}?tab=${encodeURIComponent(tab)}`;
+  const onClick = (event) => {
+    if (event.target instanceof Element
+        && event.target.closest(".st-key-k4b_chat_bubble, .st-key-k4b_chat_sign_in")) {
+      window.open(start, "k4b-sso", "popup,width=520,height=640")?.focus();
+    }
+  };
+  document.addEventListener("click", onClick, true);
+  const channel = new BroadcastChannel(data.channel);
+  channel.onmessage = ({ data: message }) => {
+    if (!message || message.tab !== tab) return;
+    if (message.type === "done" && typeof message.code === "string") {
+      setTriggerValue("signed_in", message.code);
+    } else if (message.type === "failed") {
+      setTriggerValue("failed", true);
+    }
+  };
+  return () => {
+    document.removeEventListener("click", onClick, true);
+    channel.close();
+  };
+}
+""")
+
 _SHARED_LOCK = threading.Lock()
 _ROUTERS: dict[tuple, ModelRouter] = {}
 _LIMITERS: dict[tuple, RateLimiter] = {}
@@ -385,7 +459,9 @@ def render_chat(config: Config) -> None:
 
 @st.fragment(key=_WINDOW)
 def _chat_window(config: Config) -> None:
+    chat: ChatConfig = config.chat
     _settle()
+    allowed = _allowed(chat)
     with st.container(key="k4b_chat"):
         with st.container(key="k4b_chat_script"):
             st.html(_JS, unsafe_allow_javascript=True)
@@ -393,6 +469,14 @@ def _chat_window(config: Config) -> None:
                 key = f"k4b_chat_probe_{st.session_state.get(_PROBES, 0)}"
                 st.session_state[_PROBING] = True
                 _probe(key=key, data=INTRANET_PATH, on_probed_change=functools.partial(_probed, key))
+            if not allowed and chat.sso is not None:
+                _sso(
+                    key="k4b_chat_sso", data={"start": SSO_START_PATH, "channel": SSO_CHANNEL},
+                    on_signed_in_change=_signed_in, on_failed_change=_sign_in_failed,
+                )
+        # Outside CERN without a sign-in to offer, there is no chat.
+        if not allowed and chat.sso is None:
+            return
         if not st.session_state.get(_OPEN):
             st.button(
                 "", icon=":material/forum:", type="primary", key="k4b_chat_bubble",
@@ -400,19 +484,53 @@ def _chat_window(config: Config) -> None:
             )
             return
         with st.container(key="k4b_chat_panel"):
-            _panel(config)
+            if allowed:
+                _panel(config)
+            else:
+                _sign_in_panel()
+
+
+def _header(*, reset: bool) -> None:
+    header = st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False)
+    header.markdown("#### Ask k4Bench AI", width="stretch")
+    if reset:
+        header.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
+                      on_click=_reset, help="New chat")
+    header.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
+                  on_click=_set_open, args=(False,), help="Close")
+
+
+def _sign_in_panel() -> None:
+    """The window for a viewer outside CERN who has not signed in: the click
+    that opened it opened CERN's sign-in too (:data:`_sso`)."""
+    _header(reset=False)
+    with st.container(key="k4b_chat_signin", horizontal_alignment="center", gap="small"):
+        with st.container(key="k4b_chat_signin_icon", width="content"):
+            st.markdown(":material/lock_person:", width="content")
+        st.markdown("**Sign in with your CERN account**", width="content")
+        with st.container(key="k4b_chat_signin_note"):
+            st.markdown(
+                "Outside the CERN network, the chat is open to anyone with a CERN account. "
+                "Inside CERN, no sign-in is needed."
+            )
+        # Its click opens the sign-in through :data:`_sso`, as the chat button's does.
+        st.button("Sign in with CERN", icon=":material/login:", type="primary",
+                  key="k4b_chat_sign_in", on_click=_sign_in_again, width="stretch")
+        if st.session_state.get(_SIGN_IN_FAILED):
+            st.warning("Signing in did not work. Please try again.", icon=":material/error:")
+        else:
+            st.caption(
+                "A CERN sign-in window has opened. Already signed in to CERN? "
+                "It closes by itself."
+            )
+    st.caption("AI answers can be wrong, use with caution · Created by Joshua Falco Beirer")
 
 
 def _panel(config: Config) -> None:
     chat: ChatConfig = config.chat
     transcript, _ = _conversation()
 
-    header = st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=False)
-    header.markdown("#### Ask k4Bench AI", width="stretch")
-    header.button("", icon=":material/edit_square:", type="tertiary", key="k4b_chat_reset",
-                  on_click=_reset, help="New chat")
-    header.button("", icon=":material/close:", type="tertiary", key="k4b_chat_close",
-                  on_click=_set_open, args=(False,), help="Close")
+    _header(reset=True)
     view = current_view()
     if view is not None:
         where = " · ".join(filter(None, (view.page, view.section, view.detector, view.sample)))
@@ -461,18 +579,26 @@ def _set_open(value: bool) -> None:
     st.session_state[_OPEN] = value
     if not value:
         return
-    if (st.session_state.get(_SIDE) == UNKNOWN
-            and st.session_state.get(_PROBES, 0) < MAX_PROBES):
-        st.session_state[_PROBING] = True
+    _recheck_side()
     if _probe_due():
         st.session_state[_OPENED_WHILE_PROBING] = True
     else:
         _log_side()
 
 
+def _recheck_side() -> None:
+    """Probe again when the last answer was inconclusive (a few times at
+    most) or found the session inside too long ago."""
+    side = st.session_state.get(_SIDE)
+    if side == UNKNOWN and st.session_state.get(_INCONCLUSIVE, 0) < MAX_PROBES:
+        st.session_state[_PROBING] = True
+    elif side == INSIDE and time.monotonic() - st.session_state.get(_SIDE_AT, 0.0) > INSIDE_LIFETIME:
+        st.session_state[_PROBING] = True
+
+
 def _probe_due() -> bool:
     """Whether the window draws an intranet probe: before the first answer,
-    and when an opening of the chat asked for another (:func:`_set_open`)."""
+    and when an opening of the chat or a question asked for another."""
     return _SIDE not in st.session_state or bool(st.session_state.get(_PROBING))
 
 
@@ -485,10 +611,12 @@ def _probed(key: str) -> None:
     result = result if isinstance(result, dict) else {}
     if CODES.redeem(result.get("code")) == INTRANET:
         side = INSIDE
+        st.session_state[_SIDE_AT] = time.monotonic()
     elif result.get("refused") is True:
         side = OUTSIDE
     else:
         side = UNKNOWN
+        st.session_state[_INCONCLUSIVE] = st.session_state.get(_INCONCLUSIVE, 0) + 1
     st.session_state[_SIDE] = side
     st.session_state[_PROBES] = st.session_state.get(_PROBES, 0) + 1
     st.session_state[_PROBING] = False
@@ -496,11 +624,55 @@ def _probed(key: str) -> None:
         _log_side()
 
 
+def _user(chat: ChatConfig) -> str | None:
+    """Who is signed in with CERN: in this session, or by the browser's
+    cookie from an earlier one."""
+    user = st.session_state.get(_USER)
+    if user is None and chat.sso is not None:
+        try:
+            cookie = st.context.cookies.get(IDENTITY_COOKIE)
+        except Exception:  # noqa: BLE001 - no request context, e.g. in AppTest
+            cookie = None
+        user = verify_identity(chat.sso.cookie_secret, cookie)
+        if user is not None:
+            st.session_state[_USER] = user
+    return user
+
+
+def _allowed(chat: ChatConfig) -> bool:
+    """Whether this session may ask: inside CERN, or signed in with CERN."""
+    return st.session_state.get(_SIDE) == INSIDE or _user(chat) is not None
+
+
+def _signed_in() -> None:
+    """:data:`_sso`'s callback for a finished sign-in: the code the popup
+    posted names who signed in, once."""
+    user = signed_in(CODES.redeem(st.session_state["k4b_chat_sso"].get("signed_in")))
+    if user is None:
+        st.session_state[_SIGN_IN_FAILED] = True
+        return
+    st.session_state[_USER] = user
+    st.session_state.pop(_SIGN_IN_FAILED, None)
+    st.session_state[_OPEN] = True
+    _log.info("chat: signed in with CERN")
+
+
+def _sign_in_failed() -> None:
+    st.session_state[_SIGN_IN_FAILED] = True
+
+
+def _sign_in_again() -> None:
+    """The sign-in button's callback; its click has opened the popup again."""
+    st.session_state.pop(_SIGN_IN_FAILED, None)
+
+
 def _log_side() -> None:
     """Log which side of the CERN network the chat was opened from."""
     side = st.session_state.get(_SIDE)
     where = {INSIDE: "inside CERN", OUTSIDE: "outside CERN"}.get(
         side, "outside CERN (the intranet probe was inconclusive)")
+    if side != INSIDE:
+        where += ", signed in" if st.session_state.get(_USER) else ", not signed in"
     _log.info("chat: opened %s", where)
 
 
@@ -550,6 +722,11 @@ def _ask_now(config: Config, chat: ChatConfig, question: str) -> None:
     if len(question) > MAX_QUESTION_CHARS:
         st.warning(f"Please keep questions under {MAX_QUESTION_CHARS} characters.")
         return
+    if not _allowed(chat):
+        st.warning("Outside the CERN network, please sign in with CERN to ask.",
+                   icon=":material/login:")
+        return
+    _recheck_side()
     refusal = _limiter(chat.per_client_hourly, chat.global_hourly).allow(_client_id())
     if refusal:
         st.warning(refusal, icon=":material/hourglass_top:")
@@ -639,7 +816,8 @@ def _footer(record: dict) -> None:
 
 
 def _client_id() -> str:
-    """The address the request came from: the last hop of ``X-Forwarded-For``,
+    """Who is asking, for the rate limits: the CERN identity signed in, else
+    the address the request came from: the last hop of ``X-Forwarded-For``,
     which the OpenShift router appends itself (earlier hops are whatever the
     client claimed), else the socket's peer.
 
@@ -647,6 +825,9 @@ def _client_id() -> str:
     client sent, so the lines are read in order and the last hop of the last
     one taken: the first line alone could be the client's.
     """
+    user = st.session_state.get(_USER)
+    if user is not None:
+        return f"sso:{user}"
     try:
         lines = st.context.headers.get_all("X-Forwarded-For")
         peer = st.context.ip_address

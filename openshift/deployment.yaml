@@ -43,6 +43,28 @@ spec:
                   name: k4bench-chat
                   key: api-key
                   optional: true
+            # The chat's CERN sign-in for viewers outside CERN, from a secret
+            # created by hand (see docs/user-guide/features/dashboard.md,
+            # Deployment). Optional: without it, the chat is for viewers
+            # inside CERN only.
+            - name: K4BENCH_CHAT_SSO_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: k4bench-chat-sso
+                  key: client-id
+                  optional: true
+            - name: K4BENCH_CHAT_SSO_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: k4bench-chat-sso
+                  key: client-secret
+                  optional: true
+            - name: K4BENCH_CHAT_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: k4bench-chat-sso
+                  key: cookie-secret
+                  optional: true
           resources:
             requests:
               memory: "256Mi"

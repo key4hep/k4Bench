@@ -31,6 +31,65 @@ DEFAULT_PER_CLIENT_HOURLY = 300
 DEFAULT_GLOBAL_HOURLY = 3000
 
 
+#: The variables of :class:`SsoConfig`, by field.
+SSO_VARS = {
+    "client_id": "K4BENCH_CHAT_SSO_CLIENT_ID",
+    "client_secret": "K4BENCH_CHAT_SSO_CLIENT_SECRET",
+    "cookie_secret": "K4BENCH_CHAT_COOKIE_SECRET",
+}
+
+#: The shortest cookie secret accepted: it signs who is signed in.
+MIN_COOKIE_SECRET = 32
+
+
+@dataclass(frozen=True)
+class SsoConfig:
+    """The chat's CERN sign-in, for viewers outside the CERN network: the
+    dashboard's client in the CERN Application Portal, and the secret that
+    signs its "signed in" cookie (see :mod:`chat.access`)."""
+
+    client_id: str
+    client_secret: str = field(repr=False)
+    cookie_secret: str = field(repr=False)
+    #: This deployment's own URL, without a trailing slash.
+    dashboard_url: str
+
+    @property
+    def redirect_uri(self) -> str:
+        """Where CERN's sign-in sends the browser back to, as registered."""
+        return f"{self.dashboard_url}/sso/callback"
+
+    @property
+    def secure(self) -> bool:
+        """Whether the dashboard is served over HTTPS, and its cookies are
+        marked ``Secure``."""
+        return self.dashboard_url.startswith("https://")
+
+    @staticmethod
+    def problems() -> list[str]:
+        """Why the variables set give no sign-in, when some are set: a missing
+        one, or a cookie secret too short. Empty when all or none are set."""
+        values = {var: os.environ.get(var, "").strip() for var in SSO_VARS.values()}
+        if not any(values.values()):
+            return []
+        problems = [f"{var} is not set" for var, value in values.items() if not value]
+        secret = values[SSO_VARS["cookie_secret"]]
+        if secret and len(secret) < MIN_COOKIE_SECRET:
+            problems.append(f"{SSO_VARS['cookie_secret']} is shorter than {MIN_COOKIE_SECRET} characters")
+        return problems
+
+    @classmethod
+    def from_env(cls) -> SsoConfig | None:
+        """The sign-in's settings, or ``None`` when its variables are not all
+        set and valid (see :meth:`problems`): then the chat is for viewers
+        inside CERN only."""
+        values = {name: os.environ.get(var, "").strip() for name, var in SSO_VARS.items()}
+        if not all(values.values()) or cls.problems():
+            return None
+        url = os.environ.get("K4BENCH_DASHBOARD_URL", DEFAULT_DASHBOARD_URL).strip().rstrip("/")
+        return cls(dashboard_url=url, **values)
+
+
 @dataclass(frozen=True)
 class ChatConfig:
     """The chat drawer's model endpoint and its abuse limits."""
@@ -43,6 +102,9 @@ class ChatConfig:
     per_client_hourly: int
     #: Questions the whole deployment answers per hour, across every client.
     global_hourly: int
+    #: The CERN sign-in for viewers outside CERN; without it, the chat is for
+    #: viewers inside CERN only.
+    sso: SsoConfig | None = None
 
     @classmethod
     def from_env(cls) -> ChatConfig | None:
@@ -64,6 +126,7 @@ class ChatConfig:
             models=models,
             per_client_hourly=_positive_int("K4BENCH_CHAT_PER_CLIENT_HOURLY", DEFAULT_PER_CLIENT_HOURLY),
             global_hourly=_positive_int("K4BENCH_CHAT_GLOBAL_HOURLY", DEFAULT_GLOBAL_HOURLY),
+            sso=SsoConfig.from_env(),
         )
 
 

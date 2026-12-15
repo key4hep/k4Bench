@@ -1303,8 +1303,9 @@ question through these tools, ranked on naming the right pull request, calling
 noise noise and inventing nothing, then on speed. The models that failed are
 not in it.
 
-**Limits.** The dashboard needs no login, so the chat answers at most
-`K4BENCH_CHAT_PER_CLIENT_HOURLY` questions per client address and
+**Limits.** The chat answers at most
+`K4BENCH_CHAT_PER_CLIENT_HOURLY` questions per person signed in with CERN, or
+per client address inside CERN, and
 `K4BENCH_CHAT_GLOBAL_HOURLY` in total per hour (kept outside Streamlit's caches,
 so **Refresh Data** does not reset them). They are set against floods, such as a
 script hammering the chat, not to ration people: an answer takes tens of
@@ -1319,6 +1320,16 @@ Without `K4BENCH_CHAT_API_KEY`, or with `K4BENCH_CHAT_ENABLED=0`, there is no
 chat button. Reading a local directory there is no store to read, so no chat
 either.
 
+**Who may ask.** Inside the CERN network, everyone, with no login. Outside it,
+anyone who signs in with CERN's single sign-on. The dashboard itself needs no
+login anywhere, and outside CERN looks the same: the chat button opens CERN's
+sign-in in a small popup together with the chat window, which says so. Someone
+already signed in to CERN sees the popup close by itself after a moment; anyone
+else signs in there. The page behind never reloads, and once the popup is done
+the window turns into the chat. A cookie then spares that browser the popup for
+30 days. Without the sign-in configured (see Deployment), viewers outside CERN
+get no chat button.
+
 **Inside or outside CERN.** The chat tells whether a viewer is inside the CERN
 network the way CERN's PaaS does. The dashboard's route lifts the PaaS's
 intranet-only restriction; a second route on the same host, for the single
@@ -1330,8 +1341,20 @@ through the intranet route (the route marks what it forwards with an
 `X-K4bench-Route` header, which the public route deletes). A refusal is
 final; an answer that settles nothing, such as a timeout, a dropped connection
 or a server error, counts as outside and is asked again the next time the chat
-is opened, up to three times a session. The dashboard logs which side each
-opened chat was on (`chat: opened inside CERN`), once the answer is in.
+is opened, up to three times a session. A session found inside counts as inside
+for an hour; after that the next opening of the chat or the next question asks
+again, so a laptop that has left CERN signs in. The dashboard logs which side
+each opened chat was on (`chat: opened inside CERN`, or `outside CERN, signed
+in`), once the answer is in, and each sign-in (`chat: signed in with CERN`).
+
+**Signing in.** The popup starts at `/sso/start`, goes through CERN's OpenID
+Connect sign-in, and comes back to `/sso/callback`, which `server.py` serves
+next to the app (`dashboard/chat/access.py`). The callback turns the identity
+CERN vouched for into a one-time code, posted only to this browser's dashboard
+tabs, and the tab that opened the popup redeems it; a sign-in link sent to
+someone else therefore signs in nobody but them. It also sets the `k4b_chat_id`
+cookie (HTTP-only, signed with the cookie secret, 30 days), which later
+sessions of the browser read instead of opening the popup.
 `streamlit run app.py` serves no such path, so a local dashboard is always
 outside; `streamlit run server.py` serves it.
 
@@ -1353,6 +1376,9 @@ endpoint, via environment variables read by
 | `K4BENCH_CHAT_PER_CLIENT_HOURLY` | `300` | questions one client address may ask per hour |
 | `K4BENCH_CHAT_GLOBAL_HOURLY` | `3000` | questions answered per hour across all clients |
 | `K4BENCH_CHAT_ENABLED` | `1` | `0` hides the chat whatever else is set |
+| `K4BENCH_CHAT_SSO_CLIENT_ID` | *(unset)* | the dashboard's client in the CERN Application Portal; with the next two, the CERN sign-in for viewers outside CERN |
+| `K4BENCH_CHAT_SSO_CLIENT_SECRET` | *(unset)* | that client's secret |
+| `K4BENCH_CHAT_COOKIE_SECRET` | *(unset)* | at least 32 random characters, signing the sign-in's cookies |
 
 === "Against your own runs"
 
@@ -1427,3 +1453,25 @@ oc create secret generic k4bench-chat --from-literal=api-key=<key>
 The Deployment reads it as `K4BENCH_CHAT_API_KEY` and runs without the chat
 while the secret is absent. Deleting the secret and restarting the pod, or
 setting `K4BENCH_CHAT_ENABLED=0`, takes the chat down.
+
+The CERN sign-in is a client registered in the
+[CERN Application Portal](https://application-portal.web.cern.ch): an SSO
+registration with OpenID Connect, confidential, with redirect URI
+`https://k4bench-dashboard.app.cern.ch/sso/callback` (add
+`http://localhost:8501/sso/callback` to try it locally) and no role
+restriction, so any CERN account can sign in. Its client ID and secret go into a
+second secret, together with a random cookie secret:
+
+```bash
+read -rp 'Client ID: ' CID
+read -rsp 'Client secret: ' CSECRET; echo
+oc create secret generic k4bench-chat-sso \
+  --from-literal=client-id="$CID" \
+  --from-literal=client-secret="$CSECRET" \
+  --from-literal=cookie-secret="$(openssl rand -base64 48)"
+unset CID CSECRET
+```
+
+Without that secret, or with only part of it (the pod's log names what is
+missing), the chat is for viewers inside CERN only. Replacing the cookie secret
+signs everyone out.
