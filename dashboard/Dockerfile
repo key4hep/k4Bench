@@ -1,4 +1,6 @@
-FROM python:3.13-slim
+# Docker Hub's official image through CERN's proxy cache: Docker Hub allows an
+# address only a few anonymous pulls an hour, which a runner can use up.
+FROM registry.cern.ch/docker.io/library/python:3.13-slim
 
 WORKDIR /app
 
