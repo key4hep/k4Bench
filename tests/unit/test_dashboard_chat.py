@@ -1449,6 +1449,20 @@ def test_the_kill_switch_wins_over_a_key(chat_env, off):
 # ── the floating window ──────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _probes(monkeypatch):
+    """The intranet probes the window draws, as their keyword arguments.
+
+    A component registers with the runtime current when :mod:`chat.ui` is
+    first imported, and every AppTest brings a runtime of its own, so the
+    window draws this stand-in instead."""
+    from chat import ui
+
+    drawn = []
+    monkeypatch.setattr(ui, "_probe", lambda **kw: drawn.append(kw))
+    return drawn
+
+
 def _window_app(chat_enabled: bool):
     import streamlit as st  # noqa: F401 - the app's own imports, run as a script
 
@@ -1547,6 +1561,112 @@ def test_a_question_is_answered_in_the_window_and_limited_per_client(monkeypatch
     at.chat_input[0].set_value("And now?").run()
 
     assert any("1 questions this hour" in w.value for w in at.warning)
+
+
+class _Context:
+    """A stand-in for ``st.context``: the request's headers and peer."""
+
+    def __init__(self, headers, peer="10.0.0.1"):
+        from streamlit.runtime.context import StreamlitHeaders
+
+        self.headers = StreamlitHeaders(headers)
+        self.ip_address = peer
+
+
+@pytest.mark.parametrize(("headers", "peer", "expected"), [
+    ([("X-Forwarded-For", "137.138.1.2")], "10.0.0.1", "137.138.1.2"),
+    ([("X-Forwarded-For", "1.1.1.1, 137.138.1.2")], "10.0.0.1", "137.138.1.2"),
+    # The router's hop on a line of its own, after the client's made-up one.
+    ([("X-Forwarded-For", "137.138.1.2"), ("X-Forwarded-For", "8.8.8.8")], "10.0.0.1", "8.8.8.8"),
+    ([("X-Forwarded-For", "1.1.1.1"), ("X-Forwarded-For", "2.2.2.2, 8.8.8.8")], None, "8.8.8.8"),
+    ([], "10.0.0.1", "10.0.0.1"),
+    ([("X-Forwarded-For", "1.1.1.1, ")], "10.0.0.1", "10.0.0.1"),
+    ([], None, "unknown"),
+])
+def test_the_client_is_the_last_hop_of_the_last_forwarded_line(monkeypatch, headers, peer, expected):
+    import streamlit
+
+    from chat import ui
+
+    monkeypatch.setattr(streamlit, "context", _Context(headers, peer))
+
+    assert ui._client_id() == expected
+
+
+def _probed(monkeypatch, code):
+    import streamlit
+
+    from chat import ui
+
+    state = {"k4b_chat_probe": {"probed": code}}
+    monkeypatch.setattr(streamlit, "session_state", state)
+    ui._probed()
+    return state["chat_inside"]
+
+
+def test_a_session_whose_probe_brought_an_intranet_code_is_inside(monkeypatch):
+    from chat import access
+
+    codes = access.OneTimeCodes()
+    monkeypatch.setattr("chat.ui.CODES", codes)
+
+    assert _probed(monkeypatch, codes.mint(access.INTRANET)) is True
+
+
+@pytest.mark.parametrize("code", ["", None, "made-up"])
+def test_a_session_whose_probe_failed_is_outside(monkeypatch, code):
+    assert _probed(monkeypatch, code) is False
+
+
+def test_an_intranet_code_signs_in_one_session_only(monkeypatch):
+    from chat import access
+
+    codes = access.OneTimeCodes()
+    monkeypatch.setattr("chat.ui.CODES", codes)
+    code = codes.mint(access.INTRANET)
+
+    assert _probed(monkeypatch, code) is True
+    assert _probed(monkeypatch, code) is False
+
+
+def test_a_code_for_anyone_else_is_not_inside(monkeypatch):
+    from chat import access
+
+    codes = access.OneTimeCodes()
+    monkeypatch.setattr("chat.ui.CODES", codes)
+
+    assert _probed(monkeypatch, codes.mint("someone else")) is False
+
+
+def test_the_window_probes_the_intranet_path_until_it_knows_the_side(_probes):
+    from chat import ui
+    from chat.access import INTRANET_PATH
+
+    at = _window()
+
+    assert _probes == [{"key": "k4b_chat_probe", "data": INTRANET_PATH, "on_probed_change": ui._probed}]
+
+    at.session_state["chat_inside"] = False
+    at.run()
+
+    assert not at.exception
+    assert len(_probes) == 1
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
+
+
+def test_opening_the_window_logs_which_side_of_cern_it_is(caplog):
+    at = _window()
+    with caplog.at_level("INFO", logger="chat.ui"):
+        at.button(key="k4b_chat_bubble").click().run()
+    at.button(key="k4b_chat_close").click().run()
+    at.session_state["chat_inside"] = True
+    with caplog.at_level("INFO", logger="chat.ui"):
+        at.button(key="k4b_chat_bubble").click().run()
+
+    assert not at.exception
+    assert [r.getMessage() for r in caplog.records if r.name == "chat.ui"] == [
+        "chat: opened before the intranet probe answered", "chat: opened inside CERN",
+    ]
 
 
 def test_the_resize_script_survives_the_html_sanitiser():

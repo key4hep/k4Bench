@@ -101,6 +101,7 @@ jobs:
           oc apply -f openshift/deployment.yaml
           oc apply -f openshift/service.yaml
           oc apply -f openshift/route.yaml
+          oc apply -f openshift/route-intranet.yaml
 
       - name: Rollout new image
         run: |

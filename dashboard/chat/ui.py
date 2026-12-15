@@ -46,6 +46,7 @@ import threading
 
 import streamlit as st
 
+from chat.access import CODES, INTRANET, INTRANET_PATH
 from chat.agent import compact_history
 from chat.answering import Answer
 from chat.limits import RateLimiter
@@ -59,6 +60,8 @@ from config import ChatConfig, Config
 _log = logging.getLogger(__name__)
 
 _OPEN = "chat_open"
+#: Whether this session is inside the CERN network, once the probe has answered.
+_INSIDE = "chat_inside"
 _PENDING = "chat_pending"
 #: The :class:`chat.answering.Answer` being written, until it is in the conversation.
 _ANSWER = "chat_answer"
@@ -305,6 +308,25 @@ _shown = st.components.v2.component("k4b_chat_shown", js="""
 export default function ({ setTriggerValue }) { setTriggerValue("shown", true); }
 """)
 
+#: Draws nothing; asks the intranet-only path (:data:`chat.access.INTRANET_PATH`)
+#: for a code and triggers ``probed`` with it, or with ``""`` when the path
+#: refuses or cannot be reached, as from outside CERN.
+_probe = st.components.v2.component("k4b_chat_probe", js="""
+export default function ({ data, setTriggerValue }) {
+  let live = true;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  fetch(data, { cache: "no-store", credentials: "same-origin", signal: abort.signal })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null)
+    .then((body) => {
+      clearTimeout(timer);
+      if (live) setTriggerValue("probed", body && typeof body.code === "string" ? body.code : "");
+    });
+  return () => { live = false; clearTimeout(timer); abort.abort(); };
+}
+""")
+
 _SHARED_LOCK = threading.Lock()
 _ROUTERS: dict[tuple, ModelRouter] = {}
 _LIMITERS: dict[tuple, RateLimiter] = {}
@@ -342,6 +364,8 @@ def _chat_window(config: Config) -> None:
     with st.container(key="k4b_chat"):
         with st.container(key="k4b_chat_script"):
             st.html(_JS, unsafe_allow_javascript=True)
+            if _INSIDE not in st.session_state:
+                _probe(key="k4b_chat_probe", data=INTRANET_PATH, on_probed_change=_probed)
         if not st.session_state.get(_OPEN):
             st.button(
                 "", icon=":material/forum:", type="primary", key="k4b_chat_bubble",
@@ -408,6 +432,23 @@ def _panel(config: Config) -> None:
 
 def _set_open(value: bool) -> None:
     st.session_state[_OPEN] = value
+    if value:
+        _log_access()
+
+
+def _log_access() -> None:
+    """Log which side of the CERN network the chat was opened from."""
+    inside = st.session_state.get(_INSIDE)
+    where = "before the intranet probe answered" if inside is None else (
+        "inside CERN" if inside else "outside CERN")
+    _log.info("chat: opened %s", where)
+
+
+def _probed() -> None:
+    """:data:`_probe`'s callback: the session is inside CERN when the code it
+    brought back is one the intranet path minted, unused and in time."""
+    code = st.session_state["k4b_chat_probe"].get("probed")
+    st.session_state[_INSIDE] = CODES.redeem(code) == INTRANET
 
 
 def _ask(question: str) -> None:
@@ -547,12 +588,18 @@ def _footer(record: dict) -> None:
 def _client_id() -> str:
     """The address the request came from: the last hop of ``X-Forwarded-For``,
     which the OpenShift router appends itself (earlier hops are whatever the
-    client claimed), else the socket's peer."""
+    client claimed), else the socket's peer.
+
+    The router may add its hop as a header line of its own, after any the
+    client sent, so the lines are read in order and the last hop of the last
+    one taken: the first line alone could be the client's.
+    """
     try:
-        forwarded = st.context.headers.get("X-Forwarded-For")
-        if isinstance(forwarded, str) and forwarded.strip():
-            return forwarded.split(",")[-1].strip()
+        lines = st.context.headers.get_all("X-Forwarded-For")
         peer = st.context.ip_address
-        return peer if isinstance(peer, str) and peer else "unknown"
     except Exception:  # noqa: BLE001 - no request context, e.g. in AppTest
         return "unknown"
+    hops = [hop.strip() for line in lines if isinstance(line, str) for hop in line.split(",")]
+    if hops and hops[-1]:
+        return hops[-1]
+    return peer if isinstance(peer, str) and peer else "unknown"

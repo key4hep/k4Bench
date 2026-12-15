@@ -18,3 +18,11 @@ spec:
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+  # Whoever sends it, this header never arrives through this route: it is the
+  # intranet route's mark (route-intranet.yaml, dashboard/chat/access.py).
+  httpHeaders:
+    actions:
+      request:
+        - name: X-K4bench-Route
+          action:
+            type: Delete

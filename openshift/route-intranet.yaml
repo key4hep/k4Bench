@@ -1,0 +1,32 @@
+# The dashboard's path for telling a viewer inside CERN (dashboard/chat/access.py).
+# Same host as route.yaml, one path only, and without route.yaml's
+# ip_whitelist override, so the PaaS keeps it reachable from the CERN network
+# only. The router sends a request to the route with the longest matching path.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: k4bench-dashboard-intranet
+  namespace: k4bench
+  labels:
+    app: k4bench-dashboard
+spec:
+  host: k4bench-dashboard.app.cern.ch
+  path: /sso/intranet
+  to:
+    kind: Service
+    name: k4bench-dashboard
+  port:
+    targetPort: 8080
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  # Marks what came through this route; route.yaml deletes the header, so the
+  # mark cannot be sent through the public route.
+  httpHeaders:
+    actions:
+      request:
+        - name: X-K4bench-Route
+          action:
+            type: Set
+            set:
+              value: intranet

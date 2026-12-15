@@ -1319,6 +1319,19 @@ Without `K4BENCH_CHAT_API_KEY`, or with `K4BENCH_CHAT_ENABLED=0`, there is no
 chat button. Reading a local directory there is no store to read, so no chat
 either.
 
+**Inside or outside CERN.** The chat tells whether a viewer is inside the CERN
+network the way CERN's PaaS does. The dashboard's route lifts the PaaS's
+intranet-only restriction; a second route on the same host, for the single
+path `/sso/intranet`, keeps it (`openshift/route-intranet.yaml`). When the
+chat button is drawn, the browser asks that path, unseen. From inside CERN it
+answers with a one-time code, which the session redeems; from outside the
+router refuses it, and so does the dashboard when the request did not come
+through the intranet route (the route marks what it forwards with an
+`X-K4bench-Route` header, which the public route deletes). The dashboard logs
+which side each opened chat was on (`chat: opened inside CERN`).
+`streamlit run app.py` serves no such path, so a local dashboard is always
+outside; `streamlit run server.py` serves it.
+
 ## Running the dashboard locally
 
 You can point the dashboard at either a local directory or the remote WebEOS
@@ -1392,7 +1405,12 @@ Details: [Architecture → data flow](../../architecture/data-flow.md).
 
 The dashboard is containerised (`dashboard/Dockerfile`), pushed to `ghcr.io`,
 and deployed to CERN's OpenShift PaaS via `openshift/` manifests
-(Deployment/Service/Route) by the `deploy-dashboard.yml` workflow. The full
+(Deployment/Service/Routes) by the `deploy-dashboard.yml` workflow. The
+container runs `server.py`, the Streamlit app together with the chat's own
+routes. `route-intranet.yaml` is the CERN-only route behind the chat's
+inside/outside check; it must keep the PaaS's default `ip_whitelist` (the
+admission webhook fills in CERN's networks when the annotation is absent) and
+share `route.yaml`'s host. The full
 deployment path is in
 [Architecture → data flow](../../architecture/data-flow.md#deployment).
 
