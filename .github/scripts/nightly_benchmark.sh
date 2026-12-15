@@ -32,6 +32,7 @@
 #     {config}_heap.json          k4run only, with memory_events
 #     {config}_event_size.json    when the job wrote output files
 #     {config}.log
+# and the index of the platform's runs, {platform}/index.json.
 
 set -euo pipefail
 
@@ -162,6 +163,14 @@ command -v xrdfs >/dev/null || { echo "ERROR: xrdfs not found" >&2; exit 1; }
 command -v xrdcp >/dev/null || { echo "ERROR: xrdcp not found" >&2; exit 1; }
 
 xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_RUN}"
+
+# The dashboard browses the detector's runs by an index (k4bench/store_index.py),
+# written as soon as the run directory exists and before anything is in it: an
+# upload that dies later leaves no run the index lacks. An index that cannot be
+# written is removed, so it costs the dashboard time, and never this upload.
+python3 -m k4bench.store_index "root://${EOS_FQDN}/${EOS_ROOT}" \
+    --run-info "${OUTPUT_DIR}/run_info.json" \
+    || echo "::warning::The dashboard's index of this detector's runs was not written."
 
 # A run directory holds one attempt's files, and run_info.json tells readers
 # they are all there (k4bench.remote.UPLOAD_PROTOCOL_SINCE). A re-run of the same job,

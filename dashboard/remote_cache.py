@@ -14,7 +14,8 @@ call that can come back short because WebEOS stalled runs its fetch with
 reads it again, rather than every viewer seeing a stall's gaps for an hour. What
 happens to the incomplete result depends on what it is:
 
-* **Discovery** — the release and run-date listings — raises to the caller.
+* **Discovery** — the releases, run dates and report nights, read from the
+  store's indexes or, without one, its listings — raises to the caller.
   Callers decide from these which release is newest and which selections are
   valid, and a listing missing the newest release answers both wrongly; the
   exception is a ``RequestException``, so their existing fallbacks apply.
@@ -91,7 +92,9 @@ def cached_scan_stack_samples(
     """Raises :class:`~k4bench.remote.IncompleteFetch` rather than return a
     scan missing a release: the sidebar would drop a selection that is valid."""
     from k4bench.remote import scan_stack_samples
-    return scan_stack_samples(base_url, suite, detector, platform, strict=True)
+    return scan_stack_samples(
+        base_url, suite, detector, platform, strict=True, indexed=True,
+    )
 
 
 @st.cache_data(show_spinner="Scanning run dates...", ttl=600)
@@ -102,14 +105,14 @@ def cached_list_run_dates(
     listing missing a release: callers read the newest release off it."""
     from k4bench.remote import list_run_dates_all_stacks
     return list_run_dates_all_stacks(
-        base_url, suite, detector, platform, sample, strict=True,
+        base_url, suite, detector, platform, sample, strict=True, indexed=True,
     )
 
 
 @st.cache_data(show_spinner="Scanning Key4hep releases...", ttl=600)
 def cached_list_stacks(base_url: str, suite: str, detector: str, platform: str) -> list[str]:
     from k4bench.remote import list_stacks
-    return list_stacks(base_url, suite, detector, platform)
+    return list_stacks(base_url, suite, detector, platform, indexed=True)
 
 
 def list_platform_stacks(base_url: str, suite: str, platform: str) -> list[str]:
@@ -175,7 +178,7 @@ def cached_list_report_dates(base_url: str, suite: str) -> list[str]:
     is not cached — when the listing did not answer; callers say so rather
     than "no reports yet"."""
     from k4bench.remote import list_report_dates
-    return list_report_dates(base_url, suite)
+    return list_report_dates(base_url, suite, indexed=True)
 
 
 @st.cache_data(show_spinner="Fetching blame...", ttl=600)

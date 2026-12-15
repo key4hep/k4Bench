@@ -9,6 +9,8 @@ k4Bench/
 │   ├── __init__.py           #   version (via importlib.metadata / setuptools-scm)
 │   ├── cli.py                #   argparse CLI → BenchmarkConfig; the `k4bench` entry point
 │   ├── artifacts.py          #   file names of a run directory's artifacts (data contract)
+│   ├── layout.py             #   directory layout of the benchmark store (data contract)
+│   ├── store_index.py        #   writes the indexes the dashboard browses the store by
 │   ├── benchmark/
 │   │   ├── ddsim.py          #   orchestrator: BenchmarkConfig, SweepMode, select_sweep, run_sweep
 │   │   └── k4run.py          #   orchestrator: K4runConfig, staging, variants, run_k4run_benchmark

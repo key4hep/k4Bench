@@ -19,7 +19,8 @@ the suite it reads.
 (:func:`concept_of`), ``detector`` the compact file's basename, ``platform``
 the LCG triplet, ``stack`` the Key4hep release directory (:func:`stack_dir`),
 ``sample`` the benchmark sample and ``date`` the run date. The files inside a
-run directory are named by :mod:`k4bench.artifacts`.
+run directory are named by :mod:`k4bench.artifacts`. A platform's directory and a
+suite's reports also hold an index of what is below them (:func:`index_path`).
 
 The nightly upload (``nightly_benchmark.sh``) writes this layout through
 :func:`run_dir_of` and every reader walks it back, so it is part of the on-disk
@@ -133,6 +134,12 @@ def report_path(suite: str, night: str | None = None) -> str:
     """The store-relative directory of *suite*'s reports, or of one night's."""
     path = f"{REPORTS}/{_checked(suite)}"
     return f"{path}/{night}" if night is not None else path
+
+
+def index_path(directory: str) -> str:
+    """The store-relative index of *directory*, a platform's runs or a suite's
+    reports (:mod:`k4bench.store_index`)."""
+    return f"{directory}/index.json"
 
 
 def reproducer_path(suite: str) -> str:

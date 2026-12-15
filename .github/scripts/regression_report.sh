@@ -152,6 +152,13 @@ EOS_REPORT_DIR="${EOS_ROOT}/${REPORT_DIR}"
 xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_REPORT_DIR}"
 xrdcp --force report/report.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/report.json"
 echo "Uploaded to: ${EOS_REPORT_DIR}/report.json"
+# The indexes the dashboard browses the suite by (k4bench/store_index.py): its
+# nights, tonight's now among them, and every detector's runs, which each
+# benchmark job indexed already, so that nothing changed by hand since stays
+# unseen for longer than a night. Best-effort: one that cannot be written is
+# removed, and the dashboard lists the directories instead.
+python -m k4bench.store_index "root://${EOS_FQDN}/${EOS_ROOT}" --suite "${K4BENCH_SUITE}" \
+    || echo "::warning::Not every index of the ${K4BENCH_SUITE} suite was written."
 echo "::endgroup::"
 
 # ── 5b. Blame sidecar (best-effort; must never affect the report or the email) ─

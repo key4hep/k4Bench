@@ -665,7 +665,8 @@ differ slightly between detectors.
 ## EOS layout
 
 Nightly results live under `EOS_ROOT = /eos/user/j/jbeirer/k4bench`, encoding
-every browse dimension in the path so discovery is just directory listing. The
+every browse dimension in the path so discovery is just directory listing, which
+[two kinds of index](#indexes) spare the dashboard. The
 root holds one directory per kind of data, and each kind is split by suite
 first (`k4bench/layout.py` spells every path):
 
@@ -679,6 +680,8 @@ runs/{suite}/{concept}/{detector}/{platform}/key4hep-{release}/{sample}/{YYYY-MM
            {config}_joboptions.opts  {config}_dataflow.json  {config}.log
            [{config}_heap.json]  [{config}_event_size.json]  [{config}_warm-up.log]
            [{config}_heap.log]
+runs/{suite}/{concept}/{detector}/{platform}/index.json
+reports/{suite}/index.json
 reports/{suite}/{YYYY-MM-DD}/
     report.json
     blame.json   (only on nights with an attributable confirmed regression)
@@ -718,6 +721,40 @@ window it reproduces rather than for a night, so re-publishing the same window
 replaces the same file and a standing comment's link keeps working — see
 [PR comments → Reproducing the measurement](../user-guide/features/pr-comments.md#reproducing-the-measurement).
 
+### Indexes
+
+WebEOS takes about 50 ms per entry to list a directory it has not listed lately,
+and its gateway gives up after 30 s, while a file arrives in a tenth of a second.
+So the directories that grow by the night each carry an `index.json` of what is
+below them, written by `k4bench/store_index.py`:
+
+| File | Content |
+|------|---------|
+| `runs/{suite}/{concept}/{detector}/{platform}/index.json` | `{"schema": 1, "releases": {"key4hep-2026-12-14": {"single_e-_10GeV": ["2026-12-14"]}}}`: the run dates of every release and sample |
+| `reports/{suite}/index.json` | `{"schema": 1, "nights": ["2026-12-13", "2026-12-14"]}` |
+
+An index holds names only; every number is still read from the run or the report
+it names. Only the dashboard reads them. Where one is missing, does not arrive or
+is of another schema, it lists the directories instead, which is slower and shows
+the same. The nightly report always lists the directories.
+
+Each benchmark job writes its platform's index once its run directory exists,
+before anything is in it, and the report job writes every index of its suite. An
+index is always built from a fresh listing and checked against another one after
+it is written, so jobs uploading at once do not lose each other's runs. One that
+cannot be written is removed.
+
+**After adding or removing a directory by hand**, write the indexes again, since
+the dashboard cannot tell that one is out of date:
+
+```bash
+python -m k4bench.store_index root://eosuser.cern.ch//eos/user/j/jbeirer/k4bench --suite sim
+```
+
+or just remove the `index.json` concerned; the next nightly writes it again.
+Until then a directory added is not offered, and one removed still is.
+Replacing files inside an existing run or night needs neither.
+
 ### Uploading a run
 
 A run directory is named for its detector, platform, release, sample and the
@@ -726,15 +763,16 @@ the same day lands in the same directory. It holds that attempt's files and no e
 `run_info.json` is the sign that they are all there. The nightly
 (`.github/scripts/nightly_benchmark.sh`, section 9):
 
-1. lists the run directory;
-2. removes `run_info.json`, if an earlier attempt left one;
-3. removes every file this attempt does not upload;
-4. uploads the run's other files;
-5. uploads `run_info.json`.
+1. creates the run directory, and [indexes](#indexes) it;
+2. lists the run directory;
+3. removes `run_info.json`, if an earlier attempt left one;
+4. removes every file this attempt does not upload;
+5. uploads the run's other files;
+6. uploads `run_info.json`.
 
 Each file is copied with `eos.atomic`, so its name appears only once all of it
 is written, and an overwritten file stays readable as it was until then. A copy
-that fails stops the upload before step 5 and fails the job.
+that fails stops the upload before step 6 and fails the job.
 
 `run_info.json` names its CI run, the run's attempt (`github_run_attempt`) and
 the moment the job started (`job_started`), so no two attempts write the same
@@ -742,7 +780,7 @@ bytes. Readers (`k4bench.remote`) read it before a run's other files and again
 after them, and keep what they read only when it was there both times and did
 not change: otherwise the run is still being uploaded, or was replaced while it
 was read, and they cache nothing of it and read it again later. That holds
-whatever time has passed: an upload that died before step 5 stays unreadable
+whatever time has passed: an upload that died before step 6 stays unreadable
 until the job is run again. Runs dated before 2026-11-26
 (`k4bench.remote.UPLOAD_PROTOCOL_SINCE`), the day this protocol shipped, are
 read as they always were, with or without `run_info.json`; the store held

@@ -35,6 +35,10 @@ xrdfs() {
         *) return 2 ;;
     esac
 }
+python3() {
+    echo "python3 $*" >> "${CALLS}"
+    [[ -z "${INDEX_FAILS:-}" ]]
+}
 xrdcp() {
     [[ "$1" == --force ]] || return 2
     local src="$2" dest="${3#root://"${EOS_FQDN}"/}"
@@ -90,8 +94,8 @@ class Upload:
         return self.calls_log.read_text().splitlines()
 
     def changes(self) -> list[str]:
-        """What changed EOS, in order: every call but a listing or the mkdir."""
-        return [c for c in self.calls() if not c.startswith(("xrdfs ls", "xrdfs mkdir"))]
+        """What changed the run directory's files, in order."""
+        return [c for c in self.calls() if c.startswith(("xrdfs rm", "xrdcp"))]
 
 
 NEW = {
@@ -125,6 +129,24 @@ def test_a_first_upload_puts_run_info_last(upload: Upload):
     assert changes[-1] == "xrdcp run_info.json run_info.json?eos.atomic=1"
     # Every file lands atomically.
     assert all(c.endswith("?eos.atomic=1") for c in changes)
+
+
+def test_the_run_is_indexed_before_anything_is_in_it(upload: Upload):
+    # So an upload that dies at any later point leaves no run the index lacks.
+    assert upload(XRDCP_FAILS="baseline.log").returncode != 0
+    assert upload.calls()[:3] == [
+        f"xrdfs mkdir -p {EOS_ROOT}/{RUN_DIR}",
+        f"python3 -m k4bench.store_index root://eos.example/{EOS_ROOT}"
+        f" --run-info {upload.output}/run_info.json",
+        f"xrdfs ls {EOS_ROOT}/{RUN_DIR}",
+    ]
+
+
+def test_an_index_that_cannot_be_written_never_costs_the_upload(upload: Upload):
+    proc = upload(INDEX_FAILS="1")
+    assert proc.returncode == 0, proc.stderr
+    assert _contents(upload.run) == NEW
+    assert "::warning::The dashboard's index" in proc.stdout
 
 
 def test_a_rerun_replaces_the_earlier_attempt_whole(upload: Upload):
