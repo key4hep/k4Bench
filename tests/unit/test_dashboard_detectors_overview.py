@@ -28,6 +28,7 @@ from k4bench.regression.models import (  # noqa: E402
     RunGroupReport,
     Severity,
 )
+from k4bench.regression.summary import NightSummary  # noqa: E402
 from k4bench.regression.catalog import (  # noqa: E402
     EVENT_SIZE_METRICS,
     EVENT_VALUE_METRICS,
@@ -85,6 +86,20 @@ def _group(detector: str, verdicts: list[MetricVerdict], **overrides) -> RunGrou
     return RunGroupReport(**base, verdicts=verdicts)
 
 
+def _metrics(report: NightlyReport) -> pd.DataFrame:
+    """The comparable values of every scope of *report*, as the tab reads
+    them from its summary."""
+    summary = NightSummary.of(report)
+    scopes = sorted(set(zip(summary.values["platform"], summary.values["sample"])))
+    frames = [data.metrics_frame(summary, platform, sample) for platform, sample in scopes]
+    return pd.concat(frames, ignore_index=True) if frames else data.metrics_frame(summary, "", "")
+
+
+def _groups(report: NightlyReport) -> pd.DataFrame:
+    """The run groups of *report*, as the tab reads them from its summary."""
+    return NightSummary.of(report).groups
+
+
 def _collapsed_history(night_frames, platform, sample, label) -> pd.DataFrame:
     """The unfiltered history the tab plots when nothing is excluded.
 
@@ -138,23 +153,23 @@ def _report() -> NightlyReport:
     )
 
 
-# ── report_metrics_frame ───────────────────────────────────────────────────────
+# ── metrics_frame ───────────────────────────────────────────────────────
 
-def test_report_metrics_frame_of_a_scope_is_that_scopes_rows():
-    report = _report()
-    every = data.report_metrics_frame(report)
+def test_metrics_frame_of_a_scope_is_that_scopes_rows():
+    summary = NightSummary.of(_report())
+    every = _metrics(_report())
     scopes = set(zip(every["platform"], every["sample"]))
     assert len(scopes) > 1
     for platform, sample in scopes:
         rows = every[(every["platform"] == platform) & (every["sample"] == sample)]
         pd.testing.assert_frame_equal(
-            data.report_metrics_frame(report, (platform, sample)), rows.reset_index(drop=True),
+            data.metrics_frame(summary, platform, sample), rows.reset_index(drop=True),
             check_dtype=False,  # ``reliable`` is object only beside a group without one
         )
 
 
 def test_metrics_frame_filters_and_columns():
-    df = data.report_metrics_frame(_report())
+    df = _metrics(_report())
     assert list(df.columns) == data._FRAME_COLUMNS
     # Region, returncode, cpu_efficiency and None-valued rows are dropped. The
     # CLD config's raw values are retained but display as FAILURE because that
@@ -174,7 +189,7 @@ def test_metrics_frame_filters_and_columns():
 
 
 def test_metrics_frame_empty_report_keeps_columns():
-    df = data.report_metrics_frame(NightlyReport(generated_at=""))
+    df = _metrics(NightlyReport(generated_at=""))
     assert df.empty
     assert list(df.columns) == data._FRAME_COLUMNS
 
@@ -193,7 +208,7 @@ def test_flag_choices_relabel_stale_metric_flags_for_failed_config():
     assert "returncode 1" in peak.reason
 
 
-# ── report_reliability_frame / reliability_history ─────────────────────────────
+# ── run groups / reliability_history ─────────────────────────────
 
 def test_reliability_frame_keeps_unjudged_unreliable_group():
     # A night that failed the host check is *not judged* — its group has zero
@@ -206,24 +221,22 @@ def test_reliability_frame_keeps_unjudged_unreliable_group():
         _group("SiD", [_verdict(detector="SiD")], reliable=True),
     ])
     # The unreliable group is invisible to the metric frame …
-    assert "CLD" not in set(data.report_metrics_frame(rep)["detector"])
+    assert "CLD" not in set(_metrics(rep)["detector"])
     # … but present in the reliability frame.
-    rf = data.report_reliability_frame(rep)
-    assert list(rf.columns) == [
-        "detector", "platform", "sample", "run_date", "k4h_release",
-        "missing_run", "reliable",
-    ]
+    rf = _groups(rep)
+    assert {"detector", "platform", "sample", "run_date", "k4h_release",
+            "missing_run", "reliable"} <= set(rf.columns)
     assert set(rf["detector"]) == {"CLD", "SiD"}
     assert rf.loc[rf["detector"] == "CLD", "reliable"].eq(False).all()
 
 
 def test_reliability_history_scopes_and_drops_missing_runs():
-    rf1 = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf1 = _groups(NightlyReport(generated_at="", groups=[
         _group("CLD", [], run_date="2026-01-12", reliable=False),
         # Wrong sample → out of scope.
         _group("SiD", [], run_date="2026-01-12", reliable=False, sample="other"),
     ]))
-    rf2 = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf2 = _groups(NightlyReport(generated_at="", groups=[
         _group("CLD", [], run_date="2026-01-13", reliable=True),
         # Carried forward for a run that never arrived — an absence, not a run,
         # so it is dropped however its (old) night's flag reads.
@@ -245,7 +258,7 @@ def test_reliability_history_scopes_and_drops_missing_runs():
 def test_reliability_history_drops_a_triple_the_report_could_not_read():
     # Dated on the report night but holding no run: no release, no flag. Kept,
     # it would read as a run of tonight's with no reliability evidence.
-    rf = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf = _groups(NightlyReport(generated_at="", groups=[
         _group("CLD", [], run_date="2026-01-13", reliable=True),
         _group("IDEA", [], run_date="2026-01-13", k4h_release="", reliable=None,
                job_failures=["not judged: its runs could not be read from EOS — 504"]),
@@ -260,7 +273,7 @@ def test_reliability_history_keeps_a_cross_midnight_run_under_its_own_date():
     # report and keeps its verdicts and its reliability. Dropping it for the
     # date mismatch — the way a real missing run is dropped — would leave that
     # contended run unfilterable while its values stayed in the history.
-    rf = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf = _groups(NightlyReport(generated_at="", groups=[
         _group("CLD", [], run_date="2026-01-12", k4h_release="key4hep-2026-01-13",
                reliable=False,
                notes=["run is dated 2026-01-12, this report 2026-01-13"]),
@@ -283,7 +296,7 @@ def test_reliability_history_dedupes_a_run_reported_twice():
     # next one; one run, one row.
     group = _group("CLD", [], run_date="2026-01-12",
                    k4h_release="key4hep-2026-01-12", reliable=False)
-    rf = data.report_reliability_frame(NightlyReport(generated_at="", groups=[group]))
+    rf = _groups(NightlyReport(generated_at="", groups=[group]))
     hist = data.reliability_history(
         [("2026-01-12", rf), ("2026-01-13", rf)], "PLAT", "single_e"
     )
@@ -297,11 +310,11 @@ def test_reliability_history_keeps_same_tag_reruns_apart():
     # property of the run, so the two stay separate rows sharing a tag date —
     # collapsing them would let the contended run condemn its reliable sibling,
     # and the exclusion could no longer say which measurement it drops.
-    rf1 = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf1 = _groups(NightlyReport(generated_at="", groups=[
         _group("ALLEGRO", [], run_date="2026-07-01",
                k4h_release="key4hep-2026-07-01", reliable=False),
     ]))
-    rf2 = data.report_reliability_frame(NightlyReport(generated_at="", groups=[
+    rf2 = _groups(NightlyReport(generated_at="", groups=[
         _group("ALLEGRO", [], run_date="2026-07-02",
                k4h_release="key4hep-2026-07-01", reliable=True),
     ]))
@@ -317,11 +330,11 @@ def test_reliability_history_keeps_same_tag_reruns_apart():
 def test_history_collapses_same_tag_reruns():
     # First run of the tag CONFIRMED a step; the rerun's report shows OK (a
     # marginal night, or a report predating the release-grouped engine).
-    n1 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n1 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=100.0, severity=Severity.CONFIRMED)],
                run_date="2026-07-01", k4h_release="key4hep-2026-07-01"),
     ]))
-    n2 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n2 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=200.0, severity=Severity.OK)],
                run_date="2026-07-02", k4h_release="key4hep-2026-07-01"),
     ]))
@@ -338,11 +351,11 @@ def test_history_collapses_same_tag_reruns():
 def _same_tag_rerun_rows() -> pd.DataFrame:
     """One nightly tag benchmarked twice: the 07-01 run CONFIRMED a step, the
     07-02 rerun of the same tag came out OK."""
-    n1 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n1 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=100.0, severity=Severity.CONFIRMED)],
                run_date="2026-07-01", k4h_release="key4hep-2026-07-01"),
     ]))
-    n2 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n2 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=200.0, severity=Severity.OK)],
                run_date="2026-07-02", k4h_release="key4hep-2026-07-01"),
     ]))
@@ -370,7 +383,7 @@ def _same_tag_failure_rows(failed_first: bool) -> pd.DataFrame:
     )
     groups = [failed, healthy] if failed_first else [healthy, failed]
     frames = [
-        (g.run_date, data.report_metrics_frame(NightlyReport(generated_at="", groups=[g])))
+        (g.run_date, _metrics(NightlyReport(generated_at="", groups=[g])))
         for g in groups
     ]
     return data.history_rows(frames, "PLAT", "single_e", "baseline")
@@ -451,17 +464,17 @@ def _flag_trend_series(
     """The series the Regression Status trend preview would plot. With
     *failed*, a third night's config failed; *captured* receives the failure
     markers the preview would draw, under ``"failures"``."""
-    n1 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n1 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=100.0, severity=Severity.CONFIRMED)],
                run_date="2026-07-01", k4h_release="key4hep-2026-07-01"),
     ]))
-    n2 = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    n2 = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict(value=200.0, severity=Severity.OK)],
                run_date="2026-07-02", k4h_release="key4hep-2026-07-01"),
     ]))
     nights = [("2026-07-01", n1), ("2026-07-02", n2)]
     if failed:
-        nights.append(("2026-07-03", data.report_metrics_frame(NightlyReport(
+        nights.append(("2026-07-03", _metrics(NightlyReport(
             generated_at="", groups=[_group("CLD", [
                 _verdict(value=5.0),
                 _verdict(
@@ -575,14 +588,14 @@ def test_drop_unreliable_runs_is_a_no_op_without_pairs():
 
 def _two_night_hist() -> pd.DataFrame:
     """CLD measured on both nights, IDEA only on the older one."""
-    n1 = data.report_metrics_frame(_report())
+    n1 = _metrics(_report())
     night2 = NightlyReport(generated_at="", groups=[
         _group("CLD", [
             _verdict(value=130.0),
             _verdict(metric="peak_rss_mb", metric_family="memory", value=2100.0),
         ], run_date="2026-01-13"),
     ])
-    n2 = data.report_metrics_frame(night2)
+    n2 = _metrics(night2)
     return data.history_rows(
         [("2026-01-12", n1), ("2026-01-13", n2)], "PLAT", "single_e", "baseline"
     )
@@ -612,13 +625,13 @@ def test_latest_snapshot_ignores_a_partial_same_tag_rerun():
     # and memory, the rerun only memory. The point must come from *one* of
     # them, not take memory from the rerun and time from the original — which
     # is exactly what the per-metric collapse behind the trend lines would do.
-    first = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    first = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [
             _verdict(metric="mean_time_s", value=0.6),
             _verdict(metric="peak_rss_mb", metric_family="memory", value=2000.0),
         ], run_date="2026-07-01", k4h_release="key4hep-2026-07-01"),
     ]))
-    rerun = data.report_metrics_frame(NightlyReport(generated_at="", groups=[
+    rerun = _metrics(NightlyReport(generated_at="", groups=[
         _group("CLD", [
             _verdict(metric="peak_rss_mb", metric_family="memory", value=2100.0),
         ], run_date="2026-07-02", k4h_release="key4hep-2026-07-01"),
@@ -706,12 +719,12 @@ def test_stale_run_nights_names_each_missed_detectors_last_run():
         # Another scope entirely — never fetched on this tab's behalf.
         _group("SiD", [], run_date="2026-01-09", sample="other"),
     ])
-    assert data.stale_run_nights(report, "2026-01-13", "PLAT", "single_e") == ["2026-01-10"]
+    assert data.stale_run_nights(NightSummary.of(report), "2026-01-13", "PLAT", "single_e") == ["2026-01-10"]
     # Nothing stale → nothing extra to fetch.
     fresh = NightlyReport(generated_at="", groups=[
         _group("CLD", [_verdict()], run_date="2026-01-13"),
     ])
-    assert data.stale_run_nights(fresh, "2026-01-13", "PLAT", "single_e") == []
+    assert data.stale_run_nights(NightSummary.of(fresh), "2026-01-13", "PLAT", "single_e") == []
 
 
 def test_stale_run_nights_ignores_a_cross_midnight_run():
@@ -723,7 +736,7 @@ def test_stale_run_nights_ignores_a_cross_midnight_run():
                k4h_release="key4hep-2026-01-13",
                notes=["run is dated 2026-01-12, this report 2026-01-13"]),
     ])
-    assert data.stale_run_nights(report, "2026-01-13", "PLAT", "single_e") == []
+    assert data.stale_run_nights(NightSummary.of(report), "2026-01-13", "PLAT", "single_e") == []
 
 
 # ── _flag_trend_frames ─────────────────────────────────────────────────────────
@@ -757,12 +770,12 @@ def test_nights_in_window_filters_and_orders():
 # ── history_rows / relative_history ───────────────────────────────────────────
 
 def test_history_rows_scope_and_gaps():
-    n1 = data.report_metrics_frame(_report())
+    n1 = _metrics(_report())
     # Second night: only IDEA has the scope combo (a distinct nightly tag).
     night2 = NightlyReport(generated_at="", groups=[
         _group("IDEA", [_verdict(detector="IDEA", value=95.0)], run_date="2026-01-13"),
     ])
-    n2 = data.report_metrics_frame(night2)
+    n2 = _metrics(night2)
     hist = _collapsed_history(
         [("2026-01-12", n1), ("2026-01-13", n2)], "PLAT", "single_e", "baseline"
     )
@@ -889,7 +902,7 @@ def test_detector_legends_use_fewer_columns_for_long_labels():
 # ── The two figures (smoke tests) ───────────────────────────────────────────────
 
 def _fixture_frames():
-    n1 = data.report_metrics_frame(_report())
+    n1 = _metrics(_report())
     # Second night: only IDEA has the scope combo, and its mean event time
     # confirmed as a regression that night (a distinct nightly tag). CLD's
     # landscape point therefore comes from the first night, IDEA's from the
@@ -902,7 +915,7 @@ def _fixture_frames():
                      value=1400.0),
         ], run_date="2026-01-13"),
     ])
-    n2 = data.report_metrics_frame(night2)
+    n2 = _metrics(night2)
     nights = [("2026-01-12", n1), ("2026-01-13", n2)]
     rows = data.history_rows(nights, "PLAT", "single_e", "baseline")
     hist = data.collapse_history(rows)

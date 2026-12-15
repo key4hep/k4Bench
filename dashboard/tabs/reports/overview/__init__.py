@@ -10,10 +10,11 @@ trend — the Regressions tab itself is scoped to one detector, so this is where
 the cross-detector regression picture lives; the night is selectable and
 defaults to the newest), and **Nightly Report** (that night's e-group mail
 itself, see :mod:`tabs.reports.overview.mail`).
-The data comes from the precomputed ``_reports/{date}/report.json`` files on
-EOS, whose verdicts carry the raw nightly value of every run/event metric for
-**all** detectors — one small cached JSON fetch per night, no per-detector run
-downloads. It is shaped into the views' inputs by :mod:`tabs.reports.overview._data`;
+The data comes from the precomputed nightly reports on EOS, whose verdicts
+carry the raw nightly value of every run/event metric for **all** detectors:
+the figures and the night pickers read each night's small summary
+(:mod:`k4bench.regression.summary`), and only Regression Status and Nightly
+Report read a report, the one night they show. No run is downloaded. It is shaped into the views' inputs by :mod:`tabs.reports.overview._data`;
 this module holds the two figure views and the render flow, and the Regression
 Status view is :mod:`tabs.reports.overview.status`.
 
@@ -27,6 +28,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -36,8 +38,14 @@ from plotly.subplots import make_subplots
 from k4bench.analysis.plots._theme import _TEMPLATE
 from k4bench.labels import BASELINE_LABEL
 from k4bench.metrics import is_megabytes, metric_label, metric_title
-from k4bench.regression.models import Severity
-from remote_cache import cached_fetch_reports, cached_list_report_dates
+from k4bench.regression.models import NightlyReport, RunGroupReport, Severity
+from k4bench.regression.summary import NightSummary
+from remote_cache import (
+    cached_fetch_reports,
+    cached_fetch_summaries,
+    cached_list_report_dates,
+    forget_night,
+)
 from tabs.reports.overview import mail, status
 from tabs.reports.overview._data import (
     MEMORY_METRICS,
@@ -49,6 +57,7 @@ from tabs.reports.overview._data import (
     detector_family,
     drop_unreliable_runs,
     latest_snapshot,
+    night_badges,
     nights_in_window,
     overview_inputs,
     relative_history,
@@ -697,11 +706,17 @@ def render(
             return
         # A PR comment's archived report can lie outside the sidebar trend range.
         fetch_nights = tuple(dict.fromkeys([*fetch_nights, pinned_report]))
-    reports = cached_fetch_reports(data_url, suite, fetch_nights)
-    if pinned_mail and pinned_report not in reports:
+    summaries = cached_fetch_summaries(data_url, suite, fetch_nights)
+    # Without the newest night nothing is drawn, and a deep-linked night is the
+    # one the reader came for: a summary that did not arrive is made from the
+    # report for them alone, which costs a whole report each.
+    for night in dict.fromkeys([latest_night, *([pinned_report] if pinned_mail else [])]):
+        if night not in summaries and (report := night_report(data_url, suite, night)):
+            summaries[night] = NightSummary.of(report)
+    if pinned_mail and pinned_report not in summaries:
         st.error(f"Could not load the requested report ({pinned_report}) from EOS.")
         return
-    if latest_night not in reports:
+    if latest_night not in summaries:
         if pinned_mail:
             # A deep-linked archived report stands on its own: the mail covers
             # every scope that night measured and needs nothing from the latest
@@ -713,7 +728,13 @@ def render(
                 f"Could not load the latest report ({latest_night}) from EOS — "
                 f"showing the requested {pinned_report} report on its own."
             )
-            mail.render(data_url, suite, dashboard_url, reports, latest_night)
+            mail.render(
+                data_url, suite, dashboard_url, night_badges(summaries, [pinned_report]),
+                latest_night,
+                partial(night_report, data_url, suite, generations={
+                    n: night.generated_at for n, night in summaries.items()
+                }),
+            )
             return
         st.warning(f"Could not load the latest report ({latest_night}) from EOS.")
         return
@@ -725,21 +746,66 @@ def render(
     # landscape on each detector's own most recent run instead of silently
     # showing it at the window's end — or not at all.
     stragglers = tuple(
-        n for n in stale_run_nights(reports[latest_night], latest_night, platform, sample)
-        if n in dates and n not in reports
+        n for n in stale_run_nights(summaries[latest_night], latest_night, platform, sample)
+        if n in dates and n not in summaries
     )
     if stragglers:
-        reports.update(cached_fetch_reports(data_url, suite, stragglers))
+        summaries.update(cached_fetch_summaries(data_url, suite, stragglers))
 
     _views(data_url, suite, dashboard_url, key_prefix, overview_inputs(
-        reports,
+        summaries,
         platform=platform,
         sample=sample,
         latest_night=latest_night,
         hist_nights=hist_nights,
         fetch_nights=fetch_nights,
-        snap_nights=tuple(n for n in (*fetch_nights, *stragglers) if n in reports),
+        snap_nights=tuple(n for n in (*fetch_nights, *stragglers) if n in summaries),
     ))
+
+
+#: Session key prefix of the mismatches between a night's summary and report
+#: that the page was already rerun for.
+_REREAD_KEY = "_overview_reread"
+
+
+def night_report(
+    data_url: str, suite: str, night: str, *, generations: dict[str, str] | None = None,
+) -> NightlyReport | None:
+    """*suite*'s report of *night*, or ``None`` when it could not be read.
+
+    With the *generations* of the summaries on the page, a report built at
+    another time than the night's summary is from another run of the report
+    job, kept from before or after it: the night's summary and report are then
+    read again and the page drawn anew, so that the view does not mix the two.
+    Once per mismatch: when the store's own summary does not describe its
+    report, the page says so and shows the report.
+    """
+    report = cached_fetch_reports(data_url, suite, (night,)).get(night)
+    expected = (generations or {}).get(night)
+    if report is None or expected is None or report.generated_at == expected:
+        return report
+    key = f"{_REREAD_KEY}:{suite}:{night}:{expected}:{report.generated_at}"
+    if key not in st.session_state:
+        st.session_state[key] = True
+        forget_night(data_url, suite, night)
+        st.rerun()
+    st.warning(
+        f"The summary of the {night} report on EOS does not describe it, so this "
+        "night's badges and trend may not match its verdicts."
+    )
+    return report
+
+
+def _scope_groups(
+    data_url: str, suite: str, platform: str, sample: str, night: str,
+    *, generations: dict[str, str],
+) -> list[RunGroupReport] | None:
+    """The run groups of *platform* and *sample* in the report of *night*, or
+    ``None`` when it could not be read (see :func:`night_report`)."""
+    report = night_report(data_url, suite, night, generations=generations)
+    if report is None:
+        return None
+    return [g for g in report.groups if (g.platform, g.sample) == (platform, sample)]
 
 
 # The views live in a fragment so switching one, toggling a metric, the scale,
@@ -771,7 +837,8 @@ def _views(
     st.query_params["view"] = view
     if view == "Nightly Report":
         mail.render(
-            data_url, suite, dashboard_url, inputs.mail_reports, inputs.latest_night,
+            data_url, suite, dashboard_url, inputs.mail_badges, inputs.latest_night,
+            partial(night_report, data_url, suite, generations=inputs.generations),
         )
         return
     # Below the mail, so an empty scope can still read the night's report.
@@ -785,8 +852,12 @@ def _views(
         return
     if view == "Regression Status":
         status.render(
-            inputs.scoped_groups, inputs.status_frames, inputs.window_nights,
+            inputs.scope_badges, inputs.status_frames, inputs.window_nights,
             inputs.latest_night, inputs.platform, inputs.sample, inputs.rel_hist,
+            partial(
+                _scope_groups, data_url, suite, inputs.platform, inputs.sample,
+                generations=inputs.generations,
+            ),
             key_prefix=key_prefix,
         )
         return

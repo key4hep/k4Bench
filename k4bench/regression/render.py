@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from collections.abc import Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from k4bench.labels import pretty_platform, pretty_sample
@@ -78,22 +79,28 @@ def severity_badge(v: MetricVerdict) -> str:
     return _BADGES.get(v.severity, v.severity.value)
 
 
+#: One glance-able emoji per run group state, worst first.
+_STATE_BADGES = {
+    Severity.FAILURE: "❌",
+    Severity.CONFIRMED: "🔴",
+    Severity.WATCH: "⚠️",
+    Severity.OK: "✅",
+}
+
+
+def state_badge(states: Iterable[str]) -> str:
+    """The badge of the worst of *states*, each a run group's
+    :attr:`~k4bench.regression.models.RunGroupReport.state`; ``❔`` when nothing
+    in any of them was judged."""
+    present = set(states)
+    return next((badge for state, badge in _STATE_BADGES.items() if state in present), "❔")
+
+
 def detector_badge(groups: list[RunGroupReport]) -> str:
     """One glance-able status emoji for a whole detector (which can span
     several (platform, sample) run groups) — worst-first, matching the
     severity ordering everywhere else in the report."""
-    if any(g.failures or g.job_failures for g in groups):
-        return "❌"
-    if any(g.regressions for g in groups):
-        return "🔴"
-    if any(g.watches for g in groups):
-        return "⚠️"
-    if all(
-        not any(v.severity is not Severity.UNKNOWN for v in g.verdicts)
-        for g in groups
-    ):
-        return "❔"
-    return "✅"
+    return state_badge(group.state for group in groups)
 
 
 def group_title(group: RunGroupReport) -> str:

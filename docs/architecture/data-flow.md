@@ -69,11 +69,11 @@ sequenceDiagram
     Job->>EOS: upload to runs/{suite}/{concept}/{detector}/{platform}/key4hep-{release}/{sample}/{date}/
     Reg->>EOS: pull trailing sim run window per (detector, platform, sample)
     Reg->>Reg: k4bench.regression: reliability-filtered step detection
-    Reg->>EOS: upload reports/sim/{date}/report.json
+    Reg->>EOS: upload reports/sim/{date}/report.json + summary.json
     Reg-->>Mail: email on confirmed regressions/failures only
     Dash->>EOS: list runs, download the files a view reads over HTTPS (cached on disk)
     Dash->>Dash: load via k4bench.analysis; render tabs
-    Dash->>EOS: fetch reports/sim/{date}/report.json (Regressions tab)
+    Dash->>EOS: fetch reports/sim/{date}/summary.json (Overview, Run Trends) and report.json (Regressions tab)
 ```
 
 The `resolve-release` job (`.github/scripts/resolve_release.sh`) names one

@@ -1,17 +1,17 @@
-"""The Overview tab's data, shaped from the nightly reports — no rendering.
+"""The Overview tab's data, shaped from the night summaries — no rendering.
 
-Everything here turns a suite's precomputed ``reports/{suite}/{date}/report.json``
-files into the frames, rosters and styles the tab's views draw
-(:func:`overview_inputs`), and is the tab's unit-test surface. The figures and
-the render flow live in
+Everything here turns a suite's precomputed night summaries
+(:mod:`k4bench.regression.summary`) into the frames, rosters and styles the
+tab's views draw (:func:`overview_inputs`), and is the tab's unit-test surface.
+The figures and the render flow live in
 :mod:`tabs.reports.overview`, the Regression Status view in
 :mod:`tabs.reports.overview.status`.
 """
 
 from __future__ import annotations
 
-import math
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from urllib.parse import urlencode
@@ -20,12 +20,12 @@ import pandas as pd
 
 from k4bench.analysis.loader import parse_day
 from k4bench.labels import BASELINE_LABEL
-from k4bench.regression.models import NightlyReport, RunGroupReport, Severity
-from k4bench.regression.render import detector_badge
+from k4bench.regression.models import RunGroupReport, Severity
+from k4bench.regression.render import detector_badge, state_badge
+from k4bench.regression.summary import NightSummary
 from tabs._regression_flags import (
     SEVERITY_RANK,
     attention_key,
-    failed_config_labels,
     pretty_metric,
 )
 from ui_utils import DASHES, PALETTE_NAMES, PALETTES, SYMBOLS, auto_palette_index
@@ -86,19 +86,20 @@ def _collapse_same_tag(frame: pd.DataFrame, subset: list[str]) -> pd.DataFrame:
     )
 
 
-def report_metrics_frame(
-    report: NightlyReport, scope: tuple[str, str] | None = None,
-) -> pd.DataFrame:
-    """One tidy row per usable metric verdict in *report*: of the groups of
-    *scope*, a ``(platform, sample)``, or of every group.
+def in_scope(frame: pd.DataFrame, platform: str, sample: str) -> pd.DataFrame:
+    """The rows of *frame* measured with *sample* on *platform*."""
+    return frame[(frame["platform"] == platform) & (frame["sample"] == sample)]
 
-    Keeps every severity (OK/UNKNOWN included — their ``value`` is tonight's
+
+def metrics_frame(summary: NightSummary, platform: str, sample: str) -> pd.DataFrame:
+    """The scope's values in *summary* that can be compared across detectors:
+    those of the metrics in :data:`METRIC_ORDER`.
+
+    Keeps every severity (OK/UNKNOWN included — their ``value`` is the night's
     raw measurement; the severity column feeds the trend-flag markers), and
-    drops what cannot be compared across detectors: region-level rows
-    (``sub_detector`` set), verdicts outside :data:`METRIC_ORDER`
-    (``returncode`` failures, ``cpu_efficiency``), and missing/non-finite
-    values. ``reliable`` is the group's per-night host-reliability tri-state
-    (``None`` on reports predating the field).
+    gives every value of a configuration that failed the severity ``FAILURE``.
+    ``reliable`` is the group's per-night host-reliability tri-state (``None``
+    on reports predating the field).
 
     ``run_date`` is the night the group's job actually ran, which is not always
     the night of the report carrying it: a batch that starts near midnight is
@@ -106,83 +107,10 @@ def report_metrics_frame(
     lets the reliability filter address these rows at all — keyed on the report
     instead, they would never match the group's own ``reliable`` verdict.
     """
-    groups = [g for g in report.groups if scope is None or (g.platform, g.sample) == scope]
-    failure_labels = {
-        (g.detector, g.platform, g.sample, g.run_id):
-        failed_config_labels(g.verdicts)
-        for g in groups
-    }
-    rows = [
-        {
-            "detector":    g.detector,
-            "platform":    g.platform,
-            "sample":      g.sample,
-            "label":       v.label,
-            "metric":      v.metric,
-            "value":       float(v.value),
-            "severity":    (
-                Severity.FAILURE.value
-                if v.label in failure_labels[
-                    (g.detector, g.platform, g.sample, g.run_id)
-                ] else v.severity.value
-            ),
-            "k4h_release": g.k4h_release,
-            "run_date":    g.run_date,
-            "reliable":    g.reliable,
-        }
-        for g in groups
-        for v in g.verdicts
-        if v.sub_detector is None
-        and v.metric in METRIC_ORDER
-        and v.value is not None
-        and math.isfinite(v.value)
-    ]
-    return pd.DataFrame(rows, columns=_FRAME_COLUMNS)
-
-
-def report_reliability_frame(report: NightlyReport) -> pd.DataFrame:
-    """One row per run group carrying its per-night host-reliability flag.
-
-    Reliability lives on the *group* and on no metric verdict, so
-    :func:`report_metrics_frame` cannot carry it however many rows a night has.
-    An unreliable night is deliberately not *judged*, but its raw values are
-    still recorded as ``UNKNOWN`` verdicts so the trend views can plot them (see
-    ``report_builder._unjudged_verdicts``); a night that produced nothing at
-    all — a hard-failed config, a job that never uploaded — has no verdict row
-    to hang anything on. Extracting per-group is what lets the unreliable-run
-    filter, and the tab's detector roster, see either case (columns:
-    ``detector, platform, sample, run_date, k4h_release, missing_run,
-    reliable``).
-
-    ``run_date`` is the night the job actually ran — a group dated before the
-    report night is normal for a batch that crossed midnight, and its
-    reliability describes that run. ``missing_run`` is what separates those from
-    the placeholders that describe no run — one carried forward for a run that
-    never arrived (see
-    :attr:`~k4bench.regression.models.RunGroupReport.missing_run`), or one for a
-    triple the report could not read
-    (:attr:`~k4bench.regression.models.RunGroupReport.unread`) — which callers
-    drop so the warning counts real runs.
-    """
-    rows = [
-        {
-            "detector":    g.detector,
-            "platform":    g.platform,
-            "sample":      g.sample,
-            "run_date":    g.run_date,
-            "k4h_release": g.k4h_release,
-            "missing_run": g.missing_run or g.unread,
-            "reliable":    g.reliable,
-        }
-        for g in report.groups
-    ]
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "detector", "platform", "sample", "run_date", "k4h_release",
-            "missing_run", "reliable",
-        ],
-    )
+    rows = in_scope(summary.values, platform, sample)
+    rows = rows.loc[rows["metric"].isin(METRIC_ORDER), _FRAME_COLUMNS + ["failed"]]
+    severity = rows["severity"].where(~rows["failed"].astype(bool), Severity.FAILURE.value)
+    return rows.assign(severity=severity)[_FRAME_COLUMNS].reset_index(drop=True)
 
 
 def snapshot_runs(rows: pd.DataFrame) -> pd.DataFrame:
@@ -273,11 +201,8 @@ def history_rows(
     """
     parts = []
     for report_night, frame in night_frames:
-        sub = frame[
-            (frame["platform"] == platform)
-            & (frame["sample"] == sample)
-            & (frame["label"] == label)
-        ]
+        sub = in_scope(frame, platform, sample)
+        sub = sub[sub["label"] == label]
         if sub.empty:
             continue
         part = sub[_HIST_COLS].copy()
@@ -350,10 +275,14 @@ def reliability_history(
     """Per-**run** host-reliability for the scope across nights: columns
     ``night, run_night, detector, reliable``.
 
-    Takes :func:`report_reliability_frame` outputs (one per report night) and
-    keeps every group that describes a real run, dropping only the
-    carried-forward placeholders for a run that never arrived
-    (``missing_run``) so the warning counts runs rather than absences. ``night``
+    Takes each report night's :attr:`NightSummary.groups
+    <k4bench.regression.summary.NightSummary.groups>` and keeps every group
+    that describes a real run, dropping only the placeholders for a run that
+    never arrived or could not be read (``missing_run``) so the warning counts
+    runs rather than absences. Reliability is read off the groups because it is
+    a property of the group and not of any metric: a night that produced no
+    value at all — a hard-failed config, a job that never uploaded — still has
+    its group. ``night``
     is the **Key4hep nightly tag** date, as in :func:`history_rows`, and
     ``run_night`` the date the run itself carries — one row per run, *not*
     collapsed to the tag.
@@ -373,11 +302,8 @@ def reliability_history(
     """
     parts = []
     for _report_night, frame in night_frames:
-        sub = frame[
-            (frame["platform"] == platform)
-            & (frame["sample"] == sample)
-            & ~frame["missing_run"].fillna(False).astype(bool)
-        ]
+        sub = in_scope(frame, platform, sample)
+        sub = sub[~sub["missing_run"].astype(bool)]
         if sub.empty:
             continue
         part = sub[["detector", "k4h_release", "reliable"]].copy()
@@ -514,7 +440,7 @@ def detector_styles(
 
 
 def stale_run_nights(
-    report: NightlyReport, report_night: str, platform: str, sample: str
+    summary: NightSummary, report_night: str, platform: str, sample: str
 ) -> list[str]:
     """The report nights holding the last real run of each scoped detector that
     missed *report_night*, oldest first.
@@ -533,11 +459,15 @@ def stale_run_nights(
     and ran for this very report, and that one's measurements are already here
     — chasing its date would only refetch a report we have the data from.
     """
-    return sorted({
-        g.run_date for g in report.groups
-        if g.platform == platform and g.sample == sample
-        and g.run_date and g.run_date != report_night and g.missing_run
-    })
+    groups = in_scope(summary.groups, platform, sample)
+    stale = groups.loc[groups["missing_run"].astype(bool), "run_date"]
+    return sorted({night for night in stale if night and night != report_night})
+
+
+def night_badges(summaries: Mapping[str, NightSummary], nights: Iterable[str]) -> dict[str, str]:
+    """The badge of each of *nights* that was read: the worst state of every run
+    group in its report, whatever its scope."""
+    return {n: state_badge(summaries[n].groups["state"]) for n in nights if n in summaries}
 
 
 def last_run_nights(rel_hist: pd.DataFrame) -> dict[str, str]:
@@ -564,7 +494,7 @@ def last_run_nights(rel_hist: pd.DataFrame) -> dict[str, str]:
 @dataclass(frozen=True)
 class OverviewInputs:
     """Everything the Overview tab's views draw from, built once per full rerun
-    from the fetched reports (:func:`overview_inputs`) and replayed unchanged on
+    from the night summaries (:func:`overview_inputs`) and replayed unchanged on
     every fragment rerun.
 
     The row frames are kept **uncollapsed**, so the reliability filter can drop
@@ -589,10 +519,15 @@ class OverviewInputs:
     #: ``(night, metric frame)`` of the scope, for the window plus the newest
     #: report — the Regression Status view's input.
     status_frames: list[tuple[str, pd.DataFrame]]
-    #: ``night -> run groups`` for the scope, for the Regression Status picker.
-    scoped_groups: dict[str, list[RunGroupReport]]
-    #: The nights the Nightly Report view offers, unfiltered by the scope.
-    mail_reports: dict[str, NightlyReport]
+    #: The nights the Regression Status view offers, those whose report has a
+    #: run group of the scope, and the badge of the scope's groups on each.
+    scope_badges: dict[str, str]
+    #: The nights the Nightly Report view offers and their badges, unfiltered
+    #: by the scope.
+    mail_badges: dict[str, str]
+    #: When the report each summary was made of was built, by night
+    #: (:attr:`NightSummary.generated_at`).
+    generations: dict[str, str]
     #: Every detector the scope knows about, and its colour/dash/symbol.
     detectors: list[str]
     styles: dict[str, tuple[str, str, str]]
@@ -608,7 +543,7 @@ class OverviewInputs:
 
 
 def overview_inputs(
-    reports: dict[str, NightlyReport],
+    summaries: Mapping[str, NightSummary],
     *,
     platform: str,
     sample: str,
@@ -617,19 +552,15 @@ def overview_inputs(
     fetch_nights: tuple[str, ...],
     snap_nights: tuple[str, ...],
 ) -> OverviewInputs:
-    """The tab's view inputs from the fetched *reports*.
+    """The tab's view inputs from the fetched *summaries*, by report night.
 
     *hist_nights* are the sidebar window's nights, *fetch_nights* those plus the
     newest report, and *snap_nights* every fetched night the landscape can read
     — *fetch_nights* plus the stragglers fetched for detectors whose last run
     predates the newest report (:func:`stale_run_nights`).
     """
-    frames = {n: report_metrics_frame(rep, (platform, sample)) for n, rep in reports.items()}
-    # Per-group reliability, kept separately: the flag lives on the group and
-    # on no verdict, so ``frames`` cannot express it — and a run that produced
-    # nothing to record has no verdict row to hang it on either (see
-    # report_reliability_frame).
-    rel_frames = {n: report_reliability_frame(rep) for n, rep in reports.items()}
+    frames = {n: metrics_frame(night, platform, sample) for n, night in summaries.items()}
+    groups = {n: night.groups for n, night in summaries.items()}
 
     window_frames = [(n, frames[n]) for n in hist_nights if n in frames]
     hist_rows = history_rows(window_frames, platform, sample, _BASELINE_LABEL)
@@ -648,7 +579,7 @@ def overview_inputs(
     # the Regression Status view share this one frame: it plots the selected
     # night, which is just as free to sit outside the window.
     rel_hist = reliability_history(
-        [(n, rel_frames[n]) for n in snap_nights], platform, sample,
+        [(n, groups[n]) for n in snap_nights], platform, sample,
     )
 
     # Detector rosters are read off the report *groups* (via rel_hist), never
@@ -677,42 +608,31 @@ def overview_inputs(
     scoped_detectors = sorted(set(rel_hist["detector"]))
     window_roster = sorted(set(
         reliability_history(
-            [(n, rel_frames[n]) for n in hist_nights if n in rel_frames],
+            [(n, groups[n]) for n in hist_nights if n in groups],
             platform, sample,
         )["detector"]
     ))
     scope_members = {
         d
         for n in snap_nights
-        for d in rel_frames[n].loc[
-            (rel_frames[n]["platform"] == platform)
-            & (rel_frames[n]["sample"] == sample),
-            "detector",
-        ].unique()
+        for d in in_scope(groups[n], platform, sample)["detector"].unique()
     }
     excluded = sorted(
-        {d for n in snap_nights for d in rel_frames[n]["detector"].unique()}
+        {d for n in snap_nights for d in groups[n]["detector"].unique()}
         - scope_members
     )
 
     # The window's nights plus the newest report — the Regression Status view's
-    # input and its picker's options. Nights fetched only to complete the
-    # landscape are deliberately left out: they are one detector's stragglers,
-    # not part of the range the reader chose. A night with no group for the
-    # scope is dropped rather than offered as a dead option; one with groups but
-    # no plottable values is kept, since a night whose configs all failed has
-    # report groups and an empty metric frame, and hiding the failures would be
-    # the worst miss.
-    scoped_groups = {}
+    # picker. Nights fetched only to complete the landscape are deliberately
+    # left out: they are one detector's stragglers, not part of the range the
+    # reader chose. A night with no group for the scope is dropped rather than
+    # offered as a dead option; one with groups but no plottable values is kept,
+    # since a night whose configs all failed has report groups and an empty
+    # metric frame, and hiding the failures would be the worst miss.
+    scope_badges = {}
     for n in fetch_nights:
-        if n not in reports:
-            continue
-        groups = [
-            g for g in reports[n].groups
-            if g.platform == platform and g.sample == sample
-        ]
-        if groups:
-            scoped_groups[n] = groups
+        if n in groups and not (scoped := in_scope(groups[n], platform, sample)).empty:
+            scope_badges[n] = state_badge(scoped["state"])
 
     # Every detector the scope knows about, including one carried only as a
     # missing-run placeholder: now that ``excluded`` counts it as a member, this
@@ -733,11 +653,12 @@ def overview_inputs(
         rel_hist=rel_hist,
         window_nights=[n for n, _ in window_frames],
         status_frames=[(n, frames[n]) for n in fetch_nights if n in frames],
-        scoped_groups=scoped_groups,
+        scope_badges=scope_badges,
         # The Nightly Report view's picker: the same nights, *unfiltered* by the
         # sidebar scope, since the mail is the whole night. Stragglers are left
         # out for the same reason as above.
-        mail_reports={n: reports[n] for n in fetch_nights if n in reports},
+        mail_badges=night_badges(summaries, fetch_nights),
+        generations={n: night.generated_at for n, night in summaries.items()},
         detectors=detectors,
         styles=detector_styles(detectors, palette),
         scoped_detectors=scoped_detectors,
@@ -748,6 +669,6 @@ def overview_inputs(
         last_run=last_run_nights(rel_hist),
         # Reported inside the views: the three scoped ones have nothing to
         # draw, but the Nightly Report does.
-        scope_empty=snap_rows.empty and not scoped_groups,
+        scope_empty=snap_rows.empty and not scope_badges,
     )
 

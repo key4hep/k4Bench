@@ -182,6 +182,7 @@ jobs:
           path: |
             report/report.json
             report/report.md
+            report/summary.json
             report/blame.json
           if-no-files-found: warn
 

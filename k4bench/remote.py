@@ -19,7 +19,7 @@ laid out as :mod:`k4bench.layout` defines::
                     {config}.log
               index.json                        what the platform's releases hold
       reports/{suite}/index.json                the nights below it
-      reports/{suite}/{YYYY-MM-DD}/report.json, blame.json
+      reports/{suite}/{YYYY-MM-DD}/report.json, summary.json, blame.json
 
 Every function reading runs takes the suite it reads right after *base_url*.
 
@@ -1134,6 +1134,15 @@ def fetch_report(
     of returning ``None``."""
     url = store_url(base_url, f"{report_path(suite, date)}/report.json")
     return _fetch_json(url, strict=strict, missing_is_normal=False)
+
+
+def fetch_report_summary(
+    base_url: str, suite: str, date: str, *, strict: bool = False,
+) -> dict | None:
+    """Fetch one report's summary (:mod:`k4bench.regression.summary`), or
+    ``None`` when the night has none. *strict* as in :func:`fetch_report`."""
+    url = store_url(base_url, f"{report_path(suite, date)}/summary.json")
+    return _fetch_json(url, strict=strict, missing_is_normal=True)
 
 
 def fetch_blame(

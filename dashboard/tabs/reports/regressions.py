@@ -56,7 +56,6 @@ from tabs.reports import _blame
 from tabs.reports._night_picker import render_night_picker
 from tabs._regression_flags import (
     attention_key,
-    failed_config_labels,
     failed_metric_options,
     render_candidate_ranking,
 )
@@ -849,7 +848,7 @@ def _render_group(
     for msg in group.notes:
         st.caption(f"❔ {msg}")
 
-    failure_labels = failed_config_labels(group.verdicts)
+    failure_labels = group.failed_labels
     failure_metrics = failed_metric_options(group.verdicts)
     flagged = [
         v for v in group.verdicts
