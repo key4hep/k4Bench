@@ -1618,6 +1618,20 @@ def test_an_answer_is_in_the_session_before_it_starts(monkeypatch):
     assert stored == [True]
 
 
+def test_the_window_draws_stop_itself_not_the_answer_that_scrolls(monkeypatch):
+    from chat import ui
+    from chat.answering import Answer
+
+    monkeypatch.setattr(ui, "_live_answer", lambda: None)
+    at = _chat(monkeypatch, _ScriptedRouter([]))
+    at.session_state["chat_answer"] = Answer("Anything new?")
+
+    at.run()
+
+    assert not at.exception
+    assert any(b.key == "k4b_chat_stop" for b in at.button)
+
+
 def test_a_lookup_still_running_is_shown_as_running(monkeypatch):
     from chat.answering import Answer
 

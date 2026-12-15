@@ -22,16 +22,17 @@ sideways inside it.
 A question is answered on a thread of its own (:mod:`chat.answering`), so the
 window's runs stay short and a click in it is handled at once. While an answer
 is written, a fragment inside the window redraws it every
-:data:`LIVE_REFRESH` seconds, with a Stop button (Escape too); sending another
-question stops it as well. A stopped answer stays in the conversation as far as
+:data:`LIVE_REFRESH` seconds, and the window shows a Stop button (Escape too)
+over the messages, wherever they are scrolled; sending another question stops it
+as well. A stopped answer stays in the conversation as far as
 it got, marked as stopped. Nothing reruns the page, and nothing the page does
 interrupts an answer.
 
 Once an answer is over, a run of the window moves it into the conversation and
 drops the redrawing fragment, and its timer with it, so an idle window sends
-nothing. Only a widget's callback can ask for that run from inside the fragment:
-Stop's does, and an answer that ends by itself is drawn with a component
-(:data:`_shown`) that reports back as soon as it is on screen.
+nothing. A click on Stop is such a run. For an answer that ends by itself, only
+a widget's callback can ask for one from inside the fragment, so it is drawn with
+a component (:data:`_shown`) that reports back as soon as it is on screen.
 
 The model router (which models are down) and the rate limiter are process-wide
 state of their own, not Streamlit caches: the sidebar's "Refresh Data" clears
@@ -134,9 +135,17 @@ _CSS = """
     margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .st-key-k4b_chat_messages { border-radius: 0.6rem; height: 100% !important; }
-/* The Stop button: a pill held at the bottom of the messages while they scroll. */
-[data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_stopbar) {
-    position: sticky; bottom: 0.5rem; z-index: 3;
+/* The Stop button: a pill over the bottom of the messages, which leave room for
+   it below their last line. Its bar, next in the window, takes no height. */
+.st-key-k4b_chat_panel > [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_stopbar) {
+    position: relative; z-index: 3; height: 0 !important; margin-top: -0.4rem;
+}
+.st-key-k4b_chat_stop {
+    position: absolute; bottom: 0.6rem; left: 50%; transform: translateX(-50%);
+    width: max-content !important;
+}
+.st-key-k4b_chat_panel:has(.st-key-k4b_chat_stop) .st-key-k4b_chat_messages {
+    padding-bottom: 3.4rem;
 }
 .st-key-k4b_chat_stop button {
     min-height: 0; padding: 0.25rem 0.95rem; border-radius: 999px;
@@ -374,6 +383,7 @@ def _panel(config: Config) -> None:
                 for i, text in enumerate(SUGGESTIONS):
                     st.button(text, key=f"k4b_chat_suggestion_{i}", on_click=_ask, args=(text,),
                               width="stretch")
+    stop_bar = st.container(key="k4b_chat_stopbar")
 
     question = st.chat_input(
         "Ask about a regression, a night, a release…", max_chars=MAX_QUESTION_CHARS,
@@ -389,6 +399,11 @@ def _panel(config: Config) -> None:
             with st.chat_message("user"):
                 st.markdown(answer.question)
             _live_answer()
+    if answer is not None and not answer.progress().done:
+        stop_bar.button(
+            "Stop", icon=":material/stop_circle:", key="k4b_chat_stop", on_click=answer.stop,
+            shortcut="Escape",
+        )
 
 
 def _set_open(value: bool) -> None:
@@ -501,21 +516,11 @@ def _live_answer() -> None:
         else:
             st.markdown(_TYPING, unsafe_allow_html=True)
         _footer(record)
-    with st.container(key="k4b_chat_stopbar", horizontal=True, horizontal_alignment="center"):
-        st.button(
-            "Stop", icon=":material/stop_circle:", key="k4b_chat_stop", on_click=_stop,
-            args=(answer,), shortcut="Escape",
-        )
-
-
-def _stop(answer: Answer) -> None:
-    answer.stop()
-    _rerun_window()
 
 
 def _rerun_window() -> None:
-    """A widget's callback: run the window, which moves an answer that is over
-    into the conversation and drops the fragment redrawing it."""
+    """:data:`_shown`'s callback: run the window, which moves an answer that is
+    over into the conversation and drops the fragment redrawing it."""
     st.rerun(scope=_WINDOW)
 
 
