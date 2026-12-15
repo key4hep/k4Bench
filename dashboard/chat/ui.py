@@ -51,6 +51,7 @@ import streamlit as st
 from chat.access import (
     CODES,
     IDENTITY_COOKIE,
+    IDENTITY_LIFETIME,
     INTRANET,
     INTRANET_PATH,
     SSO_CHANNEL,
@@ -87,15 +88,21 @@ _PROBING = "chat_probing"
 #: Whether a chat was opened while a probe was awaited, to be logged once it answers.
 _OPENED_WHILE_PROBING = "chat_opened_while_probing"
 INSIDE, OUTSIDE, UNKNOWN = "inside", "outside", "unknown"
+#: When the session's last probe answered, on :func:`time.monotonic`.
+_PROBED_AT = "chat_probed_at"
 #: Inconclusive probe answers one session may have: after the first, another
-#: probe on each opening of the chat, until this many.
+#: probe on each opening of the chat, or on any later run of the window
+#: :data:`PROBE_RETRY_AFTER` seconds on, until this many.
 MAX_PROBES = 3
-#: Seconds a session found inside counts as inside without asking again; then
-#: the next opening of the chat, or the next question, probes again, and the
-#: session counts as inside until the answer says otherwise.
+PROBE_RETRY_AFTER = 10.0
+#: Seconds a session found inside counts as inside. After that it may not ask
+#: until a new probe finds it inside again: the window's next run draws one,
+#: and a question asked meanwhile waits for its answer.
 INSIDE_LIFETIME = 3600.0
-#: The CERN identity signed in, in this session or by the browser's cookie.
+#: The CERN identity signed in, in this session or by the browser's cookie,
+#: and when that stops holding (a Unix time, as the cookie's).
 _USER = "chat_user"
+_USER_UNTIL = "chat_user_until"
 #: Whether the last sign-in in the popup failed.
 _SIGN_IN_FAILED = "chat_sign_in_failed"
 _PENDING = "chat_pending"
@@ -222,6 +229,8 @@ _CSS = """
 }
 .k4b-chat-edge-corner:hover, .k4b-chat-resizing .k4b-chat-edge-corner { color: var(--k4b-muted); }
 [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_script),
+[data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_probe_slot),
+.st-key-k4b_chat_probe_slot,
 [data-testid="stLayoutWrapper"]:has(> .st-key-k4b_chat_quiet),
 .st-key-k4b_chat_script, .st-key-k4b_chat_quiet { display: none !important; }
 body:has(.k4b-chat-busy) [data-testid="stStatusWidget"] { visibility: hidden; }
@@ -461,21 +470,23 @@ def render_chat(config: Config) -> None:
 def _chat_window(config: Config) -> None:
     chat: ChatConfig = config.chat
     _settle()
+    _probe_again_when_due()
     allowed = _allowed(chat)
+    # Found inside over an hour ago and being probed again: the chat stays as
+    # it is, holding any question, until the probe answers.
+    rechecking = not allowed and _rechecking_inside()
     with st.container(key="k4b_chat"):
         with st.container(key="k4b_chat_script"):
             st.html(_JS, unsafe_allow_javascript=True)
             if _probe_due():
-                key = f"k4b_chat_probe_{st.session_state.get(_PROBES, 0)}"
-                st.session_state[_PROBING] = True
-                _probe(key=key, data=INTRANET_PATH, on_probed_change=functools.partial(_probed, key))
-            if not allowed and chat.sso is not None:
+                _draw_probe()
+            if not allowed and not rechecking and chat.sso is not None:
                 _sso(
                     key="k4b_chat_sso", data={"start": SSO_START_PATH, "channel": SSO_CHANNEL},
                     on_signed_in_change=_signed_in, on_failed_change=_sign_in_failed,
                 )
         # Outside CERN without a sign-in to offer, there is no chat.
-        if not allowed and chat.sso is None:
+        if not allowed and not rechecking and chat.sso is None:
             return
         if not st.session_state.get(_OPEN):
             st.button(
@@ -484,7 +495,7 @@ def _chat_window(config: Config) -> None:
             )
             return
         with st.container(key="k4b_chat_panel"):
-            if allowed:
+            if allowed or rechecking:
                 _panel(config)
             else:
                 _sign_in_panel()
@@ -596,6 +607,42 @@ def _recheck_side() -> None:
         st.session_state[_PROBING] = True
 
 
+def _draw_probe() -> None:
+    """Draw the session's next intranet probe, and await its answer."""
+    key = f"k4b_chat_probe_{st.session_state.get(_PROBES, 0)}"
+    st.session_state[_PROBING] = True
+    _probe(key=key, data=INTRANET_PATH, on_probed_change=functools.partial(_probed, key))
+
+
+def _probe_again_when_due() -> None:
+    """Ask the window to probe again: at once when the session was found
+    inside too long ago, and a while after an inconclusive answer (a few
+    times at most). Without the second, a viewer outside CERN with no sign-in
+    to offer, or with no reason to open the chat, would never be asked again."""
+    if st.session_state.get(_PROBING):
+        return
+    side = st.session_state.get(_SIDE)
+    if side == INSIDE and not _inside():
+        st.session_state[_PROBING] = True
+    elif (side == UNKNOWN and st.session_state.get(_INCONCLUSIVE, 0) < MAX_PROBES
+          and time.monotonic() - st.session_state.get(_PROBED_AT, 0.0) >= PROBE_RETRY_AFTER):
+        st.session_state[_PROBING] = True
+
+
+def _inside() -> bool:
+    """Whether a probe found the session inside CERN within the last
+    :data:`INSIDE_LIFETIME`."""
+    return (st.session_state.get(_SIDE) == INSIDE
+            and time.monotonic() - st.session_state.get(_SIDE_AT, 0.0) <= INSIDE_LIFETIME)
+
+
+def _rechecking_inside() -> bool:
+    """Whether the session was found inside too long ago and its new probe
+    has not answered yet."""
+    return (st.session_state.get(_SIDE) == INSIDE and not _inside()
+            and bool(st.session_state.get(_PROBING)))
+
+
 def _probe_due() -> bool:
     """Whether the window draws an intranet probe: before the first answer,
     and when an opening of the chat or a question asked for another."""
@@ -618,6 +665,7 @@ def _probed(key: str) -> None:
         side = UNKNOWN
         st.session_state[_INCONCLUSIVE] = st.session_state.get(_INCONCLUSIVE, 0) + 1
     st.session_state[_SIDE] = side
+    st.session_state[_PROBED_AT] = time.monotonic()
     st.session_state[_PROBES] = st.session_state.get(_PROBES, 0) + 1
     st.session_state[_PROBING] = False
     if st.session_state.pop(_OPENED_WHILE_PROBING, False):
@@ -626,22 +674,29 @@ def _probed(key: str) -> None:
 
 def _user(chat: ChatConfig) -> str | None:
     """Who is signed in with CERN: in this session, or by the browser's
-    cookie from an earlier one."""
+    cookie from an earlier one; nobody once that has expired."""
     user = st.session_state.get(_USER)
+    if user is not None and time.time() >= st.session_state.get(_USER_UNTIL, 0.0):
+        st.session_state.pop(_USER, None)
+        st.session_state.pop(_USER_UNTIL, None)
+        user = None
     if user is None and chat.sso is not None:
         try:
             cookie = st.context.cookies.get(IDENTITY_COOKIE)
         except Exception:  # noqa: BLE001 - no request context, e.g. in AppTest
             cookie = None
-        user = verify_identity(chat.sso.cookie_secret, cookie)
-        if user is not None:
+        signed = verify_identity(chat.sso.cookie_secret, cookie)
+        if signed is not None:
+            user, until = signed
             st.session_state[_USER] = user
+            st.session_state[_USER_UNTIL] = until
     return user
 
 
 def _allowed(chat: ChatConfig) -> bool:
-    """Whether this session may ask: inside CERN, or signed in with CERN."""
-    return st.session_state.get(_SIDE) == INSIDE or _user(chat) is not None
+    """Whether this session may ask: found inside CERN lately, or signed in
+    with CERN."""
+    return _inside() or _user(chat) is not None
 
 
 def _signed_in() -> None:
@@ -652,6 +707,8 @@ def _signed_in() -> None:
         st.session_state[_SIGN_IN_FAILED] = True
         return
     st.session_state[_USER] = user
+    # As long as the cookie the popup set with it.
+    st.session_state[_USER_UNTIL] = time.time() + IDENTITY_LIFETIME
     st.session_state.pop(_SIGN_IN_FAILED, None)
     st.session_state[_OPEN] = True
     _log.info("chat: signed in with CERN")
@@ -723,6 +780,20 @@ def _ask_now(config: Config, chat: ChatConfig, question: str) -> None:
         st.warning(f"Please keep questions under {MAX_QUESTION_CHARS} characters.")
         return
     if not _allowed(chat):
+        if st.session_state.get(_SIDE) == INSIDE:
+            # Found inside too long ago: the question waits for a new probe,
+            # drawn here unless the window has drawn it already. Its answer
+            # runs the window again, which asks the question then.
+            st.session_state[_PENDING] = question
+            with st.chat_message("user"):
+                st.markdown(question)
+            st.caption(":material/hourglass_top: Checking that you are still inside CERN…")
+            if not st.session_state.get(_PROBING):
+                with st.container(key="k4b_chat_probe_slot"):
+                    _draw_probe()
+            return
+        # Kept, to be asked once the viewer has signed in.
+        st.session_state[_PENDING] = question
         st.warning("Outside the CERN network, please sign in with CERN to ask.",
                    icon=":material/login:")
         return

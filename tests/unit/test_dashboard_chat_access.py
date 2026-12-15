@@ -163,8 +163,13 @@ def test_the_routes_send_the_mark_only_through_the_intranet_route():
 _SECRET = "s" * 40
 
 
-def test_an_identity_cookie_names_who_signed_in():
-    assert access.verify_identity(_SECRET, access.sign_identity(_SECRET, "jdoe")) == "jdoe"
+def test_an_identity_cookie_names_who_signed_in_and_until_when():
+    import time
+
+    sub, until = access.verify_identity(_SECRET, access.sign_identity(_SECRET, "jdoe"))
+
+    assert sub == "jdoe"
+    assert abs(until - (time.time() + access.IDENTITY_LIFETIME)) < 5
 
 
 @pytest.mark.parametrize("value", [None, "", 42, "not-a-cookie", "signed with another secret"])
@@ -327,7 +332,7 @@ def test_a_finished_sign_in_posts_a_code_for_the_tab_and_sets_the_cookie(cern, c
     assert access.signed_in(codes.redeem(message["code"])) == "jdoe"
     assert "window.close();" in back.text
     value, attributes = _cookies(back)[access.IDENTITY_COOKIE]
-    assert access.verify_identity(_SECRET, value) == "jdoe"
+    assert access.verify_identity(_SECRET, value)[0] == "jdoe"
     assert attributes["path"] == "/"
     assert attributes["max-age"] == str(access.IDENTITY_LIFETIME)
     assert attributes["samesite"] == "lax"
@@ -346,6 +351,18 @@ def test_a_callback_whose_state_does_not_match_fails_and_stays_open(cern, codes)
     assert "window.close();" not in back.text
     assert access.IDENTITY_COOKIE not in _cookies(back)
     assert not codes._codes
+
+
+def test_a_sign_in_that_cannot_start_fails_in_the_popup(cern, codes):
+    async def unreachable(request, redirect_uri):
+        raise TimeoutError("auth.cern.ch metadata timed out")
+
+    cern.authorize_redirect = unreachable
+    (response,) = _requests(_sso(), ("/sso/start?tab=abc", {}))
+
+    assert response.status_code == 200
+    assert _message(response) == {"type": "failed", "tab": "abc"}
+    assert "window.close();" not in response.text
 
 
 def test_a_callback_without_the_popups_session_fails(cern, codes):

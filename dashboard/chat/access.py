@@ -158,22 +158,25 @@ def sign_identity(secret: str, sub: str) -> str:
     return URLSafeTimedSerializer(secret, salt=_IDENTITY_SALT).dumps({"sub": sub})
 
 
-def verify_identity(secret: str, value: object) -> str | None:
-    """Who *value*, a :data:`IDENTITY_COOKIE`, says signed in; ``None`` when
-    it is missing, tampered with, signed with another secret, or older than
-    :data:`IDENTITY_LIFETIME`."""
+def verify_identity(secret: str, value: object) -> tuple[str, float] | None:
+    """Who *value*, a :data:`IDENTITY_COOKIE`, says signed in, and when that
+    stops holding (a Unix time, :data:`IDENTITY_LIFETIME` after signing in);
+    ``None`` when it is missing, tampered with, signed with another secret,
+    or older than that."""
     from itsdangerous import BadData, URLSafeTimedSerializer
 
     if not isinstance(value, str) or not value:
         return None
     try:
-        payload = URLSafeTimedSerializer(secret, salt=_IDENTITY_SALT).loads(
-            value, max_age=IDENTITY_LIFETIME,
+        payload, signed_at = URLSafeTimedSerializer(secret, salt=_IDENTITY_SALT).loads(
+            value, max_age=IDENTITY_LIFETIME, return_timestamp=True,
         )
     except BadData:
         return None
     sub = payload.get("sub") if isinstance(payload, dict) else None
-    return sub if isinstance(sub, str) and sub else None
+    if not isinstance(sub, str) or not sub:
+        return None
+    return sub, signed_at.timestamp() + IDENTITY_LIFETIME
 
 
 def signed_in(identity: str | None) -> str | None:
@@ -247,11 +250,15 @@ def sso_app(sso: SsoConfig):
         """Off to CERN's sign-in; straight to the end when this browser's
         cookie already names someone, as for a tab opened before it signed in."""
         tab = _tab(request.query_params.get("tab"))
-        sub = verify_identity(sso.cookie_secret, request.cookies.get(IDENTITY_COOKIE))
-        if sub is not None:
-            return _signed_in_page(tab, sub)
+        signed = verify_identity(sso.cookie_secret, request.cookies.get(IDENTITY_COOKIE))
+        if signed is not None:
+            return _signed_in_page(tab, signed[0])
         request.session["tab"] = tab
-        return await oauth.cern.authorize_redirect(request, sso.redirect_uri)
+        try:
+            return await oauth.cern.authorize_redirect(request, sso.redirect_uri)
+        except Exception as exc:  # noqa: BLE001 - e.g. CERN's provider metadata unreachable
+            _log.warning("chat: CERN sign-in could not start — %s", exc)
+            return _failed_page(tab)
 
     async def callback(request):
         """Back from CERN's sign-in: the identity, checked by Authlib (state,

@@ -1992,8 +1992,10 @@ def test_a_cookie_that_does_not_verify_signs_nobody_in(monkeypatch, cookie):
     ({"chat_side": "outside"}, False),
     ({"chat_side": "unknown"}, False),
     ({}, False),
-    ({"chat_side": "outside", "chat_user": "jdoe"}, True),
-    ({"chat_side": "inside", "chat_side_at": 0.0}, True),
+    ({"chat_side": "outside", "chat_user": "jdoe", "chat_user_until": 4e9}, True),
+    # A sign-in whose time is up is no sign-in.
+    ({"chat_side": "outside", "chat_user": "jdoe", "chat_user_until": 1.0}, False),
+    ({"chat_side": "inside", "chat_side_at": "now"}, True),
 ])
 def test_the_server_answers_only_inside_cern_or_signed_in(monkeypatch, state, asked):
     import streamlit
@@ -2003,6 +2005,7 @@ def test_the_server_answers_only_inside_cern_or_signed_in(monkeypatch, state, as
 
     warnings = []
     started = []
+    state = {k: (time.monotonic() if v == "now" else v) for k, v in state.items()}
     monkeypatch.setattr(streamlit, "session_state", dict(state))
     monkeypatch.setattr(streamlit, "warning", lambda text, **kw: warnings.append(text))
     monkeypatch.setattr(streamlit, "context", _Context())
@@ -2022,6 +2025,123 @@ def test_the_server_answers_only_inside_cern_or_signed_in(monkeypatch, state, as
 
     assert started == (["Anything new?"] if asked else [])
     assert any("please sign in with CERN" in w for w in warnings) is not asked
+
+
+def _ask_in(at, question):
+    at.chat_input[0].set_value(question).run()
+
+
+def test_a_question_after_the_inside_status_expired_waits_for_a_new_probe(monkeypatch, _probes, _codes):
+    from chat import ui
+    from chat.access import INTRANET
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
+    monkeypatch.setattr(ui, "_limiter", lambda *a: RateLimiter(per_client=10, total=10))
+    at = _window(side="inside", sso=True)
+    at.button(key="k4b_chat_bubble").click().run()
+    at.session_state["chat_side_at"] = time.monotonic() - ui.INSIDE_LIFETIME - 1
+
+    _ask_in(at, "Anything new?")
+
+    assert not at.exception
+    assert router.offered == []
+    assert _probes.keys == ["k4b_chat_probe_0"]
+    assert any("Checking that you are still inside CERN" in c.value for c in at.caption)
+    assert at.session_state["chat_pending"] == "Anything new?"
+    # The chat stays as it was while it checks: no sign-in card.
+    assert len(at.chat_input) == 1
+
+    _probes.answers.append({"code": _codes.mint(INTRANET)})
+    at.run()
+    at.run()
+    _answered(at)
+
+    assert not at.exception
+    assert router.offered
+    assert any(m.value == "All quiet tonight." for m in at.markdown)
+
+
+def test_a_question_held_for_a_probe_that_finds_the_session_outside_asks_for_a_sign_in(monkeypatch, _probes):
+    from chat import ui
+
+    router = _ScriptedRouter([])
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    at = _window(side="inside", sso=True)
+    at.button(key="k4b_chat_bubble").click().run()
+    at.session_state["chat_side_at"] = time.monotonic() - ui.INSIDE_LIFETIME - 1
+    _ask_in(at, "Anything new?")
+    _probes.answers.append({"refused": True})
+    at.run()
+    at.run()
+
+    assert not at.exception
+    assert router.offered == []
+    assert any("Sign in with your CERN account" in m.value for m in at.markdown)
+    assert at.session_state["chat_pending"] == "Anything new?"
+
+
+def test_a_question_refused_for_want_of_a_sign_in_is_asked_once_signed_in(monkeypatch, _sign_ins, _codes):
+    from chat import ui
+    from chat.access import SSO_PREFIX
+
+    router = _ScriptedRouter([Completed("glm", "All quiet tonight.", (), "stop")])
+    monkeypatch.setattr(ui, "_router", lambda *a: router)
+    monkeypatch.setattr(ui, "DashboardStore", lambda url, cache_dir: _Store())
+    monkeypatch.setattr(ui, "_limiter", lambda *a: RateLimiter(per_client=10, total=10))
+    at = _window(side="outside", sso=True)
+    at.button(key="k4b_chat_bubble").click().run()
+    at.session_state["chat_pending"] = "Anything new?"
+    _sign_ins.outcomes.append(("signed_in", _codes.mint(SSO_PREFIX + "jdoe")))
+    at.run()
+    at.run()
+    _answered(at)
+
+    assert not at.exception
+    assert router.offered
+    assert any(m.value == "All quiet tonight." for m in at.markdown)
+
+
+def test_an_inconclusive_probe_is_retried_later_even_without_a_chat_to_open(monkeypatch, _probes, _codes):
+    from chat import ui
+    from chat.access import INTRANET
+
+    _probes.answers.append({})
+    at = _window(side=None)
+    at.run()
+
+    assert at.session_state["chat_side"] == "unknown"
+    assert not at.button
+    at.run()
+    assert _probes.keys == ["k4b_chat_probe_0"]
+
+    at.session_state["chat_probed_at"] = time.monotonic() - ui.PROBE_RETRY_AFTER
+    _probes.answers.append({"code": _codes.mint(INTRANET)})
+    at.run()
+    at.run()
+
+    assert not at.exception
+    assert _probes.keys == ["k4b_chat_probe_0", "k4b_chat_probe_1"]
+    assert [b.key for b in at.button] == ["k4b_chat_bubble"]
+
+
+def test_a_sign_in_lasts_as_long_as_its_cookie(monkeypatch, _sign_ins, _codes):
+    from chat.access import IDENTITY_LIFETIME, SSO_PREFIX
+
+    at = _window(side="outside", sso=True)
+    at.button(key="k4b_chat_bubble").click().run()
+    _sign_ins.outcomes.append(("signed_in", _codes.mint(SSO_PREFIX + "jdoe")))
+    at.run()
+
+    assert abs(at.session_state["chat_user_until"] - (time.time() + IDENTITY_LIFETIME)) < 5
+
+    at.session_state["chat_user_until"] = time.time() - 1
+    at.run()
+
+    assert not at.exception
+    assert "chat_user" not in at.session_state
+    assert not at.chat_input
 
 
 def test_a_session_found_inside_long_ago_is_probed_again(monkeypatch, _probes):

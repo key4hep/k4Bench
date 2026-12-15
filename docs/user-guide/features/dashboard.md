@@ -1340,10 +1340,12 @@ router refuses it, and so does the dashboard when the request did not come
 through the intranet route (the route marks what it forwards with an
 `X-K4bench-Route` header, which the public route deletes). A refusal is
 final; an answer that settles nothing, such as a timeout, a dropped connection
-or a server error, counts as outside and is asked again the next time the chat
-is opened, up to three times a session. A session found inside counts as inside
-for an hour; after that the next opening of the chat or the next question asks
-again, so a laptop that has left CERN signs in. The dashboard logs which side
+or a server error, counts as outside and is asked again when the chat is next
+opened, or by itself on the page's next redraw ten seconds on, up to three
+times a session. A session found inside counts as inside for an hour; then it
+asks again, and a question asked meanwhile waits a moment for the answer, so a
+laptop that has left CERN is asked to sign in, and its question is answered
+once it has. The dashboard logs which side
 each opened chat was on (`chat: opened inside CERN`, or `outside CERN, signed
 in`), once the answer is in, and each sign-in (`chat: signed in with CERN`).
 
