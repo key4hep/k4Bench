@@ -52,7 +52,7 @@ spec:
             # Above the memory limit the pod is killed, which drops every
             # viewer's connection and the caches.
             limits:
-              memory: "3Gi"
+              memory: "4Gi"
               cpu: "2"
           # /_stcore/health is served by the same interpreter that runs the
           # (single-threaded, GIL-bound) app rerun, so under a burst of reruns
