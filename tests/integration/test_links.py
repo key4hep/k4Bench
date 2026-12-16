@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -44,6 +45,10 @@ _TRAILING_PUNCT = ".,;:`"
 # numbers), not links a reader can click — mkdocs renders them as plain text.
 _FENCED_BLOCK_RE = re.compile(r"^(`{3,}).*?^\1", re.M | re.S)
 
+#: Hosts that name the reader's own machine. Docs mention them for trying the
+#: dashboard locally; no runner serves them, so they are not links to check.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
 _USER_AGENT = "Mozilla/5.0 (compatible; k4Bench-linkcheck/1.0)"
 _TIMEOUT_S = 15
 
@@ -54,7 +59,9 @@ def _extract_urls(path: Path) -> set[str]:
         text = _FENCED_BLOCK_RE.sub("", text)
     urls = set()
     for match in _URL_RE.findall(text):
-        urls.add(match.rstrip(_TRAILING_PUNCT))
+        url = match.rstrip(_TRAILING_PUNCT)
+        if urllib.parse.urlsplit(url).hostname not in _LOOPBACK_HOSTS:
+            urls.add(url)
     return urls
 
 
@@ -162,3 +169,18 @@ def test_extractor_strips_markdown_inline_code(tmp_path: Path) -> None:
         "https://example.cern.ch/docs",
         "https://example.cern.ch/api",
     }
+
+
+def test_extractor_skips_loopback_urls(tmp_path: Path) -> None:
+    """A URL on the reader's own machine is not a link the check can reach.
+
+    The dashboard docs give `http://localhost:8501/sso/callback` as the
+    redirect URI for a local sign-in, next to the deployed one."""
+    doc = tmp_path / "doc.md"
+    doc.write_text(
+        "Redirect URI `https://example.cern.ch/sso/callback` (add\n"
+        "`http://localhost:8501/sso/callback` to try it locally), or\n"
+        "http://127.0.0.1:8501.\n",
+        encoding="utf-8",
+    )
+    assert _extract_urls(doc) == {"https://example.cern.ch/sso/callback"}
