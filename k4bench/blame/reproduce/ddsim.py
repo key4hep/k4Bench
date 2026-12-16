@@ -11,6 +11,7 @@ from k4bench.blame.reproduce.records import _files, _integer, _pct, _tokens, _wi
 from k4bench.blame.reproduce.shell import (
     _continued,
     _differed,
+    _fetch_data_files,
     _fetch_stage,
     _half_setup,
     _note,
@@ -18,6 +19,7 @@ from k4bench.blame.reproduce.shell import (
     _subshell,
 )
 from k4bench.labels import BASELINE_LABEL, INCLUDE_PREFIX, REMOVAL_PREFIX
+from k4bench.staging import REMOTE_PREFIXES
 
 
 @dataclass(frozen=True)
@@ -61,11 +63,20 @@ class ReproducerFacts:
     onset_steering_file: str
     base_resolved_steering_file: str
     onset_resolved_steering_file: str
+    base_data_files: tuple[str, ...]
+    onset_data_files: tuple[str, ...]
     parity_diffs: tuple[str, ...]
 
     def payload(self) -> dict[str, Any]:
-        """Canonical, JSON-ready facts included in the comment digest."""
-        return asdict(self)
+        """Canonical, JSON-ready facts included in the comment digest.
+
+        Data files are left out when neither run has any, as for most
+        detectors: an empty field says nothing a comment should be edited for.
+        """
+        payload = asdict(self)
+        if not self.base_data_files and not self.onset_data_files:
+            del payload["base_data_files"], payload["onset_data_files"]
+        return payload
 
 
 def sweep_flag(label: str) -> str | None:
@@ -155,6 +166,11 @@ def facts(
     fallback_files = _files(input_files)
     base_files = _files(base_info.get("input_files")) or fallback_files
     onset_files = _files(onset_info.get("input_files")) or fallback_files
+    base_data = _files(base_info.get("data_files"))
+    onset_data = _files(onset_info.get("data_files"))
+    # A path on the runner is not there for the recipe to fetch.
+    if not all(source.startswith(REMOTE_PREFIXES) for source in (*base_data, *onset_data)):
+        return None
     base_configured_xml = str(base_info.get("configured_xml_path") or "")
     onset_configured_xml = str(onset_info.get("configured_xml_path") or "")
     base_steering = str(base_info.get("steering_file") or "")
@@ -175,6 +191,7 @@ def facts(
         ("commit_sha", base_commit, onset_commit),
         ("input_files", base_files, onset_files),
         ("steering_file", base_steering, onset_steering),
+        ("data_files", base_data, onset_data),
         ("verbose", base_verbose, onset_verbose),
     ):
         if before != after:
@@ -226,6 +243,8 @@ def facts(
         onset_steering_file=onset_steering,
         base_resolved_steering_file=base_resolved_steering,
         onset_resolved_steering_file=onset_resolved_steering,
+        base_data_files=base_data,
+        onset_data_files=onset_data,
         parity_diffs=tuple(parity),
     )
 
@@ -280,15 +299,18 @@ def _shared_input(facts: ReproducerFacts) -> bool:
 
 
 def fetch_stage(facts: ReproducerFacts) -> tuple[str, str] | None:
-    """The titled fetch both halves read from, when they read the same sources."""
-    if not _shared_input(facts) or not facts.base_input_files:
+    """The titled fetch both halves read from: the event input when they read
+    the same sources, and every data file either run read."""
+    shared = _fetch(facts.base_input_files) if _shared_input(facts) else []
+    data = _fetch_data_files(facts.base_data_files, facts.onset_data_files)
+    if not shared and not data:
         return None
-    return (
-        "input (fetched once; both runs read the same sources)",
-        _fetch_stage(
-            facts.base_release, facts.base_stack_setup, _fetch(facts.base_input_files)
-        ),
+    title = (
+        "input (fetched once; both runs read the same sources)"
+        if not data
+        else "inputs (fetched to where each nightly run read them)"
     )
+    return title, _fetch_stage(facts.base_release, facts.base_stack_setup, [*shared, *data])
 
 
 def _command(

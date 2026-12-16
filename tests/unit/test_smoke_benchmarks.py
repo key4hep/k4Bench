@@ -39,20 +39,25 @@ samples:
     steering_file: other.py
   - name: other_geometry
     xml: other/IDEA_o1_v04.xml
+  - name: fetched_steering
+    data_files: https://example.org/steer.py
+    steering_file: $LOCAL_DATA_DIR/steer.py
 """)
     assert smoke.pairs([config]) == {
-        ("old/IDEA_o1_v04.xml", "common.py"): ("sim/IDEA/IDEA_o1_v04/gun", 5),
-        ("old/IDEA_o1_v04.xml", "other.py"): ("sim/IDEA/IDEA_o1_v04/other_steering", 5),
-        ("other/IDEA_o1_v04.xml", "common.py"): ("sim/IDEA/IDEA_o1_v04/other_geometry", 5),
+        ("old/IDEA_o1_v04.xml", "common.py", ""): ("sim/IDEA/IDEA_o1_v04/gun", 5),
+        ("old/IDEA_o1_v04.xml", "other.py", ""): ("sim/IDEA/IDEA_o1_v04/other_steering", 5),
+        ("other/IDEA_o1_v04.xml", "common.py", ""): ("sim/IDEA/IDEA_o1_v04/other_geometry", 5),
+        ("old/IDEA_o1_v04.xml", "$LOCAL_DATA_DIR/steer.py", "https://example.org/steer.py"):
+            ("sim/IDEA/IDEA_o1_v04/fetched_steering", 5),
     }
 
 
 def test_a_benchmark_can_allow_slow_geometry_construction(smoke, tmp_path):
     text = "xml: SiD.xml\nn_events: 1\nsamples:\n  - name: gun\n"
     config = _config(tmp_path, "sim/SiD/SiD.yml", text)
-    assert smoke.pairs([config]) == {("SiD.xml", ""): ("sim/SiD/SiD/gun", 5)}
+    assert smoke.pairs([config]) == {("SiD.xml", "", ""): ("sim/SiD/SiD/gun", 5)}
     config.write_text(text + "smoke_timeout: 45\n")
-    assert smoke.pairs([config]) == {("SiD.xml", ""): ("sim/SiD/SiD/gun", 45)}
+    assert smoke.pairs([config]) == {("SiD.xml", "", ""): ("sim/SiD/SiD/gun", 45)}
     config.write_text(text + "smoke_timeout: 0\n")
     with pytest.raises(ValueError, match="smoke_timeout"):
         smoke.pairs([config])
@@ -84,8 +89,21 @@ def test_nightly_path_resolution_and_sibling_imports(smoke, paths, tmp_path):
 
 
 def test_missing_steering_is_a_failure(smoke, paths, tmp_path):
-    with pytest.raises(ValueError, match="Missing steering"):
+    with pytest.raises(RuntimeError, match="steering file not found"):
         smoke.command("geometry.xml", "$FCCCONFIG/missing.py", tmp_path / "out.root")
+
+
+def test_steering_fetched_as_a_data_file_is_used(smoke, paths, tmp_path, monkeypatch):
+    _, steering = paths
+    monkeypatch.setitem(
+        smoke.resolve_steering.__globals__, "LOCAL_DATA_DIR", tmp_path / "data"
+    )
+    args, env = smoke.command(
+        "geometry.xml", "$LOCAL_DATA_DIR/steering.py", tmp_path / "out.root", str(steering)
+    )
+    fetched = Path(args[args.index("--steeringFile") + 1])
+    assert fetched.is_file() and fetched.parent.parent == tmp_path / "data"
+    assert env["PYTHONPATH"] == f"{fetched.parent}:/existing"
 
 
 @pytest.mark.parametrize("failure", ["exit", "timeout", "missing_output", "empty_output"])

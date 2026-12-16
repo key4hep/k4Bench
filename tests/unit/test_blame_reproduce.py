@@ -166,6 +166,54 @@ def test_release_specific_steering_paths_are_compared_logically():
     assert "/cvmfs/nightly-28/CLDConfig" in body
 
 
+def _steered(release: str, run: str, commit: str):
+    """A run whose steering file is fetched at *commit* rather than taken from
+    the stack."""
+    source = f"https://raw.example/ILDConfig/{commit}/ddsim_steer.py"
+    path = staging.LOCAL_DATA_DIR / staging.data_key([source]) / "ddsim_steer.py"
+    return source, path, _info(
+        release, run,
+        data_files=[source],
+        steering_file="$LOCAL_DATA_DIR/ddsim_steer.py",
+        resolved_steering_file=str(path),
+        ddsim_args=f"--steeringFile {path} --random.seed 42",
+    )
+
+
+def test_a_fetched_steering_file_is_fetched_to_where_both_runs_read_it():
+    source, path, before = _steered("2026-08-27", "1", "a" * 40)
+    _, _, after = _steered("2026-08-28", "2", "a" * 40)
+    facts = facts_from(_row(), before, after)
+    assert facts is not None and facts.parity_diffs == ()
+    assert facts.payload()["base_data_files"] == (source,)
+    body = render_text(facts)
+    assert body.count(f"-o {path} {source}") == 1
+    for half in _halves(body):
+        assert "curl " not in half
+        assert f"export PYTHONPATH={path.parent}:" in half
+        assert f"--steeringFile {path}" in half
+
+
+def test_a_repinned_steering_file_breaks_parity_and_each_run_keeps_its_own():
+    _, old, before = _steered("2026-08-27", "1", "a" * 40)
+    _, new, after = _steered("2026-08-28", "2", "b" * 40)
+    facts = facts_from(_row(), before, after)
+    # The logical steering path is the same on both sides; only its source moved.
+    assert facts is not None and facts.parity_diffs == ("data_files",)
+    body = render_text(facts)
+    assert old != new and f"-o {old} " in body and f"-o {new} " in body
+
+
+def test_ddsim_data_files_the_recipe_cannot_fetch_give_no_recipe():
+    assert _facts(data_files=["/data/steer.py"]) is None
+
+
+def test_runs_without_data_files_keep_their_comment_facts():
+    facts = _facts()
+    assert facts is not None
+    assert not any("data_files" in name for name in facts.payload())
+
+
 def test_different_logical_steering_or_real_ddsim_option_breaks_parity():
     facts = _facts(
         steering_file="$FCCCONFIG/other.py",

@@ -52,7 +52,7 @@ def _job(job_type, **record):
         "sample": "single_e-_10GeV", "xml": "minimal.xml",
         "n_events": "10", "ddsim_args": "", "steering_file": "", "timeout": "",
         "verbose": "false", "sweep": "false", "input_files": "", "sweep_detectors": "",
-        "include_only": "", "exclude_only": "", "memory_events": "", **record,
+        "include_only": "", "exclude_only": "", "data_files": "", "memory_events": "", **record,
     }
     return job_type(
         record=rec,

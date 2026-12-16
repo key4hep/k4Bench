@@ -12,6 +12,8 @@ from __future__ import annotations
 import shlex
 import textwrap
 
+from k4bench.staging import ARCHIVE_SUFFIXES, LOCAL_DATA_DIR, data_key, download_argv
+
 _NIGHTLY_REPO = "/cvmfs/sw-nightlies.hsf.org"
 
 
@@ -95,6 +97,36 @@ def _fetch_stage(release: str, setup: str, fetch: list[str]) -> str:
     setup script forbids a second one in an environment that already holds one.
     """
     return _subshell(["set -e", *_stack_source(release, setup), *fetch])
+
+
+def _download(source: str, local: str) -> str:
+    """The command copying the remote *source* to *local*, as the nightly does."""
+    return " ".join(_safe(word) for word in download_argv(source, local))
+
+
+def _fetch_data_files(base: tuple[str, ...], onset: tuple[str, ...]) -> list[str]:
+    """The commands gathering each run's data files where its nightly did.
+
+    Each set of sources has a directory of its own, named for it, so one half's
+    copies never replace the other's, and two runs with the same sources share
+    one fetch.
+    """
+    lines = []
+    for data in dict.fromkeys((base, onset)):
+        if not data:
+            continue
+        directory = LOCAL_DATA_DIR / data_key(list(data))
+        # Emptied first, as the nightly does, so it holds only these files.
+        lines.append(f"rm -rf {_safe(directory)}")
+        lines.append(f"mkdir -p {_safe(directory)}")
+        for source in data:
+            local = str(directory / source.rsplit("/", 1)[-1])
+            lines.append(_download(source, local))
+            # Unpacked where it lands, and not kept, as the nightly does.
+            if local.endswith(ARCHIVE_SUFFIXES):
+                lines.append(f"tar -xzf {_safe(local)} -C {_safe(directory)}")
+                lines.append(f"rm -f {_safe(local)}")
+    return lines
 
 
 def _differed(parity_diffs: tuple[str, ...]) -> str:

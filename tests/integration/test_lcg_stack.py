@@ -151,6 +151,15 @@ def test_every_configured_benchmark_resolves_inside_the_view(tmp_path):
         for key in ("xml", "steering_file"):
             if not (raw := data.get(key)):
                 continue
+            # A fetched steering file is not in the view: it only has to be
+            # one of the files the config fetches.
+            if str(raw).startswith("$LOCAL_DATA_DIR/"):
+                fetched = data.get("data_files") or []
+                fetched = [fetched] if isinstance(fetched, str) else fetched
+                checked += 1
+                if Path(raw).name not in {Path(source).name for source in fetched}:
+                    missing.append(f"{config.name}: {key} {raw} not in data_files")
+                continue
             path = Path(_expand(str(raw), env))
             resolved = path if path.is_absolute() else k4geo / path
             checked += 1

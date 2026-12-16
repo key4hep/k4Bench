@@ -1,8 +1,9 @@
-"""Where the nightly copies a k4run job's inputs and data files before it runs.
+"""Where the nightly copies a k4run job's inputs, and any job's data files,
+before it runs.
 
-The nightly job (``.github/scripts/benchmark_job.py``) copies every input and
-data file of a k4run job to a local path and passes that path to the job, so
-the ``k4run_args`` a run records name these paths. A reproducer that fetches
+The nightly job (``.github/scripts/benchmark_job.py``) copies every input of a
+k4run job and every data file of either tool's to a local path and passes that
+path to the job, so the arguments a run records name these paths. A reproducer that fetches
 the same sources to the same paths (:mod:`k4bench.blame.reproduce`) can
 therefore run the recorded arguments as they are. Like :mod:`k4bench.artifacts`
 this is a leaf module, so the nightly and the blame tooling share one spelling
@@ -16,7 +17,7 @@ from pathlib import Path
 
 #: Where a k4run job's inputs are copied, so the job never times a network read.
 LOCAL_INPUT_DIR = Path("/tmp/k4bench-inputs")
-#: Where a k4run job's data files are gathered, all in one directory.
+#: Where a job's data files are gathered, all in one directory.
 LOCAL_DATA_DIR = Path("/tmp/k4bench-data")
 #: Data files with these suffixes are archives, unpacked where they land.
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")

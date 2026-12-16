@@ -175,6 +175,8 @@ def build_run_info(
         "input_files":      shlex.split(rec["input_files"]),
         "steering_file":    rec["steering_file"],
         "resolved_steering_file": job.steering_path,
+        # As configured: the local copies are gone with the job.
+        "data_files":       rec["data_files"].split(),
         "configs":          configs,
         "configured_labels": labels,
     }
@@ -187,8 +189,6 @@ def build_run_info(
             # With $VARs expanded: the arguments the job actually read.
             "k4run_args":         job.k4run_args,
             "variants":           job.variants,
-            # As configured: the local copies are gone with the job.
-            "data_files":         rec["data_files"].split(),
             # Events of the untimed memory pass behind each _heap.json.
             "memory_events":      int(rec["memory_events"]) if rec["memory_events"] else None,
         }

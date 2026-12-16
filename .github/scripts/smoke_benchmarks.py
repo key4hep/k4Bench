@@ -17,6 +17,7 @@ import tempfile
 
 import yaml
 
+from benchmark_job import resolve_steering
 from list_benchmarks import expand
 
 # Minutes per pair, unless a benchmark's top-level smoke_timeout allows more.
@@ -31,9 +32,10 @@ def smoke_timeout(config: Path) -> int:
     return minutes
 
 
-def pairs(configs: list[Path]) -> dict[tuple[str, str], tuple[str, int]]:
+def pairs(configs: list[Path]) -> dict[tuple[str, str, str], tuple[str, int]]:
     """Deduplicate pairs after applying the nightly's sample-level overrides,
-    keeping the first label and the longest timeout in minutes.
+    keeping the first label and the longest timeout in minutes. A pair's third
+    element is the data files its steering file may come from.
 
     Only ddsim samples have a pair; k4run benchmarks simulate nothing."""
     selected = {}
@@ -42,13 +44,15 @@ def pairs(configs: list[Path]) -> dict[tuple[str, str], tuple[str, int]]:
         for sample in expand(config):
             if sample["tool"] != "ddsim":
                 continue
-            pair = sample["xml"], sample["steering_file"]
+            pair = sample["xml"], sample["steering_file"], sample["data_files"]
             label, longest = selected.get(pair, (f"{sample['config']}/{sample['sample']}", 0))
             selected[pair] = label, max(longest, minutes)
     return selected
 
 
-def command(xml: str, steering: str, output: Path) -> tuple[list[str], dict[str, str]]:
+def command(
+    xml: str, steering: str, output: Path, data_files: str = "",
+) -> tuple[list[str], dict[str, str]]:
     geometry = Path(os.path.expandvars(xml))
     if not geometry.is_absolute():
         geometry = Path(os.environ["K4GEO"]) / geometry
@@ -57,9 +61,7 @@ def command(xml: str, steering: str, output: Path) -> tuple[list[str], dict[str,
     env = dict(os.environ)
     args = ["ddsim"]
     if steering:
-        path = Path(os.path.expandvars(steering)).resolve()
-        if not path.is_file():
-            raise ValueError(f"Missing steering file: {path}")
+        path = Path(resolve_steering(steering, data_files, os.environ)).resolve()
         args += ["--steeringFile", str(path)]
         # Match benchmark_job.py: CLD steering imports a sibling module.
         env["PYTHONPATH"] = str(path.parent) + os.pathsep + env.get("PYTHONPATH", "")
@@ -86,10 +88,12 @@ def command(xml: str, steering: str, output: Path) -> tuple[list[str], dict[str,
     return args, env
 
 
-def smoke(xml: str, steering: str, minutes: int = SMOKE_TIMEOUT) -> None:
+def smoke(
+    xml: str, steering: str, minutes: int = SMOKE_TIMEOUT, data_files: str = "",
+) -> None:
     with tempfile.TemporaryDirectory(prefix="k4bench-smoke-") as directory:
         output = Path(directory) / "smoke.edm4hep.root"
-        args, env = command(xml, steering, output)
+        args, env = command(xml, steering, output, data_files)
         print(shlex.join(args), flush=True)
         # Leave simulator output in the CI log, including when it times out.
         subprocess.run(args, env=env, cwd=directory, check=True, timeout=minutes * 60)
@@ -106,10 +110,10 @@ def main() -> None:
     ]
     if not configs:
         parser.error("specify benchmark YAMLs or set K4BENCH_SMOKE_CONFIGS to their JSON list")
-    for (xml, steering), (label, minutes) in pairs(configs).items():
+    for (xml, steering, data_files), (label, minutes) in pairs(configs).items():
         print(f"::group::Smoke simulation: {label}", flush=True)
         try:
-            smoke(xml, steering, minutes)
+            smoke(xml, steering, minutes, data_files)
         finally:
             print("::endgroup::", flush=True)
 

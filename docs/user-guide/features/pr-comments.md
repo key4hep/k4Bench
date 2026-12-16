@@ -433,9 +433,11 @@ The two commands are built from the exact before/after `run_info.json` records:
 geometry, event count, ddsim arguments, seed, harness commit, Key4hep release
 and Actions run. HepMC recipes also download the source xrootd input recorded
 by the run; for older records, the checked-in benchmark YAML supplies that URL.
+A run's `data_files`, such as a steering file the stack does not ship, are
+fetched to where the nightly read them.
 
-The file compares event count, source input files, logical geometry and
-steering configuration, non-path ddsim arguments, seed and harness commit. If
+The file compares event count, source input and data files, logical geometry
+and steering configuration, non-path ddsim arguments, seed and harness commit. If
 they differ it says so explicitly instead of describing the two measurements as
 the same workload. Release-specific resolved geometry and steering prefixes do
 not create false differences. Each half checks out the recorded k4Bench commit,

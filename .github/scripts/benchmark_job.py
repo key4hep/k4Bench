@@ -155,12 +155,9 @@ def resolve(record: dict[str, str], env: dict[str, str]) -> Job:
         return job
 
     ddsim_args = record["ddsim_args"]
-    steering_path = ""
     pythonpath = None
-    if record["steering_file"]:
-        steering_path = os.path.expandvars(record["steering_file"])
-        if not Path(steering_path).is_file():
-            raise JobError(f"steering file not found: {steering_path}")
+    steering_path = resolve_steering(record["steering_file"], record["data_files"], env)
+    if steering_path:
         # In front, so a sample-level --steeringFile in ddsim_args overrides it.
         ddsim_args = f"--steeringFile {steering_path} {ddsim_args}"
         # ddsim exec()s the steering file without putting its directory on
@@ -181,6 +178,20 @@ def resolve(record: dict[str, str], env: dict[str, str]) -> Job:
     print(f"Steering : {job.steering_path or '<none>'}")
     print(f"ddsim    : {job.ddsim_args or '<none>'}")
     return job
+
+
+def resolve_steering(steering_file: str, data_files: str, env: Mapping[str, str]) -> str:
+    """The path of a ddsim job's steering file, or ``""`` when it has none.
+
+    The job's data files are fetched first, so a steering file the stack does
+    not ship can be one of them, named through ``$LOCAL_DATA_DIR``."""
+    data_dir = _fetch_data(data_files.split())
+    if not steering_file:
+        return ""
+    path = _expand(steering_file, {**env, "LOCAL_DATA_DIR": data_dir})
+    if not Path(path).is_file():
+        raise JobError(f"steering file not found: {path}")
+    return path
 
 
 def _resolve_k4run(
@@ -235,8 +246,8 @@ def _fetch(source: str) -> str:
 
 
 def _fetch_data(sources: list[str]) -> str:
-    """The local directory holding a k4run job's data files, or ``""`` when it
-    has none: each of *sources* fetched into it like an input (a local path is
+    """The local directory holding a job's data files, or ``""`` when it has
+    none: each of *sources* fetched into it like an input (a local path is
     copied), and an archive (:data:`~k4bench.staging.ARCHIVE_SUFFIXES`)
     unpacked there instead of kept. All files share the one directory, for
     jobs that read their data from a single folder, so two sources must not
