@@ -93,6 +93,14 @@ def test_missing_steering_is_a_failure(smoke, paths, tmp_path):
         smoke.command("geometry.xml", "$FCCCONFIG/missing.py", tmp_path / "out.root")
 
 
+def test_a_missing_data_file_is_a_failure_without_steering_too(smoke, paths, tmp_path, monkeypatch):
+    monkeypatch.setitem(
+        smoke.resolve_steering.__globals__, "LOCAL_DATA_DIR", tmp_path / "data"
+    )
+    with pytest.raises(RuntimeError, match="data file not found"):
+        smoke.command("geometry.xml", "", tmp_path / "out.root", str(tmp_path / "absent.py"))
+
+
 def test_steering_fetched_as_a_data_file_is_used(smoke, paths, tmp_path, monkeypatch):
     _, steering = paths
     monkeypatch.setitem(

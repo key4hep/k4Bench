@@ -60,8 +60,9 @@ def command(
         raise ValueError(f"Missing geometry: {geometry}")
     env = dict(os.environ)
     args = ["ddsim"]
-    if steering:
-        path = Path(resolve_steering(steering, data_files, os.environ)).resolve()
+    # Without a steering file too: the nightly fetches the data files either way.
+    if resolved := resolve_steering(steering, data_files, os.environ):
+        path = Path(resolved).resolve()
         args += ["--steeringFile", str(path)]
         # Match benchmark_job.py: CLD steering imports a sibling module.
         env["PYTHONPATH"] = str(path.parent) + os.pathsep + env.get("PYTHONPATH", "")
