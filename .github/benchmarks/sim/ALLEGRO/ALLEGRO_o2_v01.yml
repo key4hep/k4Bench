@@ -5,8 +5,15 @@
 # file's path names (.github/benchmarks/sim/{concept}/{detector}.yml). Keys:
 # docs/reference/configuration-reference.md#nightly-benchmark-yaml-keys
 
+# Steering comes from FCC-config. It keeps every hit of the straw tube tracker,
+# where ddsim's defaults drop hits below 1 keV, and boosts events by the 15 mrad
+# crossing angle.
+#
 # xml:           https://github.com/key4hep/k4geo/blob/main/FCCee/ALLEGRO/compact/ALLEGRO_o2_v01/ALLEGRO_o2_v01.xml
+# steering_file: https://github.com/HEP-FCC/FCC-config/blob/main/FCCee/FullSim/ALLEGRO/ALLEGRO_o2_v01/SteeringFile_ALLEGRO_o2_v01.py
 xml: FCCee/ALLEGRO/compact/ALLEGRO_o2_v01/ALLEGRO_o2_v01.xml
+steering_file: $FCCCONFIG/FullSim/ALLEGRO/ALLEGRO_o2_v01/SteeringFile_ALLEGRO_o2_v01.py
+
 verbose: false
 
 timeout: 600  # 10 hours — a job past this is stuck, not merely slow
