@@ -5,8 +5,17 @@
 # file's path names (.github/benchmarks/sim/{concept}/{detector}.yml). Keys:
 # docs/reference/configuration-reference.md#nightly-benchmark-yaml-keys
 
+# Steering comes from FCC-config. It keeps every hit of the drift chamber, where
+# ddsim's defaults drop hits below 1 keV, and boosts events by the 15 mrad
+# crossing angle. FCC-config ships no o1_v04 steering file; the o1_v03 one is
+# version-specific only in its compactFile default, which our xml: below
+# overrides, and both versions include the same drift chamber.
+#
 # xml:           https://github.com/key4hep/k4geo/blob/main/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml
+# steering_file: https://github.com/HEP-FCC/FCC-config/blob/main/FCCee/FullSim/ALLEGRO/ALLEGRO_o1_v03/SteeringFile_ALLEGRO_o1_v03.py
 xml: FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml
+steering_file: $FCCCONFIG/FullSim/ALLEGRO/ALLEGRO_o1_v03/SteeringFile_ALLEGRO_o1_v03.py
+
 verbose: false
 
 timeout: 600  # 10 hours — a job past this is stuck, not merely slow
