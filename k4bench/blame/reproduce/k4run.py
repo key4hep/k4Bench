@@ -21,6 +21,8 @@ from k4bench.blame.reproduce.records import _files, _pct, _tokens, _window
 from k4bench.blame.reproduce.shell import (
     _continued,
     _differed,
+    _download,
+    _fetch_data_files,
     _fetch_stage,
     _half_setup,
     _note,
@@ -28,15 +30,7 @@ from k4bench.blame.reproduce.shell import (
     _subshell,
 )
 from k4bench.labels import BASELINE_LABEL, VARIANT_PREFIX
-from k4bench.staging import (
-    ARCHIVE_SUFFIXES,
-    LOCAL_DATA_DIR,
-    LOCAL_INPUT_DIR,
-    REMOTE_PREFIXES,
-    data_key,
-    download_argv,
-    input_key,
-)
+from k4bench.staging import LOCAL_INPUT_DIR, REMOTE_PREFIXES, input_key
 
 
 @dataclass(frozen=True)
@@ -234,10 +228,6 @@ def parity_note(facts: K4runReproducerFacts) -> str:
     )
 
 
-def _download(source: str, local: str) -> str:
-    return " ".join(_safe(word) for word in download_argv(source, local))
-
-
 def _name(source: str) -> str:
     return source.rsplit("/", 1)[-1]
 
@@ -255,20 +245,7 @@ def fetch_stage(facts: K4runReproducerFacts) -> tuple[str, str] | None:
         directory = LOCAL_INPUT_DIR / input_key(source)
         lines.append(f"mkdir -p {_safe(directory)}")
         lines.append(_download(source, str(directory / _name(source))))
-    for data in dict.fromkeys((facts.base_data_files, facts.onset_data_files)):
-        if not data:
-            continue
-        directory = LOCAL_DATA_DIR / data_key(list(data))
-        # Emptied first, as the nightly does, so it holds only these files.
-        lines.append(f"rm -rf {_safe(directory)}")
-        lines.append(f"mkdir -p {_safe(directory)}")
-        for source in data:
-            local = str(directory / _name(source))
-            lines.append(_download(source, local))
-            # Unpacked where it lands, and not kept, as the nightly does.
-            if local.endswith(ARCHIVE_SUFFIXES):
-                lines.append(f"tar -xzf {_safe(local)} -C {_safe(directory)}")
-                lines.append(f"rm -f {_safe(local)}")
+    lines += _fetch_data_files(facts.base_data_files, facts.onset_data_files)
     if not lines:
         return None
     return (

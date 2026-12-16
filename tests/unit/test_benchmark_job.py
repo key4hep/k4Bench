@@ -59,7 +59,7 @@ def _record(**overrides) -> dict[str, str]:
         "sample": "single_e-_10GeV", "xml": "FCCee/minimal.xml",
         "n_events": "10", "ddsim_args": "--enableGun", "steering_file": "", "timeout": "",
         "verbose": "false", "sweep": "false", "input_files": "", "sweep_detectors": "",
-        "include_only": "", "exclude_only": "", "memory_events": "", **overrides,
+        "include_only": "", "exclude_only": "", "data_files": "", "memory_events": "", **overrides,
     }
 
 
@@ -128,6 +128,26 @@ def test_without_a_steering_file_pythonpath_is_untouched(job_module, k4geo):
 def test_missing_steering_file_is_a_job_error(job_module, k4geo):
     with pytest.raises(job_module.JobError, match="steering file not found"):
         job_module.resolve(_record(steering_file="/no/steer.py"), dict(os.environ))
+
+
+def test_steering_file_can_be_one_of_the_data_files(job_module, k4geo, data_dir, tmp_path):
+    # A steering file the stack does not ship is fetched like any data file,
+    # with its siblings importable from the same directory.
+    for name in ("ddsim_steer.py", "common.py"):
+        (tmp_path / name).write_text(name)
+    job = job_module.resolve(
+        _record(
+            data_files=f"{tmp_path}/ddsim_steer.py {tmp_path}/common.py",
+            steering_file="$LOCAL_DATA_DIR/ddsim_steer.py",
+        ),
+        dict(os.environ),
+    )
+    steering = Path(job.steering_path)
+    assert steering.parent.parent == data_dir
+    assert steering.read_text() == "ddsim_steer.py"
+    assert (steering.parent / "common.py").is_file()
+    assert job.ddsim_args == f"--steeringFile {steering} --enableGun"
+    assert job.pythonpath.startswith(f"{steering.parent}:")
 
 
 def test_input_is_fetched_locally_and_read_from_there(job_module, k4geo, tmp_path, monkeypatch):
@@ -283,7 +303,6 @@ def _k4run_record(**overrides) -> dict:
     return _record(**{
         "config": "reco/minimal/minimal", "suite": "reco",
         "tool": "k4run", "ddsim_args": "", "options": "CLDReconstruction.py", "stage_dir": "",
-        "data_files": "",
         "k4run_args": "--compactFile $DETECTOR_XML --inputFiles $LOCAL_INPUT_FILES",
         "variants": {"truth_tracking": "--truthTracking", "pinned": "--compactFile ${DETECTOR_XML}"},
         **overrides,
@@ -423,10 +442,10 @@ def test_a_k4run_recipe_fetches_every_source_to_where_the_job_read_it(
     # The recipe passes a run's recorded k4run_args on as they are, so it
     # reproduces the run only if it downloads each source exactly as this job
     # did, to the path those arguments name.
-    from k4bench.blame.reproduce import k4run as recipe
+    from k4bench.blame.reproduce import k4run as recipe, shell
 
     monkeypatch.setattr(recipe, "LOCAL_INPUT_DIR", input_dir)
-    monkeypatch.setattr(recipe, "LOCAL_DATA_DIR", data_dir)
+    monkeypatch.setattr(shell, "LOCAL_DATA_DIR", data_dir)
     processes = Processes()
     monkeypatch.setattr(job_module.subprocess, "run", processes)
     inputs = ("https://k4bench-data.web.cern.ch/inputs/sim.root",)

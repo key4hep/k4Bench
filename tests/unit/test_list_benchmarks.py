@@ -256,6 +256,17 @@ def test_k4run_data_files_are_joined_like_input_files(list_benchmarks, tmp_path,
     assert rec["data_files"] == "https://example.org/a.root https://example.org/config.tar.gz"
 
 
+def test_a_sim_config_can_fetch_its_steering_file(list_benchmarks, tmp_path, monkeypatch, capsys):
+    path = _write(tmp_path, "SiD", "SiD.xml", "single_e-_10GeV")
+    path.write_text(
+        "data_files: https://example.org/steer.py\n"
+        "steering_file: $LOCAL_DATA_DIR/steer.py\n" + path.read_text()
+    )
+    (rec,) = _main(list_benchmarks, tmp_path, monkeypatch, capsys)
+    assert rec["data_files"] == "https://example.org/steer.py"
+    assert rec["steering_file"] == "$LOCAL_DATA_DIR/steer.py"
+
+
 def test_k4run_memory_events_default_to_none_and_samples_override(list_benchmarks, tmp_path, monkeypatch, capsys):
     (rec,) = _k4run(list_benchmarks, tmp_path, monkeypatch, capsys)
     assert rec["memory_events"] == ""

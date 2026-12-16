@@ -200,14 +200,16 @@ dashboard.
   geometry (`configured_xml_path`, `xml_path`) and steering
   (`steering_file`, `resolved_steering_file`). Keeping both forms lets a
   reproducer compare the logical workload while executing the exact path each
-  release used. The record also carries the stack's git provenance
-  (`k4h_stack_setup`, `k4h_stack_manifest`, `k4h_packages`; see below).
+  release used. `data_files` lists the files the job fetched besides its input,
+  as configured (absent on ddsim runs older than their support for the key, and
+  on k4run runs older than the key itself). The record also carries the stack's
+  git provenance (`k4h_stack_setup`, `k4h_stack_manifest`, `k4h_packages`; see
+  below).
   `tool` says what the run benchmarked: `ddsim`, or `k4run` (absent on runs
   older than k4run benchmarks, which were all ddsim). A k4run record also
   carries `options`, `stage_dir` and `resolved_stage_dir`, `k4run_args` (with
-  `$VAR`s expanded, i.e. the local input paths the job read), `variants`
-  (`{name: k4run_args}`) and `data_files` (as configured; absent on runs older
-  than the key); its `configured_labels` are `baseline` and
+  `$VAR`s expanded, i.e. the local input paths the job read) and `variants`
+  (`{name: k4run_args}`); its `configured_labels` are `baseline` and
   `variant_<name>`. `suite` names the benchmark suite the run belongs to
   (`sim` or `reco`) and so its run tree (see [EOS layout](#eos-layout));
   reco runs land in `runs/reco/`, which the dashboard's Reconstruction page

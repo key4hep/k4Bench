@@ -8,9 +8,9 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-import yaml
 
 from k4bench.provenance.stack import parse_repo, read_stack, stack_identity
+from k4bench.staging import ARCHIVE_SUFFIXES
 
 pytestmark = pytest.mark.integration
 
@@ -135,27 +135,73 @@ def test_the_view_provides_the_environment_the_nightly_expects(tmp_path):
     assert shutil.which("ddsim", path=env.get("PATH", ""))
 
 
-def test_every_configured_benchmark_resolves_inside_the_view(tmp_path):
-    """Each detector's geometry and steering file, resolved exactly as the
-    nightly resolves them: expanded against the sourced view, then taken
-    relative to ``$K4GEO`` when not absolute.
+def _unresolved(record: dict, env: dict[str, str], data_dir: Path) -> list[str]:
+    """What of *record*'s geometry and steering file the nightly would not find.
 
-    Driven off the benchmark matrix rather than a fixed list of variables, so a
-    detector added with a new ``$VAR`` in its path is covered the day it lands.
+    Nothing is downloaded: an empty file in *data_dir* stands in for each data
+    file, where the nightly would fetch it. An archive's contents are unknown
+    here, so a steering file that may come from one is left to the smoke test.
     """
+    data_dir.mkdir(parents=True)
+    sources = record["data_files"].split()
+    for source in sources:
+        (data_dir / source.rsplit("/", 1)[-1]).touch()
+    missing = []
+    geometry = Path(env["K4GEO"]) / _expand(record["xml"], env)
+    if not geometry.is_file():
+        missing.append(f"xml {record['xml']} -> {geometry}")
+    if record["steering_file"]:
+        steering = Path(_expand(record["steering_file"], {**env, "LOCAL_DATA_DIR": str(data_dir)}))
+        unpacked = steering.is_relative_to(data_dir) and any(
+            source.endswith(ARCHIVE_SUFFIXES) for source in sources
+        )
+        if not steering.is_file() and not unpacked:
+            missing.append(f"steering_file {record['steering_file']} -> {steering}")
+    return missing
+
+
+@pytest.mark.parametrize(
+    "steering, data_files, found",
+    [
+        ("$VIEW/steer.py", "", True),
+        ("$VIEW/absent.py", "", False),
+        ("$LOCAL_DATA_DIR/steer.py", "https://example.org/steer.py", True),
+        ("${LOCAL_DATA_DIR}/steer.py", "https://example.org/steer.py", True),
+        ("$LOCAL_DATA_DIR/steer.py", "https://example.org/other.py", False),
+        ("$LOCAL_DATA_DIR/production/steer.py", "https://example.org/steer.py", False),
+        ("$LOCAL_DATA_DIR/Config-abc/steer.py", "https://example.org/Config.tar.gz", True),
+        ("$VIEW/absent.py", "https://example.org/Config.tar.gz", False),
+    ],
+)
+def test_a_steering_file_is_looked_for_where_the_nightly_finds_it(
+    tmp_path, steering, data_files, found,
+):
+    for name in ("geometry.xml", "steer.py"):
+        (tmp_path / name).touch()
+    record = {"xml": "geometry.xml", "steering_file": steering, "data_files": data_files}
+    env = {"K4GEO": str(tmp_path), "VIEW": str(tmp_path)}
+    assert (_unresolved(record, env, tmp_path / "data") == []) is found
+
+
+def test_every_configured_benchmark_resolves_inside_the_view(tmp_path, monkeypatch):
+    """Each job's geometry and steering file, resolved as the nightly resolves
+    them: expanded against the sourced view, the geometry then taken relative
+    to ``$K4GEO`` when not absolute.
+
+    Driven off the expanded benchmark matrix rather than a fixed list of
+    variables, so a detector added with a new ``$VAR`` in its path, or a sample
+    overriding one, is covered the day it lands.
+    """
+    monkeypatch.syspath_prepend(str(_REPO / ".github/scripts"))
+    from list_benchmarks import config_paths, expand
+
     env = _sourced_env(_current_lcg_setup(tmp_path))
-    k4geo = Path(env["K4GEO"])
-    missing, checked = [], 0
-    for config in sorted(_BENCHMARKS.rglob("*.yml")):
-        data = yaml.safe_load(config.read_text()) or {}
-        for key in ("xml", "steering_file"):
-            if not (raw := data.get(key)):
-                continue
-            path = Path(_expand(str(raw), env))
-            resolved = path if path.is_absolute() else k4geo / path
-            checked += 1
-            if not resolved.is_file():
-                missing.append(f"{config.name}: {key} {raw} -> {resolved}")
+    records = [record for path in config_paths(_BENCHMARKS) for record in expand(path)]
+    # A matrix that resolved to nothing would pass the assertion below.
+    assert records
+    missing = [
+        f"{record['config']}/{record['sample']}: {problem}"
+        for index, record in enumerate(records)
+        for problem in _unresolved(record, env, tmp_path / "data" / str(index))
+    ]
     assert not missing, "not resolvable in the LCG view:\n" + "\n".join(missing)
-    # A matrix that resolved to nothing would pass every assertion above.
-    assert checked >= len(list(_BENCHMARKS.rglob("*.yml"))) > 0

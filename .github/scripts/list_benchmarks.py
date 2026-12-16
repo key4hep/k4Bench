@@ -86,7 +86,7 @@ CONCAT_KEYS = ("ddsim_args", "k4run_args")
 TOOL_KEYS = {
     "ddsim": ("ddsim_args", "steering_file", "sweep", "sweep_detectors",
               "include_only", "exclude_only"),
-    "k4run": ("options", "stage_dir", "k4run_args", "variants", "data_files", "memory_events"),
+    "k4run": ("options", "stage_dir", "k4run_args", "variants", "memory_events"),
 }
 
 

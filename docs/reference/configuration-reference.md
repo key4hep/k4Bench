@@ -77,7 +77,7 @@ basename of the compact file `xml` names (must match `^[A-Za-z0-9_-]+$`). The
 config id is that path without `.yml`, e.g. `sim/CLD/CLD_o2_v09`. Validated by
 `list_benchmarks.py`. `tool` selects the benchmark: `ddsim` or `k4run`, by
 default the suite's (`sim` runs ddsim, `reco` k4run). The keys below are
-ddsim's except where marked; a key of the other tool is an error.
+ddsim's except where marked; a key only the other tool reads is an error.
 
 ### Top-level keys (defaults for every sample in the file)
 
@@ -90,12 +90,12 @@ ddsim's except where marked; a key of the other tool is an error.
 | `include_only` | list | — | Keep only these subdetectors (single run). |
 | `exclude_only` | list | — | Drop these subdetectors (single run). |
 | `ddsim_args` | str | — | ddsim flags applied to every sample (concatenated with sample-level). |
-| `steering_file` | str | — | `ddsim --steeringFile` path; `$VAR` (e.g. `$FCCCONFIG`) expanded in the runner. Its containing directory is put on `PYTHONPATH`, so a steering file that itself does a relative `from sibling import *` (e.g. CLDConfig's `cld_arc_steer.py`) resolves. |
+| `steering_file` | str | — | `ddsim --steeringFile` path; `$VAR` (e.g. `$FCCCONFIG`) expanded in the runner, including `$LOCAL_DATA_DIR`, for a steering file fetched in `data_files` rather than taken from the stack. Its containing directory is put on `PYTHONPATH`, so a steering file that itself does a relative `from sibling import *` (e.g. CLDConfig's `cld_arc_steer.py`) resolves. |
 | `smoke_timeout` | int > 0 | — | Minutes the bump-PR smoke test allows per geometry/steering pair (default `5`); for geometries that are slow to build, e.g. IDEA_o2's DR tube. Ignored by the nightly. |
 | `tool` | str | — | `ddsim` or `k4run` (default: the suite's — ddsim for `sim`, k4run for `reco`). |
 | `options` | list | k4run ✅ | Gaudi options file(s), relative to `stage_dir`. |
 | `stage_dir` | str | — | k4run: directory each run starts from a writable copy of; `$VAR` (e.g. `$CLDCONFIG`) expanded in the runner, including `$LOCAL_DATA_DIR`, for a configuration fetched as an archive in `data_files` rather than taken from the stack. |
-| `data_files` | list | — | k4run: files the job reads besides its input (calibration maps, ML models, a configuration archive), fetched like `input_files` into one directory, `$LOCAL_DATA_DIR`, before the run. A `.tar.gz`/`.tgz` is unpacked there instead of kept. Two files must not share a name. |
+| `data_files` | list | — | Both tools: files the job reads besides its input (calibration maps, ML models, a steering file, a configuration archive), each copied from an HTTPS URL, an XRootD `root://` URL or a local path into one directory, `$LOCAL_DATA_DIR`, before the run. A `.tar.gz`/`.tgz` is unpacked there instead of kept. Two files must not share a name. |
 | `k4run_args` | str | — | k4run: job arguments (concatenated with sample-level). `$VAR`s are expanded in the runner, including `$DETECTOR_XML` (the resolved `xml`), `$LOCAL_INPUT_FILES` (the local copies of `input_files`) and `$LOCAL_DATA_DIR` (the directory of `data_files`). |
 | `variants` | list | — | k4run: `{name, k4run_args}` entries; each is one more run, labelled `variant_<name>`, with its `k4run_args` appended. |
 | `memory_events` | int > 0 | — | k4run: events of the untimed memory pass after each run that succeeds (`--memory-events`), which writes `<label>_heap.json`; absent, no pass runs. Mind `timeout`: the pass runs the job again, slower. |
@@ -127,7 +127,7 @@ ddsim's except where marked; a key of the other tool is an error.
   which names the EOS detector directory), and refuses `ddsim_args`,
   `steering_file`, `sweep`, `sweep_detectors`, `include_only` and
   `exclude_only`; a ddsim benchmark refuses `options`, `stage_dir`,
-  `k4run_args`, `variants`, `data_files` and `memory_events`.
+  `k4run_args`, `variants` and `memory_events`.
 - Variant names follow the sample-name rule, must be unique, and each needs
   `k4run_args`.
 - A config must sit at `{suite}/{concept}/{detector}.yml` and be named after
