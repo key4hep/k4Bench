@@ -9,12 +9,24 @@
 # but goes further: vertex detector, inner tracker *and* TPC inner radius are
 # all reworked around a CLD-style inner tracker (TPC inner radius 329 -> 701mm)
 # instead of only opening the MDI cone. See
-# $K4GEO/FCCee/ILD_FCCee/compact/README.md. Marked "experimental" upstream;
-# no steering file needed — runs with plain ddsim defaults, same as ALLEGRO.
+# $K4GEO/FCCee/ILD_FCCee/compact/README.md. Marked "experimental" upstream.
 # ~38 top-level subdetectors, so --sweep is comparable in cost to ALLEGRO's.
+#
+# Steering comes from ILDConfig (github.com/iLCSoft/ILDConfig), where FCC-config
+# points for the ILD_FCCee models. Among other settings it reads the TPC out with
+# TPCSDAction, which places the hits on the pad rows; ddsim's default tracker
+# action does not. ILDConfig is not in the LCG view, so the file is fetched from a
+# pinned commit.
+# It sets the ILC's 7 mrad crossing-angle boost; --crossingAngleBoost below
+# replaces that with the FCC-ee's 15 mrad, as the other FCC-ee detectors'
+# steering files set it.
 
 # xml:           https://github.com/key4hep/k4geo/blob/main/FCCee/ILD_FCCee/compact/ILD_FCCee_v02/ILD_FCCee_v02.xml
+# steering_file: https://github.com/iLCSoft/ILDConfig/blob/760ab46107ef64bea73d3413aa136a190b84bb96/StandardConfig/production/ddsim_steer.py
 xml: FCCee/ILD_FCCee/compact/ILD_FCCee_v02/ILD_FCCee_v02.xml
+data_files: https://raw.githubusercontent.com/iLCSoft/ILDConfig/760ab46107ef64bea73d3413aa136a190b84bb96/StandardConfig/production/ddsim_steer.py
+steering_file: $LOCAL_DATA_DIR/ddsim_steer.py
+
 verbose: false
 
 timeout: 600  # 10 hours — a job past this is stuck, not merely slow
@@ -24,6 +36,7 @@ sweep: true
 ddsim_args: >-
   --random.seed 42
   --random.enableEventSeed
+  --crossingAngleBoost 0.015
 
 samples:
   - name: single_e-_10GeV
