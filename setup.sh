@@ -65,10 +65,11 @@ echo "✅ Key4hep stack: ${KEY4HEP_STACK%/setup.sh}"
 mkdir -p ~/.local/bin
 export PATH=~/.local/bin:"${PATH}"
 
-# Download cvmfs-venv script if not already present
-if [ ! -f ~/.local/bin/cvmfs-venv ]; then
-    curl -sL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv
-    chmod +x ~/.local/bin/cvmfs-venv
+# Download cvmfs-venv script if not already present. Only a complete download is
+# made executable, so a failed one is tried again next time
+if [ ! -x ~/.local/bin/cvmfs-venv ]; then
+    curl -fsSL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv \
+        && chmod +x ~/.local/bin/cvmfs-venv
 fi
 
 # The virtual environment and the plugins work only at the path and with the
@@ -135,7 +136,7 @@ unset _hook_env
 
 # Capture all environment variables for the current session
 # This allows us to use jupyter notebooks in the key4hep environment
-ENV_FILE=".env"
+ENV_FILE="${K4BENCH_REPO}/.env"
 echo "🔄 Saving all environment variables to .env file..."
 
 # Use printenv to retrieve all environment variables and format them for a .env file.
@@ -155,7 +156,9 @@ EXCLUDE_PATTERNS=(
 # Convert patterns into a grep-compatible regex
 EXCLUDE_REGEX="$(printf "|%s" "${EXCLUDE_PATTERNS[@]}" | cut -c2-)"
 
-printenv | grep -vE "^(${EXCLUDE_REGEX})=" \
-    | awk -F= '{print $1"=\"" $2 "\""}' > "$ENV_FILE"
+# Variables are kept apart by NUL characters, as a value may span lines (exported
+# bash functions do). Quotes and backslashes inside a value are escaped.
+printenv -0 | grep -zvE "^(${EXCLUDE_REGEX})=" \
+    | sed -z 's/[\\"]/\\&/g; s/=/="/; s/$/"/' | tr '\0' '\n' > "$ENV_FILE"
 
 echo "✅ .env file created successfully."
