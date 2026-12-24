@@ -20,7 +20,8 @@ spec:
         runAsNonRoot: true
       containers:
         - name: dashboard
-          image: ghcr.io/jbeirer/k4bench-dashboard:latest
+          # deploy-dashboard.yml fills in the image it built.
+          image: ghcr.io/key4hep/k4bench-dashboard:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
