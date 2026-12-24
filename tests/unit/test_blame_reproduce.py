@@ -168,6 +168,17 @@ def test_no_local_input_path_is_compared_as_an_argument():
     assert facts.parity_diffs == ("input_files",)
 
 
+@pytest.mark.parametrize("option", ["--inputFiles", "--steeringFile"])
+def test_a_file_named_only_in_the_arguments_is_compared_there(option):
+    before, after = (
+        _info(date, run, input_files=[], ddsim_args=f"{option} {path} --random.seed 42")
+        for date, run, path in (("2026-08-27", "1", "/data/a"), ("2026-08-28", "2", "/data/b"))
+    )
+    facts = facts_from(_row(), before, after)
+    assert facts is not None
+    assert facts.parity_diffs == ("ddsim_args",)
+
+
 def test_release_specific_steering_paths_are_compared_logically():
     before = _info(
         "2026-08-27", "1",

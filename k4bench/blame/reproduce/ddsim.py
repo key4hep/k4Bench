@@ -108,14 +108,21 @@ def _option_value(tokens: tuple[str, ...], option: str) -> str:
     return value
 
 
-def _workload_args(tokens: tuple[str, ...]) -> tuple[str, ...]:
-    """Drop transport paths that are compared from their source metadata: the
+def _workload_args(
+    tokens: tuple[str, ...], input_files: tuple[str, ...], steering_file: str,
+) -> tuple[str, ...]:
+    """*tokens* without the local paths of what the run recorded separately, its
+    *input_files* and *steering_file*, which are compared by their source: the
     options naming them, with every value up to the next option."""
+    recorded = [
+        option for option, source in
+        (("--inputFiles", input_files), ("--steeringFile", steering_file)) if source
+    ]
     result = []
     dropped = False
     for token in tokens:
         if token.startswith("-"):
-            dropped = token.partition("=")[0] in ("--inputFiles", "--steeringFile")
+            dropped = token.partition("=")[0] in recorded
         if not dropped:
             result.append(token)
     return tuple(result)
@@ -182,7 +189,11 @@ def facts(
     parity = []
     for name, before, after in (
         ("n_events", base_events, onset_events),
-        ("ddsim_args", _workload_args(base_tokens), _workload_args(onset_tokens)),
+        (
+            "ddsim_args",
+            _workload_args(base_tokens, base_files, base_steering),
+            _workload_args(onset_tokens, onset_files, onset_steering),
+        ),
         ("random_seed", base_seed, onset_seed),
         ("commit_sha", base_commit, onset_commit),
         ("input_files", base_files, onset_files),
