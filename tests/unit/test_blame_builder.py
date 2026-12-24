@@ -4,9 +4,6 @@ injected provenance/GitHub access into a :class:`BlameReport`, offline."""
 from __future__ import annotations
 
 import dataclasses
-from pathlib import Path
-
-import yaml
 
 from k4bench.blame.builder import build_blame_report, night
 from k4bench.blame.builder.night import _detector_switch_boundaries
@@ -1692,9 +1689,7 @@ def test_a_degenerate_harness_range_is_refused(monkeypatch, caplog):
 # comment policy that decides whether a pull request is written to.
 
 _LCG_PLAT = "x86_64-el9-gcc16-opt"
-_LCG_ALLOWLIST = yaml.safe_load(
-    (Path(__file__).resolve().parents[2] / ".github/blame-comments.yml").read_text()
-)
+_LCG_ALLOWLIST = {"repos": {"sim": ["key4hep/k4geo"]}}
 
 
 def _lcg_verdict() -> MetricVerdict:

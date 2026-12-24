@@ -22,10 +22,10 @@ max_comments: 10
 # regressions (k4bench/layout.py SUITES). Add one per line under its suite; a
 # suite with no list, or an empty one, comments nowhere.
 repos:
-  sim:
-    - key4hep/k4geo
-    - HEP-FCC/FCC-config
-    - AIDASoft/DD4hep
+  # Paused: the region timing plugin's own cost is changing, which moves the
+  # event times of every simulation, and the ranker could name a pull request
+  # of another repository as the cause.
+  sim: []
   reco:
     # Algorithms
     - key4hep/k4RecTracker

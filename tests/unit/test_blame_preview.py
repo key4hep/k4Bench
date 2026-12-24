@@ -84,14 +84,19 @@ def _draft():
 
 @pytest.fixture
 def wired(monkeypatch, preview):
-    """The script with every I/O boundary replaced: EOS reads, the selection,
-    the renderer and the upsert. Returns the recorded publish calls."""
+    """The script with every I/O boundary replaced: the comment config, EOS
+    reads, the selection, the renderer and the upsert. Returns the recorded
+    publish calls."""
     from k4bench.blame import comment as comment_mod
     from k4bench.blame import github as github_mod
     from k4bench.blame import publish as publish_mod
     from k4bench.blame.models import BlameReport
     from k4bench import remote as remote_mod
 
+    monkeypatch.setattr(
+        preview.blame_comment, "load_policy",
+        lambda *_a: comment_mod.CommentPolicy(repos=frozenset({"key4hep/k4geo"})),
+    )
     blame = BlameReport(generated_at="x", report_night=_PLAN_NIGHT, entries=())
     monkeypatch.setattr(
         remote_mod, "fetch_report", lambda *_a: {"generated_at": "x", "groups": []}
