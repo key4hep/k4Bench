@@ -1,157 +1,137 @@
 site_name: k4Bench
-site_description: >-
-  Detector-agnostic performance benchmarking for DD4hep / Geant4 (ddsim)
-  simulations in the Key4hep stack.
+site_description: Measure where the time and memory of a Key4hep simulation or reconstruction go.
 site_url: https://key4hep.github.io/k4Bench/
-repo_name: key4hep/k4Bench
 repo_url: https://github.com/key4hep/k4Bench
+repo_name: key4hep/k4Bench
 edit_uri: edit/main/docs/
-copyright: Copyright &copy; CERN / Key4hep — k4Bench contributors
+copyright: >-
+  &copy; CERN for the benefit of the <a href="https://fcc.web.cern.ch/">FCC project</a>
+  <span class="k4-credit">Created by <strong>Joshua Falco Beirer</strong>
+  <span class="k4-affiliation">(CERN)</span></span>
 
 theme:
   name: material
-  language: en
-  icon:
-    repo: fontawesome/brands/github
-    logo: material/speedometer
-  favicon: https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-light.svg
+  custom_dir: docs/overrides
+  logo: assets/mark.svg
+  favicon: assets/mark.svg
   features:
-    - navigation.tabs
-    - navigation.tabs.sticky
     - navigation.sections
-    - navigation.indexes
-    - navigation.top
     - navigation.footer
-    - navigation.tracking
     - toc.follow
-    - search.suggest
-    - search.highlight
-    - search.share
     - content.code.copy
-    - content.code.annotate
     - content.tabs.link
-    - content.tooltips
+    - search.highlight
   palette:
     - media: "(prefers-color-scheme)"
-      toggle:
-        icon: material/brightness-auto
-        name: Switch to light mode
+      toggle: {icon: material/brightness-auto, name: Switch to light mode}
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
-      accent: teal
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
+      primary: custom
+      accent: custom
+      toggle: {icon: material/brightness-7, name: Switch to dark mode}
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: teal
-      toggle:
-        icon: material/brightness-4
-        name: Switch to system preference
+      primary: custom
+      accent: custom
+      toggle: {icon: material/brightness-4, name: Switch to system preference}
+
+extra_css: [stylesheets/extra.css, stylesheets/k4bench.css]
+
+extra:
+  generator: false
+  dashboard: https://k4bench-dashboard.app.cern.ch/
+  social:
+    - {icon: fontawesome/brands/github, link: "https://github.com/key4hep/k4Bench"}
+    - {icon: material/chart-line, link: "https://k4bench-dashboard.app.cern.ch/", name: Live dashboard}
 
 plugins:
   - search
-  - section-index
-  # gen-files must run before literate-nav so the generated SUMMARY.md exists
-  # when literate-nav builds the API sub-navigation.
-  - gen-files:
-      scripts:
-        - docs/gen_ref_pages.py
-  - literate-nav:
-      nav_file: SUMMARY.md
   - mkdocstrings:
-      default_handler: python
       handlers:
         python:
           paths: [.]
           options:
             docstring_style: numpy
             show_root_heading: true
-            show_source: true
+            show_root_full_path: false
+            show_source: false
             show_signature_annotations: true
             separate_signature: true
-            signature_crossrefs: true
-            merge_init_into_class: true
-            members_order: source
-            filters: ["!^_"]
-            heading_level: 2
+            heading_level: 3
+  # Addresses of the previous documentation, which posted comments, issues and talks link to
+  - redirects:
+      redirect_maps:
+        getting-started/installation.md: getting-started.md#install
+        getting-started/quickstart.md: getting-started.md
+        getting-started/first-workflow.md: getting-started.md
+        user-guide/overview.md: index.md
+        user-guide/commands.md: reference/cli.md
+        user-guide/configuration.md: reference/cli.md
+        user-guide/features/sweep-modes.md: guides/subdetector-cost.md
+        user-guide/features/geometry-patching.md: guides/subdetector-cost.md
+        user-guide/features/timing-plugins.md: results/metrics.md
+        user-guide/features/analysis.md: guides/python.md
+        user-guide/features/dashboard.md: guides/dashboard.md
+        user-guide/features/pr-comments.md: guides/regressions.md#k4bench-commented-on-my-pull-request
+        examples/common-workflows.md: guides/compare.md
+        examples/advanced-workflows.md: guides/compare.md
+        architecture/overview.md: contributing/development.md
+        architecture/component-diagrams.md: contributing/development.md
+        architecture/data-flow.md: contributing/development.md
+        developer-guide/repository-layout.md: contributing/development.md
+        developer-guide/development-setup.md: contributing/development.md
+        reference/configuration-reference.md: reference/nightly-config.md
+        reference/file-formats.md: reference/output-files.md
+        reference/api-reference.md: reference/python-api.md
+        reference/api/analysis/loader.md: reference/python-api.md
+        reference/api/analysis/plots.md: reference/python-api.md
+        reference/api/benchmark/ddsim.md: reference/python-api.md
+        reference/api/benchmark/k4run.md: reference/python-api.md
+        reference/api/results/model.md: reference/python-api.md
+        faq.md: troubleshooting.md
+        glossary.md: results/metrics.md
 
 markdown_extensions:
-  - abbr
   - admonition
   - attr_list
-  - def_list
-  - footnotes
   - md_in_html
-  - tables
-  - toc:
-      permalink: true
-      toc_depth: 3
   - pymdownx.details
+  - pymdownx.highlight
   - pymdownx.inlinehilite
-  - pymdownx.snippets
-  - pymdownx.highlight:
-      anchor_linenums: true
-      line_spans: __span
-      pygments_lang_class: true
-  - pymdownx.superfences:
-      custom_fences:
-        - name: mermaid
-          class: mermaid
-          format: !!python/name:pymdownx.superfences.fence_code_format
-  - pymdownx.tabbed:
-      alternate_style: true
-  - pymdownx.emoji:
-      emoji_index: !!python/name:material.extensions.emoji.twemoji
-      emoji_generator: !!python/name:material.extensions.emoji.to_svg
-  - pymdownx.keys
-  - pymdownx.caret
-  - pymdownx.mark
-  - pymdownx.tilde
+  - pymdownx.superfences
+  - pymdownx.tabbed: {alternate_style: true}
+  - toc: {permalink: true}
 
-extra:
-  social:
-    - icon: fontawesome/brands/github
-      link: https://github.com/key4hep/k4Bench
-    - icon: material/view-dashboard
-      link: https://k4bench-dashboard.app.cern.ch/
-      name: Live dashboard
-  generator: false
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
 
 nav:
-  - Home: index.md
-  - Getting started:
-      - getting-started/installation.md
-      - getting-started/quickstart.md
-      - getting-started/first-workflow.md
-  - User guide:
-      - user-guide/overview.md
-      - user-guide/configuration.md
-      - user-guide/commands.md
-      - Features:
-          - user-guide/features/sweep-modes.md
-          - user-guide/features/geometry-patching.md
-          - user-guide/features/timing-plugins.md
-          - user-guide/features/analysis.md
-          - user-guide/features/dashboard.md
-          - user-guide/features/pr-comments.md
-  - Architecture:
-      - architecture/overview.md
-      - architecture/component-diagrams.md
-      - architecture/data-flow.md
-  - Developer guide:
-      - developer-guide/repository-layout.md
-      - developer-guide/development-setup.md
+  - Introduction: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Find the expensive subdetector: guides/subdetector-cost.md
+      - Compare detector configurations: guides/compare.md
+      - Benchmark reconstruction: guides/reconstruction.md
+      - Analyse results in Python: guides/python.md
+      - Use the dashboard: guides/dashboard.md
+      - Investigate a regression: guides/regressions.md
+  - Understanding results:
+      - What the metrics mean: results/metrics.md
+      - How reliable is a result?: results/reliability.md
   - Reference:
-      - reference/configuration-reference.md
-      - reference/file-formats.md
-      - API:
-          - reference/api-reference.md
-          - Modules: reference/api/
-  - Examples:
-      - examples/common-workflows.md
-      - examples/advanced-workflows.md
-  - FAQ: faq.md
-  - Glossary: glossary.md
+      - Command line: reference/cli.md
+      - Python API: reference/python-api.md
+      - Output files: reference/output-files.md
+      - Nightly benchmark files: reference/nightly-config.md
+  - Troubleshooting: troubleshooting.md
+  - Contributing:
+      - Development: contributing/development.md
+      - Nightly pipeline and dashboard: contributing/nightly.md
+      - Reports and PR comments: contributing/reports.md
+
+exclude_docs: |
+  overrides/
+  requirements.txt

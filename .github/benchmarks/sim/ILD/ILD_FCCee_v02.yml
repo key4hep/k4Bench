@@ -3,7 +3,7 @@
 # A sim-suite benchmark: the nightly runs each sample below as one ddsim job and
 # uploads it to EOS under runs/sim/{concept}/{detector}/, the run tree this
 # file's path names (.github/benchmarks/sim/{concept}/{detector}.yml). Keys:
-# docs/reference/configuration-reference.md#nightly-benchmark-yaml-keys
+# docs/reference/nightly-config.md
 #
 # ILD_FCCee_v02 is the same FCC-ee adaptation of ILD_l5_v02 as ILD_FCCee_v01,
 # but goes further: vertex detector, inner tracker *and* TPC inner radius are

@@ -1,0 +1,82 @@
+/* The palette of the k4Opt and k4OptHub logos. This file is identical in both sites. */
+:root > * {
+  --md-primary-fg-color: #ffffff;
+  --md-primary-fg-color--light: #ffffff;
+  --md-primary-fg-color--dark: #f6f8fa;
+  --md-primary-bg-color: #1f2328;
+  --md-primary-bg-color--light: #656d76;
+  --md-accent-fg-color: #16b05f;
+  --md-accent-fg-color--transparent: rgba(22, 176, 95, 0.1);
+  --md-typeset-a-color: #0e7a42;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #0d1117;
+  --md-primary-fg-color--light: #161b22;
+  --md-primary-fg-color--dark: #010409;
+  --md-primary-bg-color: #e6edf3;
+  --md-primary-bg-color--light: #8b949e;
+  --md-default-bg-color: #0d1117;
+  --md-accent-fg-color--transparent: rgba(22, 176, 95, 0.15);
+  --md-typeset-a-color: #3fcf84;
+}
+
+/* The author line of the footer, as k4Bench shows it */
+.k4-affiliation {
+  opacity: 0.6;
+}
+
+/* The footer bar looks like the header: translucent and blurred, with a hairline edge. On
+   laptops and larger screens it is pinned to the bottom of the window, and content, sidebars and
+   the back-to-top button keep clear of it. */
+.md-footer-meta {
+  background-color: var(--md-default-bg-color--light);
+  -webkit-backdrop-filter: blur(.4rem);
+  backdrop-filter: blur(.4rem);
+  box-shadow: 0 -.05rem 0 var(--md-default-fg-color--lightest);
+}
+@media screen and (min-width: 76.25em) {
+  :root {
+    --k4-footer-height: 2rem;
+  }
+  .md-footer-meta__inner {
+    flex-wrap: nowrap;
+    align-items: center;
+    padding: 0 .2rem;
+  }
+  .md-footer-meta .md-social {
+    padding: .2rem 0;
+  }
+  .md-footer-meta {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 3;
+  }
+  .md-footer {
+    padding-bottom: var(--k4-footer-height);
+  }
+  .md-sidebar__scrollwrap {
+    padding-bottom: var(--k4-footer-height);
+  }
+  .md-top {
+    bottom: calc(1.6rem + var(--k4-footer-height));
+  }
+}
+
+/* The author line sits in the middle of the bar, or below the copyright on narrow screens */
+.k4-credit {
+  display: block;
+}
+@media screen and (min-width: 60em) {
+  .md-footer-meta__inner {
+    position: relative;
+  }
+  .k4-credit {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+  }
+}

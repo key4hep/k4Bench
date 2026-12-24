@@ -1,0 +1,44 @@
+/* What k4Bench adds to extra.css, which it shares with k4Opt */
+
+/* The dashboard link sits beside the repository link in the header, above it in the drawer */
+@media screen and (min-width: 60em) {
+  .md-header__source {
+    display: flex;
+    width: auto;
+    max-width: none;
+  }
+}
+.md-header__source .md-source__repository {
+  max-width: none;
+}
+.md-header__source .k4-dashboard {
+  margin-right: 1rem;
+}
+
+/* The three ways in on the front page */
+.md-typeset .k4-paths {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: .8rem;
+  margin: 1.5rem 0;
+}
+.md-typeset .k4-paths p {
+  margin: 0;
+}
+.md-typeset .k4-paths a {
+  display: block;
+  height: 100%;
+  padding: .8rem 1rem;
+  text-decoration: none;
+  color: var(--md-default-fg-color);
+  border: .05rem solid var(--md-default-fg-color--lightest);
+  border-radius: .3rem;
+  transition: border-color .2s;
+}
+.md-typeset .k4-paths a:is(:hover, :focus) {
+  border-color: var(--md-accent-fg-color);
+}
+.md-typeset .k4-paths strong {
+  color: var(--md-typeset-a-color);
+  text-decoration: underline;
+}

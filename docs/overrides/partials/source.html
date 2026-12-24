@@ -1,0 +1,18 @@
+{#- The link to the live dashboard, then the repository link of the theme. The theme shows this
+    partial in the header and, on narrow screens, in the navigation drawer. -#}
+<a href="{{ config.extra.dashboard }}" title="Open the live dashboard" class="md-source k4-dashboard">
+  <div class="md-source__icon md-icon">
+    {% include ".icons/material/chart-line.svg" %}
+  </div>
+  <div class="md-source__repository">
+    Dashboard
+  </div>
+</a>
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    {% include ".icons/fontawesome/brands/github.svg" %}
+  </div>
+  <div class="md-source__repository">
+    {{ config.repo_name }}
+  </div>
+</a>

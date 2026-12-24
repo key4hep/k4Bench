@@ -18,35 +18,47 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  # One run per branch at a time, so that an older build of main cannot replace a newer one.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  docs:
     runs-on: ubuntu-latest
-    env:
-      # mkdocstrings imports k4bench at build time; setuptools-scm needs a
-      # version even without git tags in a shallow checkout. Same trick as
-      # dashboard/Dockerfile.
-      SETUPTOOLS_SCM_PRETEND_VERSION: "0.0.0"
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0  # full history so setuptools-scm can derive the real version
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          # k4bench itself is imported by mkdocstrings to render the API pages.
-          pip install -e .
-          pip install -r docs/requirements.txt
+        run: pip install -r docs/requirements.txt
 
       - name: Build (strict)
-        run: mkdocs build --strict
+        run: zensical build --strict
 
+      - name: Upload the site
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: docs
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
-        if: github.event_name != 'pull_request'
-        run: mkdocs gh-deploy --force --no-history
+        id: deployment
+        uses: actions/deploy-pages@v5
