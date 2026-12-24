@@ -191,6 +191,13 @@ def test_from_json_raises_schema_error_on_malformed_shapes():
                 }
             ]
         },
+        {
+            "entries": [
+                _entry().to_dict() | {
+                    "repos": [_entry().repos[0].to_dict() | {"ruled_out_by": "SiD"}]
+                }
+            ]
+        },
     ):
         with pytest.raises(BlameSchemaError):
             BlameReport.from_json(data)

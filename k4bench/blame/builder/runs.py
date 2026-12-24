@@ -8,7 +8,7 @@ night's release-keyed caches.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from k4bench.blame.evidence import ExternalChange, external_changes
 from k4bench.blame.github import low_signal_path
@@ -206,14 +206,21 @@ def _harness_candidate_signal(files: tuple[str, ...]) -> bool:
     )
 
 
-def _run_snapshots(v: MetricVerdict, lookup) -> tuple:
-    """The recorded stacks of *v*'s base run and onset run."""
+def _run_ends(v: MetricVerdict) -> tuple[tuple, tuple]:
+    """What identifies *v*'s base run and its onset run: the arguments of a
+    ``provenance_for_run`` lookup. A run id alone does not, being a date that
+    the runs of two releases, platforms or detectors can share."""
     return (
-        lookup(v.base_detector, v.base_platform, v.last_accepted_run_date,
-               v.sample, v.last_accepted_run_id),
-        lookup(v.onset_run_detector, v.onset_run_platform, v.onset_run_date,
-               v.sample, v.onset_run_id),
+        (v.base_detector, v.base_platform, v.last_accepted_run_date,
+         v.sample, v.last_accepted_run_id),
+        (v.onset_run_detector, v.onset_run_platform, v.onset_run_date,
+         v.sample, v.onset_run_id),
     )
+
+
+def _runs_of(verdicts: Iterable[MetricVerdict]) -> frozenset[tuple]:
+    """The distinct runs at the ends of *verdicts*' windows (:func:`_run_ends`)."""
+    return frozenset(run for v in verdicts for run in _run_ends(v))
 
 
 def _external_facts(verdicts, lookup) -> tuple[ExternalChange, ...]:
@@ -222,7 +229,7 @@ def _external_facts(verdicts, lookup) -> tuple[ExternalChange, ...]:
     facts = set()
     for v in verdicts:
         try:
-            base, head = _run_snapshots(v, lookup)
+            base, head = (lookup(*run) for run in _run_ends(v))
             facts.update(external_changes(base, head,
                          scope=f"{v.detector} · {v.sample} · {v.platform}"))
         except Exception:
@@ -230,9 +237,9 @@ def _external_facts(verdicts, lookup) -> tuple[ExternalChange, ...]:
     return tuple(sorted(facts))
 
 
-def _loaded_packages(verdicts, lookup) -> frozenset[str] | None:
-    """Keys of every package the base or onset run of any of *verdicts*
-    mapped or could have run unmapped, or ``None`` when any of those runs did
+def _loaded_packages(runs: frozenset[tuple], lookup) -> frozenset[str] | None:
+    """Keys of every package any of *runs* (:func:`_runs_of`) mapped or could
+    have run unmapped, or ``None`` when any of those runs did
     not record both sets.
 
     An empty loaded set is a failed mapping, since every run maps stack
@@ -240,14 +247,13 @@ def _loaded_packages(verdicts, lookup) -> frozenset[str] | None:
     if lookup is None:
         return None
     loaded = set()
-    for v in verdicts:
+    for run in runs:
         try:
-            snapshots = _run_snapshots(v, lookup)
+            snapshot = lookup(*run)
         except Exception:
             _log.exception("blame: could not read loaded packages")
             return None
-        for snapshot in snapshots:
-            if snapshot is None or not snapshot.loaded or snapshot.unmappable is None:
-                return None
-            loaded.update(package_key(name) for name in snapshot.loaded | snapshot.unmappable)
+        if snapshot is None or not snapshot.loaded or snapshot.unmappable is None:
+            return None
+        loaded.update(package_key(name) for name in snapshot.loaded | snapshot.unmappable)
     return frozenset(loaded)

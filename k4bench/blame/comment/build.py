@@ -638,6 +638,7 @@ def _attribution_request(
             # inside one shared timeout — to show thirty.
             for other, scope in _sorted_others(plan)[:MAX_COMPETITORS]
         ),
+        others_ruled_out=plan.others_ruled_out,
         packages_by_platform=plan.packages_by_platform,
         external_changes=tuple(sorted(plan.external_changes)),
         unchanged_by_platform=dict(plan.unchanged),

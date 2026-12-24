@@ -532,10 +532,10 @@ def _collect_window(confirmed: list[_Confirmed], plan: CommentPlan) -> None:
             scope_score=candidate.score if candidate is not None else None,
             scope_reason=candidate.description if candidate is not None else "",
             ruled_out_by=ruled_out_by,
-            rivals_ruled_out=tuple(sorted(
+            rivals_ruled_out=tuple(sorted({
                 f"{other.repo}#{other.number}" for other in entry.candidates
                 if (other.repo.lower(), other.number) != ident and entry.ruled_out_by(other)
-            )) if entry is not None else (),
+            })) if entry is not None else (),
             # Taken from *this row's own* entry, which is joined on the row's
             # identity and window: the boundary counts describe that metric's
             # history tail, so they are correct even for a row that entered on a

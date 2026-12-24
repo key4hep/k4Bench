@@ -2051,6 +2051,66 @@ def test_a_pull_request_in_two_packages_is_ruled_out_by_a_scope_that_loaded_neit
     assert ruled_out(("CLD", "SiD"), ("SiD",)) == ("SiD",)
 
 
+def test_a_package_that_may_ship_the_pull_request_unlisted_keeps_it_in(monkeypatch):
+    entry = _shared_step(monkeypatch, sid_loaded={"ROOT"})
+    (out,) = entry.repos
+
+    def ruled_out(**sibling):
+        return dataclasses.replace(entry, repos=(out, dataclasses.replace(
+            out, package="k4geo-data", ruled_out_by=(), **sibling,
+        ))).ruled_out_by(out.candidates[0])
+
+    # SiD loaded k4geo-data, whose pull requests could not be read.
+    assert ruled_out(candidates=(), commits_unavailable=True) == ()
+    assert ruled_out(candidates=(), truncated=True) == ()
+    # Read in full without listing it, or from another repository.
+    assert ruled_out(candidates=()) == (_SID,)
+    assert ruled_out(candidates=(), truncated=True, repo="key4hep/other") == (_SID,)
+    # One repository spelled two ways is one pull request.
+    assert ruled_out(candidates=tuple(
+        dataclasses.replace(c, repo=c.repo.upper()) for c in out.candidates
+    )) == ()
+
+
+def test_two_releases_measured_on_one_date_are_told_apart(monkeypatch):
+    # SiD loaded k4geo in the second window only, whose runs carry the same ids.
+    _two_candidates(monkeypatch)
+
+    def steps(detector):
+        ids = {"last_accepted_run_id": "2026-07-08", "onset_run_id": "2026-07-09"}
+        return [
+            dataclasses.replace(_verdict(
+                detector=detector, metric=metric, base=base, onset=onset,
+            ), **ids)
+            for metric, base, onset in (
+                ("wall_time_s", "2026-07-03", "2026-07-04"),
+                ("mean_time_s", "2026-07-05", "2026-07-06"),
+            )
+        ]
+
+    def provenance(detector, platform, release, sample, run):
+        with_k4geo = detector != "SiD_o2_v04" or release >= "2026-07-05"
+        return StackSnapshot(
+            {}, frozenset({"ROOT", "k4geo"} if with_k4geo else {"ROOT"}),
+            unmappable=frozenset(),
+        )
+
+    allegro = _verdict().detector
+    blame = build_blame_report(
+        _report_groups(
+            (allegro, "single_e", steps(allegro)),
+            ("SiD_o2_v04", "single_e", steps("SiD_o2_v04")),
+        ),
+        packages_for_release=lambda _platform, release: {
+            "k4geo": _pkgs(("a" if release in ("2026-07-03", "2026-07-05") else "c") * 40),
+        },
+        provenance_for_run=provenance, github=GitHubClient(),
+    )
+    assert {
+        e.metric: e.repos[0].ruled_out_by for e in blame.entries if e.detector == allegro
+    } == {"wall_time_s": (_SID,), "mean_time_s": ()}
+
+
 def test_a_step_across_another_change_rules_nothing_out(monkeypatch):
     def ruled_out(**over):
         sid = dataclasses.replace(_verdict(detector="SiD_o2_v04"), **over)

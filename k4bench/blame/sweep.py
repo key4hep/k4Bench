@@ -574,8 +574,6 @@ def _step_in(verdict: MetricVerdict, window: SweepWindow) -> MetricVerdict | Non
     unreliable host delays that night for some scopes and not for others. The
     scopes confirmed first are settling by the time the last ones are judged,
     and they still stepped in this window."""
-    if verdict.severity in (Severity.FAILURE, Severity.UNKNOWN):
-        return None
     for step in (verdict, earlier_step(verdict)):
         if step is not None and _steps_in(step, window):
             return step

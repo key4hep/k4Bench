@@ -611,6 +611,8 @@ def _accepted_step(raw: object) -> AcceptedStep | None:
         direction = Direction(raw.get("direction"))
     except ValueError:
         return None
+    if direction is Direction.NONE:
+        return None
     return AcceptedStep(
         direction=direction, value=value, baseline_median=baseline,
         pct_change=_finite(raw.get("pct_change")), **names,

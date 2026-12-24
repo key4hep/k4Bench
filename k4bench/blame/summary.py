@@ -413,9 +413,12 @@ def _earlier_phrase(sweep: ScopeSweep, reading: FamilyReading) -> str:
     )
     if not nights:
         return ""
-    when = nights[0] if nights[0] == nights[-1] else f"{nights[0]} to {nights[-1]}"
+    when = (
+        f"on {nights[0]}" if nights[0] == nights[-1]
+        else f"between {nights[0]} and {nights[-1]}"
+    )
     count = "" if len(nights) == len(reading.stepped) else f"{len(nights)} of them "
-    return f"{count}already confirmed on {when}"
+    return f"{count}already confirmed {when}"
 
 
 def family_clause(sweep: ScopeSweep, family: str) -> str:

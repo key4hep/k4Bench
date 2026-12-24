@@ -481,7 +481,7 @@ def test_the_accepted_step_survives_json_roundtrip():
 
 
 @pytest.mark.parametrize("broken", [
-    None, "a step", {}, {"direction": "SIDEWAYS"}, {"value": None},
+    None, "a step", {}, {"direction": "SIDEWAYS"}, {"direction": "NONE"}, {"value": None},
     {"baseline_median": float("nan")}, {"onset_run_date": None},
     {"first_confirmed_run_id": ""},
 ])

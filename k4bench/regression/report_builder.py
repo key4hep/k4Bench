@@ -1226,6 +1226,8 @@ def _failed_display_verdicts(
             last_accepted_run_id=None,
             last_accepted_run_date=None,
             first_confirmed_run_id=None,
+            reanchor_run_date=None,
+            accepted_step=None,
             history=(),
             region_deltas=(),
             component_deltas=(),

@@ -210,6 +210,16 @@ class CommentPlan:
         return f"{self.repo}#{self.number}"
 
     @property
+    def others_ruled_out(self) -> tuple[str, ...]:
+        """The other pull requests found in this window that are ruled out of
+        every regression they were candidates for, and so not in ``others``."""
+        standing = {f"{repo}#{number}" for repo, number in self.others}
+        return tuple(sorted({
+            slug for row in self.rows for slug in row.rivals_ruled_out
+            if slug.lower() not in standing
+        }))
+
+    @property
     def window(self) -> ChangeWindow:
         return (self.base_release, self.onset_release)
 

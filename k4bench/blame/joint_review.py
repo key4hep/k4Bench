@@ -257,6 +257,15 @@ def _competitors(requests: Sequence[AttributionRequest]) -> list[CompetingPR]:
     return sorted(field.values(), key=competitor_order)[:MAX_COMPETITORS]
 
 
+def _others_ruled_out(requests: Sequence[AttributionRequest]) -> list[str]:
+    """The pull requests ruled out for any request, minus those under review."""
+    under_review = {r.slug.lower() for r in requests}
+    return sorted({
+        slug for r in requests for slug in r.others_ruled_out
+        if slug.lower() not in under_review
+    })
+
+
 def build_joint_prompt(
     requests: Sequence[AttributionRequest],
     *,
@@ -331,7 +340,8 @@ def build_joint_prompt(
         *_package_lines(first),
         *subject_lines,
         *_competitor_lines(
-            competitors, competitor_budgets, by_detector, _described(first), joint=True,
+            competitors, competitor_budgets, by_detector, _described(first),
+            ruled_out=_others_ruled_out(requests), joint=True,
         ),
         *historical_lines(union.historical),
         "",

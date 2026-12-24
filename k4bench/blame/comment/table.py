@@ -422,8 +422,8 @@ def _recipe_cell(url: str) -> str:
 
 def _past_likelihood_cell(row: RetainedRow) -> str:
     """The likelihood recorded on the row's last published version — the same
-    three shapes a current cell has, so an unscored or not-a-candidate snapshot
-    can never resurface wearing a number. A score that drifted on a night the
+    shapes a current cell has, so an unscored, not-a-candidate or ruled-out
+    snapshot can never resurface wearing a number. A score that drifted on a night the
     digest held unchanged was never written, so this is the last *published*
     number rather than the last one the ranker produced."""
     if row.state in _EXONERATED_CELLS:
