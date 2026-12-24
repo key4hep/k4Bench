@@ -2482,6 +2482,36 @@ def test_the_replaced_series_only_fills_what_the_window_misses(
     assert _content(local) == _content(remote)
 
 
+def test_the_replaced_series_continues_until_the_new_one_first_measures(tmp_path, monkeypatch):
+    # The new platform failed for ten nights while the old one still ran: the
+    # step on its first two good nights entered after the old one's last night,
+    # not after the night before the failures began.
+    _store_tree(tmp_path, _SID, platform=_PLAT, walls=[100.0] * 30)
+    _store_tree(tmp_path, _SID, platform=_GCC16, walls=[120.0, 120.5], start="2026-01-31")
+    for night in _nights(11, "2026-01-20")[:-1]:
+        _write_run(
+            tmp_path / run_path(SIM, _SID) / _GCC16 / f"key4hep-{night}" / "single_e" / night,
+            night=night, platform=_GCC16, returncode=1,
+        )
+    remote = _build(monkeypatch, tmp_path)
+    local = build_nightly_report_local(str(tmp_path), SIM)
+    for report in (remote, local):
+        [group] = [g for g in report.groups if g.platform == _GCC16]
+        wall = next(v for v in group.regressions if v.metric == "wall_time_s")
+        assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-30", "2026-01-31")
+
+
+@pytest.mark.parametrize("returncode, expected", [(0, (40, "2026-01-19")), (1, (41, "2026-01-20"))])
+def test_the_replaced_series_is_read_up_to_the_first_good_run_or_else_the_newest(
+    tmp_path, returncode, expected,
+):
+    run_dirs = tuple(
+        str(_write_run(tmp_path / night, night=night, returncode=returncode))
+        for night in ("2026-01-20", "2026-01-21")
+    )
+    assert report_builder._continued_window(run_dirs, 42) == expected
+
+
 def test_a_filled_window_never_opens_a_change_on_the_replaced_series(tmp_path):
     # Only the last two of the successor's 42 nights are reliable: too few to
     # judge, and the replaced platform's nights are too old to judge them by.

@@ -37,7 +37,12 @@ from k4bench.analysis.loader import (
     run_key,
     run_keys,
 )
-from k4bench.analysis.trend import build_machine_info_trend, parse_run_dir, run_dir_identity
+from k4bench.analysis.trend import (
+    build_machine_info_trend,
+    build_results_trend,
+    parse_run_dir,
+    run_dir_identity,
+)
 from k4bench.artifacts import RECORDS
 from k4bench.blame.models import rank_group_key
 from k4bench.layout import RECO, SIM, iter_run_dirs
@@ -956,13 +961,17 @@ def _continued_window(
 ) -> tuple[int, str] | None:
     """How many runs of the series *run_dirs* continue are still missing from a
     window of *fetch_window_runs*, and the last date one can have: the day before
-    the first of *run_dirs*. ``None`` once *run_dirs* fill the window: runs from
-    before it would leave a gap in the history the engine walks."""
-    missing = fetch_window_runs - len(run_dirs)
-    if missing <= 0 or not run_dirs:
+    the first of *run_dirs* with a judgeable config. Runs that failed before it
+    measured nothing, and the continued series may still have run beside them.
+    ``None`` once *run_dirs* fill the window: runs from before it would leave a
+    gap in the history the engine walks."""
+    if not run_dirs or len(run_dirs) >= fetch_window_runs:
         return None
-    first = pd.Timestamp(min(Path(d).name for d in run_dirs))
-    return missing, (first - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    nights = [Path(d).name for d in run_dirs]
+    judgeable = judgeable_config_keys(build_results_trend(run_dirs))
+    first = min((key.partition("@")[0] for key, _ in judgeable), default=max(nights))
+    missing = fetch_window_runs - sum(night >= first for night in nights)
+    return missing, (pd.Timestamp(first) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _fetch_predecessor(
