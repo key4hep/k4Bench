@@ -149,7 +149,10 @@ it never recomputes verdicts live.
 
 The dashboard is containerised (`dashboard/Dockerfile`), pushed to `ghcr.io`,
 and rolled out on CERN's OpenShift PaaS via the `openshift/` manifests by the
-`deploy-dashboard.yml` workflow. It serves at
+`deploy-dashboard.yml` workflow: after a successful nightly, and when `dashboard/`
+or `openshift/` change on `main`. Each deploy builds an image under a tag of its
+own, fills it into `openshift/deployment.yaml` and applies that, which replaces
+the pod once. Deploys run one at a time. It serves at
 [k4bench-dashboard.app.cern.ch](https://k4bench-dashboard.app.cern.ch/).
 
 ## See also

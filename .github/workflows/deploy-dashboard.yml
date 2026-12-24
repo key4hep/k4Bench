@@ -19,15 +19,25 @@ on:
 permissions:
   contents: read
 
+# One deploy at a time, so that two pushes close together cannot leave the older
+# image running. A running deploy finishes; of those waiting, the newest is kept.
+concurrency:
+  group: deploy-dashboard
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
     name: Build & push Docker image
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: [self-hosted, k4bench, service]
     permissions:
       contents: read
       packages: write   # needed to push to ghcr.io
     outputs:
-      sha-tag: ${{ steps.build.outputs.sha-tag }}
+      image: ${{ steps.build.outputs.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,73 +53,79 @@ jobs:
       - name: Build and push
         id: build
         run: |
-          short_sha="${GITHUB_SHA::7}"
           image_base="ghcr.io/${{ github.repository_owner }}/k4bench-dashboard"
-          sha_tag="${image_base}:${short_sha}"
+          # A tag of its own for every build: a nightly rebuild of an unchanged
+          # commit changes the Deployment too, and so replaces the pod.
+          image="${image_base}:${GITHUB_SHA::7}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
           # The runner's CPU set keeps the build off the CPUs of benchmarks
           # running beside it.
           docker build \
             ${RUNNER_CPU_SET:+"--cpuset-cpus=$RUNNER_CPU_SET"} \
-            -t "${sha_tag}" \
+            -t "${image}" \
             -f dashboard/Dockerfile \
             .
 
-          docker push "${sha_tag}"
+          docker push "${image}"
 
           if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
-            docker tag "${sha_tag}" "${image_base}:latest"
+            docker tag "${image}" "${image_base}:latest"
             docker push "${image_base}:latest"
           fi
 
-          echo "sha-tag=${sha_tag}" >> "$GITHUB_OUTPUT"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
 
   deploy:
     name: Deploy to CERN PaaS
     needs: build-and-push
     runs-on: [self-hosted, k4bench, service]
     environment: production
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      github.event.workflow_run.conclusion == 'success'
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Install oc CLI
-        uses: redhat-actions/openshift-tools-installer@v3
+        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
         with:
           oc: latest
 
       - name: Test API connectivity
-        run: curl -vk https://api.paas.okd.cern.ch/version
+        run: curl -fv https://api.paas.okd.cern.ch/version
 
       - name: Log in to CERN OpenShift
         env:
           OC_SERVER: ${{ secrets.OC_SERVER }}
           OC_TOKEN: ${{ secrets.OC_TOKEN }}
         run: |
+          # The login is kept in the job's own directory, not in the home every
+          # job on this runner shares.
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
           oc login \
             --token="${OC_TOKEN// /}" \
-            --server="${OC_SERVER// /}" \
-            --insecure-skip-tls-verify=true
+            --server="${OC_SERVER// /}"
 
+      # The image is filled in before the Deployment is applied, so that applying
+      # it is the one change, and starts the one rollout, of a deploy.
       - name: Apply Deployment / Service / Route
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
         run: |
-          oc apply -f openshift/deployment.yaml
+          set -o pipefail
+          oc set image --local -f openshift/deployment.yaml dashboard="$IMAGE" -o yaml \
+            | oc apply -f -
           oc apply -f openshift/service.yaml
           oc apply -f openshift/route.yaml
           oc apply -f openshift/route-intranet.yaml
 
-      - name: Rollout new image
-        run: |
-          oc set image deployment/k4bench-dashboard \
-            dashboard=${{ needs.build-and-push.outputs.sha-tag }} \
-            -n k4bench
-          oc rollout status deployment/k4bench-dashboard -n k4bench --timeout=120s
+      - name: Wait for the rollout
+        run: oc rollout status deployment/k4bench-dashboard -n k4bench --timeout=120s
 
       - name: Print dashboard URL
         run: |
           echo "Dashboard: https://$(oc get route k4bench-dashboard -n k4bench -o jsonpath='{.spec.host}')"
+
+      - name: Remove the OpenShift login
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kubeconfig"
