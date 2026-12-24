@@ -24,27 +24,36 @@ def _bash(script: str, cwd: Path, **env: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.parametrize("value", [
-    "plain", "", "-DA=1 -DB=2", 'say "hi"', "back\\slash", "two\nlines=2", "ends with =",
+@pytest.mark.parametrize(("value", "quoted"), [
+    ("plain", '"plain"'),
+    ("", '""'),
+    ("-DA=1 -DB=2", '"-DA=1 -DB=2"'),
+    ("ends with =", '"ends with ="'),
+    ("it's", '"it\'s"'),
+    ("two\nlines=2", '"two\nlines=2"'),
+    # In single quotes, where VS Code and python-dotenv take these literally.
+    ('say "hi"', "'say \"hi\"'"),
+    (r"a\tb", r"'a\tb'"),
 ])
-def test_env_file_keeps_a_value_whole(tmp_path, value):
+def test_env_file_keeps_a_value_whole(tmp_path, value, quoted):
     repo, elsewhere = tmp_path / "repo", tmp_path / "elsewhere"
     repo.mkdir()
     elsewhere.mkdir()
-    written = _bash(ENV_FILE_PART, elsewhere, K4BENCH_REPO=str(repo), VALUE=value, AFTER="next")
+    written = _bash(ENV_FILE_PART, elsewhere, K4BENCH_REPO=str(repo), VALUE=value)
     assert written.returncode == 0, written.stderr
 
-    # The quoting is the shell's as well, so bash can read the file back.
-    read = _bash('. ./.env && printf "%s|%s" "$VALUE" "$AFTER"', repo)
-    assert read.stdout == f"{value}|next"
+    assert f"\nVALUE={quoted}\n" in "\n" + (repo / ".env").read_text()
     assert not (elsewhere / ".env").exists()
 
 
 def test_env_file_leaves_out_the_excluded_variables(tmp_path):
-    _bash(ENV_FILE_PART, tmp_path, K4BENCH_REPO=str(tmp_path), PKG_CONFIG_PATH="x", APPTAINER_NAME="x", KEPT="x")
+    _bash(
+        "module() {\n    LOADED=1\n}\nexport -f module\n" + ENV_FILE_PART, tmp_path,
+        K4BENCH_REPO=str(tmp_path), PKG_CONFIG_PATH="x", APPTAINER_NAME="x", KEPT="x",
+    )
     names = {line.split("=")[0] for line in (tmp_path / ".env").read_text().splitlines()}
     assert "KEPT" in names
-    assert not names & {"PKG_CONFIG_PATH", "APPTAINER_NAME"}
+    assert not names & {"PKG_CONFIG_PATH", "APPTAINER_NAME", "BASH_FUNC_module%%", "    LOADED"}
 
 
 def test_a_failed_download_of_cvmfs_venv_is_tried_again(tmp_path):

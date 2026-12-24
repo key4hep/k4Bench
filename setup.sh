@@ -146,19 +146,24 @@ echo "🔄 Saving all environment variables to .env file..."
 #    - There is nothing special about PKG_CONFIG_PATH, but it is long and unnecessary.
 # 2) Exclude all SINGULARITY and APPTAINER-related variables.
 #    - This helps avoid potential conflicts or issues with Singularity/Apptainer.
+# 3) Exclude exported bash functions.
+#    - They span lines, and VS Code reads the file line by line.
 
 EXCLUDE_PATTERNS=(
     PKG_CONFIG_PATH
     ".*SINGULARITY.*"
     ".*APPTAINER.*"
     ALRB_CONT_IMAGE
+    "BASH_FUNC_.*"
 )
 # Convert patterns into a grep-compatible regex
 EXCLUDE_REGEX="$(printf "|%s" "${EXCLUDE_PATTERNS[@]}" | cut -c2-)"
 
-# Variables are kept apart by NUL characters, as a value may span lines (exported
-# bash functions do). Quotes and backslashes inside a value are escaped.
+# Variables are kept apart by NUL characters, as a value may span lines. A value
+# with a double quote or backslash goes in single quotes (\x27), where the readers
+# of the file take both literally: VS Code undoes no escapes in double quotes.
 printenv -0 | grep -zvE "^(${EXCLUDE_REGEX})=" \
-    | sed -z 's/[\\"]/\\&/g; s/=/="/; s/$/"/' | tr '\0' '\n' > "$ENV_FILE"
+    | sed -z '/["\\]/ { s/\x27/\\&/g; s/=/=\x27/; s/$/\x27/; b }; s/=/="/; s/$/"/' \
+    | tr '\0' '\n' > "$ENV_FILE"
 
 echo "✅ .env file created successfully."
