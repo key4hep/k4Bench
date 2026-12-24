@@ -22,7 +22,9 @@ from k4bench.blame.github import (
 from k4bench.blame.models import CandidatePR, StepAssessment
 from k4bench.blame.rank import Ranking, RankResult
 from k4bench.blame.rank import StepAssessment as RankStepAssessment
+from k4bench.provenance.stack import StackSnapshot
 from k4bench.regression.models import (
+    AcceptedStep,
     ComponentDelta,
     Direction,
     MetricVerdict,
@@ -1952,3 +1954,177 @@ def test_scopes_sharing_a_release_window_are_filtered_by_their_own_loaded_set(mo
     repos = {e.detector: [r.package for r in e.repos] for e in blame.entries}
     # The recorded Geant4 move keeps an entry for the scope with no candidates.
     assert repos == {"IDEA_o1_v04": [], "IDEA_o2_v01": ["SIO"]}
+
+
+def _shared_step(monkeypatch, *, sid_loaded, sid_verdict=None, sid_unmappable=frozenset(),
+                 packages=_MOVED, **kw):
+    """ALLEGRO and SiD taking one step in one window, k4geo moved across it and
+    only ALLEGRO certain to load it: ALLEGRO's entry."""
+    _two_candidates(monkeypatch)
+    subject = _verdict()
+
+    def provenance(detector, platform, release, sample, run):
+        loaded = {"k4geo", "ROOT"} if detector == subject.detector else sid_loaded
+        return StackSnapshot(
+            {}, frozenset(loaded) if loaded is not None else None,
+            unmappable=sid_unmappable,
+        )
+
+    sid = sid_verdict or _verdict(detector="SiD_o2_v04")
+    blame = build_blame_report(
+        _report_groups(
+            (subject.detector, "single_e", [subject]), ("SiD_o2_v04", "single_e", [sid]),
+        ),
+        packages_for_release=packages, provenance_for_run=provenance,
+        github=GitHubClient(), **kw,
+    )
+    return next(e for e in blame.entries if e.detector == subject.detector)
+
+
+_SID = f"SiD_o2_v04 · single_e · {_PLAT}"
+
+
+def test_a_package_the_same_step_happened_without_is_ruled_out(monkeypatch):
+    entry = _shared_step(monkeypatch, sid_loaded={"ROOT"})
+    assert [(r.package, r.ruled_out_by) for r in entry.repos] == [("k4geo", (_SID,))]
+    # Its pull requests stay on record; only their responsibility is excluded.
+    assert len(entry.candidates) == 2
+    assert all(entry.ruled_out_by(c) == (_SID,) for c in entry.candidates)
+    assert type(entry).from_dict(entry.to_dict()) == entry
+
+
+def test_a_step_confirmed_on_an_earlier_night_rules_a_package_out_too(monkeypatch):
+    confirmed = _verdict(detector="SiD_o2_v04")
+    settling = dataclasses.replace(
+        confirmed, severity=Severity.OK, direction=Direction.NONE,
+        value=120.0, baseline_median=120.0, pct_change=0.0,
+        onset_run_id=None, onset_run_date=None,
+        last_accepted_run_id=None, last_accepted_run_date=None,
+        reanchor_run_date="2026-07-04",
+        accepted_step=AcceptedStep(
+            direction=Direction.UP, value=120.0, baseline_median=100.0, pct_change=0.2,
+            first_confirmed_run_id="2026-07-04", onset_run_id="2026-07-04",
+            onset_run_date="2026-07-04", last_accepted_run_id="2026-07-03",
+            last_accepted_run_date="2026-07-03",
+        ),
+    )
+    entry = _shared_step(monkeypatch, sid_loaded={"ROOT"}, sid_verdict=settling)
+    assert entry.repos[0].ruled_out_by == (_SID,)
+
+
+def test_nothing_is_ruled_out_without_a_witness_known_not_to_load_it(monkeypatch):
+    def ruled_out(**kw):
+        return [r.ruled_out_by for r in _shared_step(monkeypatch, **kw).repos]
+
+    assert ruled_out(sid_loaded={"ROOT", "k4geo"}) == [()]
+    # What the other runs loaded is unknown, or k4geo could have escaped the map.
+    assert ruled_out(sid_loaded=None) == [()]
+    assert ruled_out(sid_loaded=set()) == [()]
+    assert ruled_out(sid_loaded={"ROOT"}, sid_unmappable=None) == [()]
+    assert ruled_out(sid_loaded={"ROOT"}, sid_unmappable=frozenset({"k4geo"})) == [()]
+    # The other scope measured the window and did not move.
+    flat = _verdict(detector="SiD_o2_v04", severity=Severity.OK)
+    assert ruled_out(sid_loaded={"ROOT"}, sid_verdict=flat) == [()]
+
+
+def test_the_harness_is_never_ruled_out(monkeypatch):
+    entry = _shared_step(
+        monkeypatch, sid_loaded={"ROOT"}, k4bench_commit_for_run=_HARNESS_MOVED,
+    )
+    by_package = {r.package: r.ruled_out_by for r in entry.repos}
+    assert by_package == {"k4geo": (_SID,), "k4bench": ()}
+
+
+def test_a_pull_request_in_two_packages_is_ruled_out_by_a_scope_that_loaded_neither(monkeypatch):
+    entry = _shared_step(monkeypatch, sid_loaded={"ROOT"})
+    (out,) = entry.repos
+
+    def ruled_out(first, second):
+        return dataclasses.replace(entry, repos=(
+            dataclasses.replace(out, ruled_out_by=first),
+            dataclasses.replace(out, package="k4geo-data", ruled_out_by=second),
+        )).ruled_out_by(out.candidates[0])
+
+    assert ruled_out(("SiD",), ()) == ()
+    # SiD loaded the second package and CLD the first: it can have moved both.
+    assert ruled_out(("SiD",), ("CLD",)) == ()
+    assert ruled_out(("CLD", "SiD"), ("SiD",)) == ("SiD",)
+
+
+def test_a_package_that_may_ship_the_pull_request_unlisted_keeps_it_in(monkeypatch):
+    entry = _shared_step(monkeypatch, sid_loaded={"ROOT"})
+    (out,) = entry.repos
+
+    def ruled_out(**sibling):
+        return dataclasses.replace(entry, repos=(out, dataclasses.replace(
+            out, package="k4geo-data", ruled_out_by=(), **sibling,
+        ))).ruled_out_by(out.candidates[0])
+
+    # SiD loaded k4geo-data, whose pull requests could not be read.
+    assert ruled_out(candidates=(), commits_unavailable=True) == ()
+    assert ruled_out(candidates=(), truncated=True) == ()
+    # Read in full without listing it, or from another repository.
+    assert ruled_out(candidates=()) == (_SID,)
+    assert ruled_out(candidates=(), truncated=True, repo="key4hep/other") == (_SID,)
+    # One repository spelled two ways is one pull request.
+    assert ruled_out(candidates=tuple(
+        dataclasses.replace(c, repo=c.repo.upper()) for c in out.candidates
+    )) == ()
+
+
+def test_two_releases_measured_on_one_date_are_told_apart(monkeypatch):
+    # SiD loaded k4geo in the second window only, whose runs carry the same ids.
+    _two_candidates(monkeypatch)
+
+    def steps(detector):
+        ids = {"last_accepted_run_id": "2026-07-08", "onset_run_id": "2026-07-09"}
+        return [
+            dataclasses.replace(_verdict(
+                detector=detector, metric=metric, base=base, onset=onset,
+            ), **ids)
+            for metric, base, onset in (
+                ("wall_time_s", "2026-07-03", "2026-07-04"),
+                ("mean_time_s", "2026-07-05", "2026-07-06"),
+            )
+        ]
+
+    def provenance(detector, platform, release, sample, run):
+        with_k4geo = detector != "SiD_o2_v04" or release >= "2026-07-05"
+        return StackSnapshot(
+            {}, frozenset({"ROOT", "k4geo"} if with_k4geo else {"ROOT"}),
+            unmappable=frozenset(),
+        )
+
+    allegro = _verdict().detector
+    blame = build_blame_report(
+        _report_groups(
+            (allegro, "single_e", steps(allegro)),
+            ("SiD_o2_v04", "single_e", steps("SiD_o2_v04")),
+        ),
+        packages_for_release=lambda _platform, release: {
+            "k4geo": _pkgs(("a" if release in ("2026-07-03", "2026-07-05") else "c") * 40),
+        },
+        provenance_for_run=provenance, github=GitHubClient(),
+    )
+    assert {
+        e.metric: e.repos[0].ruled_out_by for e in blame.entries if e.detector == allegro
+    } == {"wall_time_s": (_SID,), "mean_time_s": ()}
+
+
+def test_a_step_across_another_change_rules_nothing_out(monkeypatch):
+    def ruled_out(**over):
+        sid = dataclasses.replace(_verdict(detector="SiD_o2_v04"), **over)
+        return _shared_step(monkeypatch, sid_loaded={"ROOT"}, sid_verdict=sid).repos[0].ruled_out_by
+
+    assert ruled_out() == (_SID,)
+    # Between two runs of the release ALLEGRO's step arrived with: the release
+    # change had already left this scope flat.
+    assert ruled_out(last_accepted_run_date="2026-07-04", onset_run_id="2026-07-05") == ()
+    # Overlapping, but this one can have entered a release earlier.
+    assert ruled_out(last_accepted_run_date="2026-07-02") == ()
+    # Measured on a replaced platform, at both ends or at one.
+    old = "x86_64-almalinux9-gcc13-opt"
+    assert ruled_out(last_accepted_platform=old, onset_platform=old) == ()
+    assert ruled_out(last_accepted_platform=old) == ()
+    # Across a geometry version switch, which explains the step alone.
+    assert ruled_out(last_accepted_detector="SiD_o1_v03") == ()

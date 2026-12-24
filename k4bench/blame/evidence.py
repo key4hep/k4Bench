@@ -29,7 +29,7 @@ quietly come to different readings of the same night.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 
 from k4bench.provenance.diff import CHANGED, diff_stacks
 from k4bench.provenance.stack import StackSnapshot
@@ -747,6 +747,27 @@ def steps_in_window(
         run = verdict.onset_run_id
         return run is None or base_run < run <= onset_run
     return at <= onset and (base is None or at > base)
+
+
+def earlier_step(verdict: MetricVerdict) -> MetricVerdict | None:
+    """The confirmed step *verdict*'s series is settling after
+    (:attr:`~k4bench.regression.models.MetricVerdict.accepted_step`), stated as
+    the verdict that confirmed it — or ``None`` when it is settling after none.
+
+    Tonight's verdict compares the series with the level it stepped *to*, so it
+    says nothing about the window the step entered in. This one does, and
+    :func:`steps_in_window` places it like any other confirmed step."""
+    step = verdict.accepted_step
+    if step is None:
+        return None
+    return replace(
+        verdict,
+        severity=Severity.CONFIRMED, z_score=None, baseline_mad=None,
+        reason=f"confirmed on {step.first_confirmed_run_id}",
+        reanchor_run_date=None, accepted_step=None,
+        history=(), region_deltas=(), event_profile=None, component_deltas=(),
+        **{f.name: getattr(step, f.name) for f in fields(step)},
+    )
 
 
 def disqualified_as_control(

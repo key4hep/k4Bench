@@ -346,6 +346,12 @@ candidates. A k4run capture records an empty list. When either run has no
 `k4h_unmappable_packages`, or has no or an empty `k4h_loaded_packages`, every
 changed package stays a candidate.
 
+What *other* scopes loaded limits them too. When a scope on the same platform
+took the same step between the same two releases, and its runs recorded that they never
+loaded a changed package, that package is not what the two share:
+its `repos` entry in `blame.json` names those scopes in `ruled_out_by`, and none
+of its pull requests is held responsible for the step.
+
 ### Reading across the Spack-to-LCG boundary
 
 Runs recorded from a Spack release and runs recorded from an LCG view are not
@@ -1131,6 +1137,32 @@ yet recognise. In either case, readers may use the verdict's reason text as a
 compatibility fallback, but must not assume every `UNKNOWN` means insufficient
 history.
 
+### The step a baseline is settling after (`report.json`)
+
+After a confirmed step the baseline restarts from the new level, and for the
+following nights a verdict compares the series with that level: `severity` is
+`OK` and `pct_change` is close to zero. `reanchor_run_date` marks those verdicts
+with the release that confirmed the step, and `accepted_step` states the step:
+
+```json
+"reanchor_run_date": "2026-12-12",
+"accepted_step": {
+  "direction": "DOWN", "value": 1690.0, "baseline_median": 2803.0, "pct_change": -0.397,
+  "first_confirmed_run_id": "2026-12-13",
+  "onset_run_id": "2026-12-12", "onset_run_date": "2026-12-12",
+  "last_accepted_run_id": "2026-12-11", "last_accepted_run_date": "2026-12-11",
+  "last_accepted_platform": null, "onset_platform": null,
+  "last_accepted_detector": null, "onset_detector": null
+}
+```
+
+Its fields mean what they mean on a confirmed verdict; `value` is the median the
+confirming release measured. Attribution reads it so that a scope confirmed a
+night before the others still counts as having stepped in their window.
+`accepted_step` is `null` on every other verdict, on one whose baseline restarted
+after a [change of machine](#why-a-metric-was-not-judged-reportjson) rather than
+a step, and in reports written before the field existed.
+
 ### Blame sidecar (`blame.json`)
 
 For each confirmed regression whose blame window spans two *different* releases,
@@ -1200,7 +1232,10 @@ release dates never shares a ranking. `commits_unavailable` marks a repo whose
 range could not be enumerated at all; `truncated` marks a candidate list known
 to be incomplete (compare/PR caps, or a PR that failed to fetch) — a regression
 touching either is left **unranked**, since "most likely" over a partial
-candidate set would overclaim. The ranking is a *lead* for a human, never a
+candidate set would overclaim. `ruled_out_by`, present only when it applies,
+lists the scopes (`detector · sample · platform`) that took the same step
+without loading the package; `score` stays what the ranking said, but no pull
+request comment rests on it. The ranking is a *lead* for a human, never a
 claim of cause. Readers
 drop unknown keys, so the schema can gain fields without breaking an older
 dashboard; structurally malformed sidecars are hidden, never fatal.

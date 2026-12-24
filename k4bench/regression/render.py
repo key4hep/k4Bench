@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from k4bench.labels import pretty_platform, pretty_sample
 from k4bench.layout import RECO, SIM
 from k4bench.regression.models import (
+    AcceptedStep,
     ComponentDelta,
     Direction,
     EventProfile,
@@ -589,6 +590,35 @@ def _event_profile(raw: object) -> EventProfile | None:
     return EventProfile(base=base, onset=onset, matched=tuple(matched))
 
 
+def _accepted_step(raw: object) -> AcceptedStep | None:
+    """The step a verdict's series is settling after, rebuilt from JSON.
+
+    Evidence like :func:`_region_deltas`, and read as whole or not at all: a
+    step without its size, direction or onset cannot be placed in a window."""
+    if not isinstance(raw, dict):
+        return None
+    value, baseline = _finite(raw.get("value")), _finite(raw.get("baseline_median"))
+    if value is None or baseline is None:
+        return None
+    names = {
+        f.name: str(raw[f.name]) if raw.get(f.name) else None
+        for f in dataclasses.fields(AcceptedStep)
+        if f.name not in ("direction", "value", "baseline_median", "pct_change")
+    }
+    if not all(names[k] for k in ("first_confirmed_run_id", "onset_run_id", "onset_run_date")):
+        return None
+    try:
+        direction = Direction(raw.get("direction"))
+    except ValueError:
+        return None
+    if direction is Direction.NONE:
+        return None
+    return AcceptedStep(
+        direction=direction, value=value, baseline_median=baseline,
+        pct_change=_finite(raw.get("pct_change")), **names,
+    )
+
+
 def _unjudged(raw: object) -> Unjudged | None:
     """Best-effort parser for an additive unjudged-cause value."""
     if raw is None:
@@ -635,6 +665,7 @@ def from_json(data: dict) -> NightlyReport:
                 "event_profile": _event_profile(v.get("event_profile")),
                 "component_deltas": _component_deltas(v.get("component_deltas")),
                 "unjudged": _unjudged(v.get("unjudged")),
+                "accepted_step": _accepted_step(v.get("accepted_step")),
             })
             for v in g.get("verdicts", [])
         ]

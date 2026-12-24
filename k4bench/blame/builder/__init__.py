@@ -26,7 +26,9 @@ package offline-testable and lets CI reuse work it has already done:
   StackSnapshot | None`` — the stack one exact run recorded, including what it
   loaded. A changed package that neither end of a rank group's runs loaded is
   dropped before PR discovery; when any of those runs lacks a loaded set, every
-  changed package stays. It also supplies the window's external changes.
+  changed package stays. It also supplies the window's external changes, and
+  which packages another scope took the same step without
+  (:attr:`~k4bench.blame.models.RepoBlame.ruled_out_by`).
 
 Windows that cannot be attributed are dropped, not recorded empty: an open-ended
 window (no settled baseline), a window whose provenance is missing, and a window

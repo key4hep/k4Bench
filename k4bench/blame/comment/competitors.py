@@ -15,6 +15,7 @@ from k4bench.blame.comment.markdown import (
     _pct,
 )
 from k4bench.blame.comment.plan import (
+    _leading_standings,
     CommentPlan,
     ScopeStanding,
 )
@@ -53,7 +54,8 @@ _CROWDED_SPREAD = 10.0
 def _others_section(plan: CommentPlan, dashboard_url: str | None = None) -> str:
     """The rest of the candidates scored across this window, with their
     likelihoods — the reader needs to see what else was in the frame to weigh
-    the claim against this PR, including the case where nothing else was.
+    the claim against this PR, including the case where nothing else was or
+    everything else is ruled out.
 
     Collapsed by default, but the summary carries the strongest competing score
     without being opened: how far ahead this PR sits — the difference between a
@@ -68,13 +70,14 @@ def _others_section(plan: CommentPlan, dashboard_url: str | None = None) -> str:
     others = _sorted_others(plan)
     diff = _package_diff_line(plan, dashboard_url)
     if not others:
-        return "\n".join([
-            "",
-            "> [!NOTE]",
-            "> This was the only pull request found across every tracked "
-            "package that changed in this window."
-            + (f" {diff}" if diff else ""),
-        ])
+        note = (
+            "Every other pull request found in this window is ruled out: the "
+            "same step also happened in runs that did not load its package."
+            if plan.others_ruled_out else
+            "This was the only pull request found across every tracked package "
+            "that changed in this window."
+        )
+        return "\n".join(["", "> [!NOTE]", f"> {note}" + (f" {diff}" if diff else "")])
 
     shown = others[:_MAX_OTHER_CANDIDATES]
     strongest = _closest_candidate(plan)
@@ -215,17 +218,13 @@ def _closest_candidate(plan: CommentPlan) -> CandidatePR | None:
 
 
 def _leading_standing(plan: CommentPlan) -> ScopeStanding | None:
-    """The rank group carrying this pull request's strongest first-pass score —
-    the claim the comment leads with — and, among equally strong groups, the one
-    where a rival came closest."""
-    if not plan.standings:
-        return None
-    return max(
-        plan.standings.values(),
-        key=lambda standing: (
-            standing.score,
-            -(standing.margin if standing.margin is not None else math.inf),
-        ),
+    """Of the regressions carrying this pull request's strongest first-pass score
+    (:func:`~k4bench.blame.comment.plan._leading_standings`), the one where a
+    rival came closest."""
+    return min(
+        _leading_standings(plan),
+        key=lambda standing: standing.margin if standing.margin is not None else math.inf,
+        default=None,
     )
 
 
@@ -248,9 +247,9 @@ def _crowded_note(plan: CommentPlan) -> str | None:
     made — not down beside the competing field, where a reader has already
     finished reading the accusation.
 
-    Both scores come from one ranking call: the rank group behind this pull
+    Both scores come from one ranking call: the regression behind this pull
     request's strongest score (:func:`_leading_standing`) and the strongest
-    other candidate *that* call scored. A competitor's score from another
+    other candidate *that* call scored for it. A competitor's score from another
     detector answers a different question — which change explains that
     detector's regressions — and says nothing about the preference here."""
     standing = _leading_standing(plan)

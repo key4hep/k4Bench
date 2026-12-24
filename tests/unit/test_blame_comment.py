@@ -2957,6 +2957,7 @@ def test_every_prior_state_has_its_own_wording():
         "unranked": "was a candidate for this regression but the first pass "
                     "returned no score",
         "not_candidate": "NOT among the candidates for this regression",
+        "ruled_out": "not held responsible for this regression",
         "discovery_incomplete": (
             "candidate discovery or changed-file evidence for this regression "
             "was incomplete"
@@ -4204,6 +4205,7 @@ def test_retained_state_survives_a_run_of_material_versions_within_the_limit():
         {"likelihood": None},                        # disagrees with `source`
         {"likelihood": True},                        # a bool is not a score
         {"state": "not_candidate"},                  # a known absence, scored
+        {"state": "ruled_out"},                      # known not the cause, scored
         {"state": "made_up"},                        # not a known scope state
         {"direction": "SIDEWAYS"},                   # not a known direction
         {"source": "oracle"},                        # not a known producer
@@ -5523,6 +5525,11 @@ def test_the_joint_prompt_does_not_call_a_subject_the_only_candidate():
     prompt = build_joint_prompt(_joint_requests())
     assert "this is the only candidate" not in prompt
     assert "No other pull request beyond the ones under review was found" in prompt
+    # One of the subjects being ruled out for the other is not another candidate.
+    requests = _joint_requests()
+    ruled_out = (requests[1].slug, "key4hep/DD4hep#77")
+    prompt = build_joint_prompt([replace(requests[0], others_ruled_out=ruled_out), requests[1]])
+    assert "did not load its package: key4hep/DD4hep#77." in prompt
 
 
 def _joint_drafts():
@@ -5691,3 +5698,177 @@ def test_a_follow_up_is_shown_row_scores_given_without_a_scope_verdict():
     assert parsed.answers["key4hep/k4geo#1234"].scopes == []
     prompt = build_joint_prompt(requests, earlier=parsed, missing=_gaps(parsed, requests))
     assert "  - P1 (key4hep/k4geo#1234): S1 rows (r1 90)" in prompt
+
+
+# ── Pull requests another scope's identical step rules out ────────────────────
+
+_WITNESS = f"SiD_o2_v04 · single_e-_10GeV · {_PLAT}"
+
+
+def _ruled_out(entry: BlameEntry) -> BlameEntry:
+    return replace(entry, repos=tuple(
+        replace(r, ruled_out_by=(_WITNESS,)) for r in entry.repos
+    ))
+
+
+def test_a_pull_request_ruled_out_everywhere_is_not_commented_on():
+    # 2026-12-14: k4geo#700 scored 75 on a memory drop SiD took as well, and
+    # SiD does not load k4geo.
+    v = _verdict(metric="peak_vmem_mb", pct=-0.40)
+    blame = _blame([v], [_candidate(score=75.0)])
+    policy = _policy(min_score=70)
+    assert len(_plans(_report(v), blame, policy)) == 1
+    blame = replace(blame, entries=tuple(map(_ruled_out, blame.entries)))
+    assert _plans(_report(v), blame, policy) == []
+
+
+def _one_row_ruled_out(**kw):
+    """The pull request scored 92 on ALLEGRO's wall time, and on a memory drop
+    it is ruled out of."""
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    blame = BlameReport("x", "2026-07-05", entries=(
+        _blame([wall], [_candidate(score=92.0)]).entries[0],
+        _ruled_out(_blame([memory], [_candidate(score=92.0)], **kw).entries[0]),
+    ))
+    return _report(wall, memory), blame
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_a_ruled_out_row_reaches_the_review_as_a_fact_and_never_the_table(truncated):
+    report, blame = _one_row_ruled_out(truncated=truncated)
+    attributor = _FakeAttributor({"r1": 95.0, "r2": 95.0})
+    (comment,) = _comments(report, blame, attributor=attributor)
+    (request,) = attributor.requests
+    fact = next(f for f in request.regressions if f.metric == "peak_vmem_mb")
+    assert (fact.scope_state, fact.scope_score) == ("ruled_out", None)
+    assert fact.ruled_out_by == (_WITNESS,)
+    prompt = build_user_prompt(request)
+    assert "not held responsible for this regression" in prompt
+    assert f"{_WITNESS} took the same step" in prompt
+    # The reviewer's 95 for it counts for nothing.
+    (row,) = _table_rows(comment.body)
+    assert "wall" in row.lower()
+
+
+def test_a_ruled_out_row_says_so_where_it_is_shown():
+    report, blame = _one_row_ruled_out()
+    (plan,) = _plans(report, blame)
+    row = next(r for r in plan.rows if r.verdict.metric == "peak_vmem_mb")
+    assert table_mod._likelihood(row, None) is None
+    assert table_mod._likelihood_cell(row, None) == "_ruled out_"
+
+
+def test_a_ruled_out_pull_request_is_not_offered_as_the_other_explanation():
+    v = _verdict()
+    subject = _blame([v], [_candidate(score=92.0)]).entries[0]
+    rival = _ruled_out(_blame([v], [_candidate(number=77, repo="key4hep/DD4hep")]).entries[0])
+    entry = replace(subject, repos=subject.repos + (replace(rival.repos[0], package="DD4hep"),))
+    (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert plan.others == {}
+    # It was found all the same, so neither text may call the subject alone.
+    assert plan.others_ruled_out == ("key4hep/DD4hep#77",)
+    (comment,) = _comments(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert "Every other pull request found in this window is ruled out" in comment.body
+    assert "only pull request found" not in comment.body
+    prompt = build_user_prompt(
+        build_mod._attribution_request(plan, lambda r, n: "", lambda r, n: ""),
+    )
+    assert "key4hep/DD4hep#77" in prompt and "this is the only candidate" not in prompt
+
+
+def test_a_rival_ruled_out_of_one_row_only_is_still_one_of_the_others():
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    entries = (_with_rival(wall), _with_rival(memory, (_WITNESS,)))
+    (plan,) = _plans(_report(wall, memory), BlameReport("x", "2026-07-05", entries=entries))
+    assert ("key4hep/dd4hep", 77) in plan.others
+    assert plan.others_ruled_out == ()
+
+
+def test_a_ruled_out_rival_in_two_packages_is_recorded_once():
+    v = _verdict()
+    entry = _with_rival(v, (_WITNESS,))
+    entry = replace(entry, repos=(*entry.repos, replace(entry.repos[1], package="DDG4")))
+    (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert plan.rows[0].rivals_ruled_out == ("key4hep/DD4hep#77",)
+
+
+def test_a_retained_ruled_out_row_is_neither_scored_nor_listed():
+    tonight = _drafts(_report(_verdict()), _blame([_verdict()], [_candidate()]))[0]
+    marker = _forged_marker([
+        _snapshot_payload(state="ruled_out", likelihood=None, source=""),
+    ])
+    body = tonight.render([f"{tonight.marker}\n{marker}"]).body
+    assert len(_table_rows(body)) == 1 and "mean_time_s" not in body
+    (row,) = state_mod._decoded_retained(marker)
+    assert table_mod._past_likelihood_cell(row) == "_ruled out_"
+
+
+def test_rows_ruled_out_by_different_scopes_each_name_their_own():
+    from k4bench.blame.attribute import _prior_summary
+
+    report, blame = _one_row_ruled_out()
+    (plan,) = _plans(report, blame)
+    request = build_mod._attribution_request(plan, lambda r, n: "", lambda r, n: "")
+    fact = next(f for f in request.regressions if f.scope_state == "ruled_out")
+    lines = _prior_summary([
+        replace(fact, id="r1", ruled_out_by=("SiD",)),
+        replace(fact, id="r2", ruled_out_by=("CLD",)),
+    ])
+    assert len(lines) == 2
+    assert "(r1)" in lines[0] and "SiD took the same step" in lines[0]
+    assert "(r2)" in lines[1] and "CLD took the same step" in lines[1]
+
+
+def _with_rival(verdict, ruled_out_by=(), score=98.0) -> BlameEntry:
+    """k4geo at 92 on *verdict*, against a DD4hep pull request at *score* that
+    *ruled_out_by* rules out of it."""
+    subject = _blame([verdict], [_candidate(score=92.0)]).entries[0]
+    rival = _candidate(number=77, repo="key4hep/DD4hep", score=score)
+    return replace(subject, repos=(*subject.repos, replace(
+        subject.repos[0], package="DD4hep", candidates=(rival,), ruled_out_by=ruled_out_by,
+    )))
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_the_claim_against_a_rival_does_not_depend_on_the_order_of_the_rows(reviewed):
+    # One ranking call scored k4geo 92 and DD4hep 98. DD4hep is ruled out of the
+    # memory drop, where k4geo then leads, and still ahead on the wall time.
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    entries = {wall: _with_rival(wall), memory: _with_rival(memory, (_WITNESS,))}
+
+    def body(*order):
+        blame = BlameReport("x", "2026-07-05", entries=tuple(entries[v] for v in order))
+        attributor = _FakeAttributor({"r1": 92.0, "r2": 92.0}) if reviewed else None
+        (comment,) = _comments(_report(*order), blame, attributor=attributor)
+        return comment.body
+
+    text = body(memory, wall)
+    assert text == body(wall, memory)
+    assert "6 points **higher** than this PR" in text
+    assert "the most likely cause" not in text
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_ruling_a_rival_out_of_one_row_edits_the_comment(reviewed):
+    # The rival stays in the window's field through the memory drop, while the
+    # wall time, the claim the comment leads with, loses it.
+    wall = _verdict()
+    memory = _verdict(metric="peak_vmem_mb", pct=-0.40)
+
+    def body(ruled_out_by=(), score=98.0):
+        weaker = _with_rival(memory, score=score)
+        weaker = replace(weaker, repos=(
+            replace(weaker.repos[0], candidates=(_candidate(score=85.0),)), weaker.repos[1],
+        ))
+        blame = BlameReport("x", "2026-07-05", entries=(
+            _with_rival(wall, ruled_out_by, score), weaker,
+        ))
+        attributor = _FakeAttributor({"r1": 92.0, "r2": 92.0}) if reviewed else None
+        (comment,) = _comments(_report(wall, memory), blame, attributor=attributor)
+        return comment.body
+
+    before, after = body(), body((_WITNESS,))
+    assert "**higher** than this PR" in before and "**higher** than this PR" not in after
+    assert facts_digest_of(before) != facts_digest_of(after)
+    # The rival's score alone is model drift and edits nothing.
+    assert facts_digest_of(before) == facts_digest_of(body(score=97.0))

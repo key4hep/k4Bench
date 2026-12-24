@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from k4bench.blame.attribute import Attribution
+from k4bench.blame.attribute import EXONERATED_STATES, Attribution
 from k4bench.blame.comment.competitors import (
     _alternatives_note,
     _crowded_note,
@@ -253,7 +253,7 @@ def _render(draft: CommentDraft, lineage: LineageState) -> PRComment:
     observations, omitted = _merged_observations(draft, lineage)
 
     # Any identity confirmed tonight is superseded by its current evidence —
-    # including a current ``not_candidate`` or unscored standing, which must
+    # including a current exonerated or unscored standing, which must
     # not be papered over by an old score.
     current = {_row_identity(row) for row in plan.rows}
     # A lineage identity tonight's report places before this window, outside
@@ -489,7 +489,7 @@ def _was_attributed(identity: tuple, lineage: LineageState, min_score: float) ->
     if entry is not None and entry.likelihood is not None:
         return entry.likelihood >= min_score
     return any(
-        _retained_identity(row) == identity and row.state != "not_candidate"
+        _retained_identity(row) == identity and row.state not in EXONERATED_STATES
         and row.likelihood is not None and row.likelihood >= min_score
         for row in lineage.retained
     )

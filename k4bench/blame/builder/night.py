@@ -29,6 +29,7 @@ from k4bench.blame.builder.runs import (
     _harness_candidate_signal,
     _harness_change,
     _loaded_packages,
+    _runs_of,
 )
 from k4bench.blame.geometry import benchmarked_geometry
 from k4bench.blame.github import (
@@ -55,11 +56,12 @@ from k4bench.blame.models import (
     StepAssessment,
     rank_group_key,
 )
+from k4bench.blame.prompt import HARNESS_PACKAGE
 from k4bench.blame.rank import (
     Ranker,
     RankResult,
 )
-from k4bench.blame.sweep import ScopeSweep
+from k4bench.blame.sweep import ScopeSweep, same_step_elsewhere
 from k4bench.provenance.diff import (
     CHANGED,
     PackageChange,
@@ -162,6 +164,9 @@ class _NightBlame:
         self.provenance_for_run = provenance_for_run
         self.external_cache = {}
         self.loaded_cache: dict[RankGroupKey, frozenset[str] | None] = {}
+        #: The same reading for a scope that only bears witness to a window: it
+        #: took a regression's step without being part of its rank group.
+        self.witness_cache: dict[frozenset[tuple], frozenset[str] | None] = {}
         self.report = report
         self.packages_for_release = packages_for_release
         self.k4bench_commit_for_run = k4bench_commit_for_run
@@ -456,6 +461,32 @@ class _NightBlame:
                 self.resolution_cache[key] = RepoResolution(commits_unavailable=True)
         return self.resolution_cache[key]
 
+    def ruled_out_by(self, v: MetricVerdict, changes: list[PackageChange]) -> dict[str, tuple[str, ...]]:
+        """``package -> the scopes that rule it out`` as *v*'s cause: they took
+        the same step (:func:`~k4bench.blame.sweep.same_step_elsewhere`) and
+        their runs recorded that they never loaded it.
+
+        The harness runs every job, so it is never ruled out, and a
+        same-release window has no other package to rule out."""
+        packages = [c.name for c in changes if c.name != HARNESS_PACKAGE]
+        if (
+            not packages or self.provenance_for_run is None
+            or v.last_accepted_run_date == v.onset_run_date
+        ):
+            return {}
+        out: dict[str, list[str]] = {}
+        for (detector, platform, sample), steps in same_step_elsewhere(self.report, v).items():
+            runs = _runs_of(steps)
+            if runs not in self.witness_cache:
+                self.witness_cache[runs] = _loaded_packages(runs, self.provenance_for_run)
+            loaded = self.witness_cache[runs]
+            if loaded is None:
+                continue
+            for package in packages:
+                if package_key(package) not in loaded:
+                    out.setdefault(package, []).append(f"{detector} · {sample} · {platform}")
+        return {package: tuple(sorted(scopes)) for package, scopes in out.items()}
+
     def entry_for(self, v: MetricVerdict) -> BlameEntry | None:
         """*v*'s blame entry, or ``None`` when its window cannot name a change."""
         window = (
@@ -484,7 +515,7 @@ class _NightBlame:
         rank_group = rank_group_key(v)
         if rank_group not in self.loaded_cache:
             self.loaded_cache[rank_group] = _loaded_packages(
-                self.verdicts_by_rank_group[rank_group], self.provenance_for_run,
+                _runs_of(self.verdicts_by_rank_group[rank_group]), self.provenance_for_run,
             )
         loaded = self.loaded_cache[rank_group]
         if loaded is not None:
@@ -558,6 +589,11 @@ class _NightBlame:
             # references so the comment pass reads one evidence set whichever
             # entry it holds.
             historical = tuple(_historical_ref(pr) for pr in result.historical)
+
+        ruled_out = self.ruled_out_by(v, changes)
+        repos = [
+            dataclasses.replace(r, ruled_out_by=ruled_out.get(r.package, ())) for r in repos
+        ]
 
         return BlameEntry(
             detector=v.detector, platform=v.platform, sample=v.sample,

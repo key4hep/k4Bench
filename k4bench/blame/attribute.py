@@ -129,7 +129,7 @@ _log = logging.getLogger(__name__)
 # ── The request/response contract ─────────────────────────────────────────────
 
 #: What the first pass had to say about the reviewed pull request *in one
-#: regression's own scope*. Four states, because they are four different pieces
+#: regression's own scope*. Five states, because they are five different pieces
 #: of evidence and only one of them is a number:
 #:
 #: * ``"ranked"`` — the pull request was a candidate there and the first pass
@@ -144,12 +144,22 @@ _log = logging.getLogger(__name__)
 #:   unavailable range, or no sidecar entry at all), so absence proves nothing
 #:   and presence is not fully evidenced.
 #:
-#: Kept as explicit states rather than folded into a likelihood prior: three of
-#: the four have no honest numeric value, and inventing one — 0 for "we never
+#: * ``"ruled_out"`` — it was a candidate, but another scope took the same step
+#:   in runs that never loaded its package
+#:   (:attr:`~k4bench.blame.models.RepoBlame.ruled_out_by`). Whatever moved both
+#:   is not in this pull request.
+#:
+#: Kept as explicit states rather than folded into a likelihood prior: all but
+#: the first have no honest numeric value, and inventing one — 0 for "we never
 #: asked" above all — is how unknown evidence turns into negative evidence.
 ScopeCandidateState = Literal[
-    "ranked", "not_candidate", "unranked", "discovery_incomplete",
+    "ranked", "not_candidate", "ruled_out", "unranked", "discovery_incomplete",
 ]
+
+#: The states in which the pipeline does not hold the pull request responsible
+#: for the row. Both rest on what the runs recorded, which outranks a model's
+#: opinion: such a row never carries a likelihood, whatever a reply scored it.
+EXONERATED_STATES: frozenset[ScopeCandidateState] = frozenset({"not_candidate", "ruled_out"})
 
 
 @dataclass(frozen=True)
@@ -196,6 +206,8 @@ class RegressionFact:
     scope_score: float | None = None
     scope_reason: str = ""
     scope_state: ScopeCandidateState = "discovery_incomplete"
+    #: The scopes behind a ``"ruled_out"`` state, empty in every other.
+    ruled_out_by: tuple[str, ...] = ()
     history: MetricHistory | None = None
     #: Where inside the detector this step landed, largest movement first — the
     #: decomposition that turns "this configuration got slower" into a claim a
@@ -295,6 +307,10 @@ class AttributionRequest:
     regressions: tuple[RegressionFact, ...] = ()
     outcomes: tuple[ScopeOutcome, ...] = ()
     competitors: tuple[CompetingPR, ...] = ()
+    #: Pull requests of this window, as ``owner/repo#123``, that are ruled out of
+    #: every regression they were candidates for. They are not competitors, but
+    #: an empty field must not read as though nothing else had landed.
+    others_ruled_out: tuple[str, ...] = ()
     external_changes: tuple[ExternalChange, ...] = ()
     #: The release diff, kept **per build platform** rather than unioned.
     #: Provenance is recorded per platform, so two platforms can carry different
@@ -866,7 +882,8 @@ def _prior_summary(facts: Sequence[RegressionFact]) -> list[str]:
     groups: dict[tuple, list[RegressionFact]] = {}
     for fact in facts:
         score = None if fact.scope_score is None else round(fact.scope_score)
-        groups.setdefault((fact.scope_state, score, fact.scope_reason), []).append(fact)
+        prior = (fact.scope_state, score, fact.scope_reason, fact.ruled_out_by)
+        groups.setdefault(prior, []).append(fact)
     if len(groups) == 1:
         return [f"  - prior on every row: {_prior_phrase(facts[0])}"]
     return [
@@ -1038,7 +1055,7 @@ def _prior_phrase(fact: RegressionFact) -> str:
     """What the first pass concluded about the reviewed pull request for *this*
     row — a score only where one was actually given.
 
-    The three unscored states are spelled out instead, because each is a
+    The unscored states are spelled out instead, because each is a
     different piece of evidence and none of them is 0/100. "Not among the
     candidates, and the candidate list was complete" in particular argues
     *against* this pull request having caused the row — printing it as a zero
@@ -1053,6 +1070,13 @@ def _prior_phrase(fact: RegressionFact) -> str:
         return (
             "this pull request was a candidate for this regression but the "
             "first pass returned no score for it — no prior, not a low one"
+        )
+    if fact.scope_state == "ruled_out":
+        return (
+            "this pull request is not held responsible for this regression: "
+            f"{', '.join(fact.ruled_out_by)} took the same step in the same "
+            "window without loading any package it changes, which points at a "
+            "cause they share"
         )
     if fact.scope_state == "not_candidate":
         return (
@@ -1152,6 +1176,7 @@ def _competitor_lines(
     by_detector: dict[str, list[ScopeSweep]] | None = None,
     described: dict[tuple[str, str, str], str] | None = None,
     *,
+    ruled_out: Sequence[str] = (),
     joint: bool = False,
 ) -> list[str]:
     """The rest of the window, each with the first pass's reading of it —
@@ -1162,6 +1187,14 @@ def _competitor_lines(
     a diff-grounded summary the review gets for free — and because a competitor
     the first pass rated higher than the PR under review is exactly the case the
     comment must not overclaim in."""
+    if not competitors and ruled_out:
+        return [
+            "",
+            "Every other pull request found in this window is ruled out, because "
+            "the same step also happened in runs that did not load its package: "
+            + ", ".join(ruled_out[:MAX_COMPETITORS])
+            + (" and more" if len(ruled_out) > MAX_COMPETITORS else "") + ".",
+        ]
     if not competitors:
         return [
             "",
@@ -1277,6 +1310,7 @@ def build_user_prompt(
         *_subject_lines(request, subject_budget),
         *_competitor_lines(
             competitors, competitor_budgets, by_detector, _described(request),
+            ruled_out=request.others_ruled_out,
         ),
         # Last, and on their own budget: the analogues are background to the
         # window above, and the reviewed pull request and its competitors must

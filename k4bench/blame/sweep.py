@@ -35,7 +35,7 @@ import math
 import statistics
 from dataclasses import dataclass
 
-from k4bench.blame.evidence import steps_in_window
+from k4bench.blame.evidence import earlier_step, steps_in_window
 from k4bench.regression.catalog import COMPONENT_METRICS
 from k4bench.regression.models import (
     ComponentDelta,
@@ -87,7 +87,7 @@ _SMALLER_FRACTION = 2 / 3
 # ── What one configuration did ────────────────────────────────────────────────
 
 #: A cell's status, from what the engine made of the metric.
-STEPPED = "stepped"  # confirmed, onset inside this window
+STEPPED = "stepped"  # confirmed, tonight or earlier, onset inside this window
 WATCH = "watch"  # moved past the gates once, not confirmed
 OK = "ok"  # judged, inside its normal variation
 ELSEWHERE = "stepped_elsewhere"  # confirmed, but in another window
@@ -109,6 +109,9 @@ class SweepCell:
 
     ``pct`` is the signed fraction against the metric's own baseline, and
     ``delta`` the same move in the metric's unit; both ``None`` when unknown.
+    ``confirmed_on`` names the earlier night that confirmed a ``stepped`` cell
+    whose series has since been settling at the new level: the move is then that
+    step's, not tonight's. Empty when tonight's own verdict confirms the step.
     ``cause`` says why an ``unjudged`` cell was not judged. ``fact_id`` is set
     by a caller that asks a model to score this cell (the review's row id)."""
 
@@ -119,6 +122,7 @@ class SweepCell:
     direction: str = "NONE"
     cause: str = ""
     fact_id: str = ""
+    confirmed_on: str = ""
 
     @property
     def comparable(self) -> bool:
@@ -543,9 +547,8 @@ def _steps_in(verdict: MetricVerdict, window: SweepWindow) -> bool:
     )
 
 
-def _cell(verdict: MetricVerdict, window: SweepWindow) -> SweepCell:
-    """What the engine made of one metric of one configuration, for *window*."""
-    direction = str(getattr(verdict.direction, "value", verdict.direction))
+def _moved(verdict: MetricVerdict, status: str, *, confirmed_on: str = "") -> SweepCell:
+    """*verdict*'s own move, as a cell of *status*."""
     pct = verdict.pct_change
     if pct is not None and not math.isfinite(pct):
         pct = None
@@ -554,6 +557,31 @@ def _cell(verdict: MetricVerdict, window: SweepWindow) -> SweepCell:
         delta = verdict.value - verdict.baseline_median
         if not math.isfinite(delta):
             delta = None
+    return SweepCell(
+        verdict.metric, status, pct=pct, delta=delta,
+        direction=str(getattr(verdict.direction, "value", verdict.direction)),
+        confirmed_on=confirmed_on,
+    )
+
+
+def _step_in(verdict: MetricVerdict, window: SweepWindow) -> MetricVerdict | None:
+    """The confirmed step *verdict*'s series took inside *window*: the verdict
+    itself when it confirms one, the step it is settling after
+    (:func:`~k4bench.blame.evidence.earlier_step`) when that entered here, or
+    ``None``.
+
+    A step is confirmed on the first night that can confirm it, and an
+    unreliable host delays that night for some scopes and not for others. The
+    scopes confirmed first are settling by the time the last ones are judged,
+    and they still stepped in this window."""
+    for step in (verdict, earlier_step(verdict)):
+        if step is not None and _steps_in(step, window):
+            return step
+    return None
+
+
+def _cell(verdict: MetricVerdict, window: SweepWindow) -> SweepCell:
+    """What the engine made of one metric of one configuration, for *window*."""
     if verdict.severity is Severity.FAILURE:
         return SweepCell(verdict.metric, FAILED)
     if verdict.severity is Severity.UNKNOWN:
@@ -562,15 +590,21 @@ def _cell(verdict: MetricVerdict, window: SweepWindow) -> SweepCell:
             verdict.metric, UNJUDGED,
             cause=cause.value if isinstance(cause, Unjudged) else "not judged",
         )
+    step = _step_in(verdict, window)
+    if step is not None:
+        return _moved(
+            step, STEPPED,
+            confirmed_on="" if step is verdict else step.first_confirmed_run_id or "",
+        )
     if verdict.severity is Severity.CONFIRMED:
-        status = STEPPED if _steps_in(verdict, window) else ELSEWHERE
+        status = ELSEWHERE
     elif verdict.reanchor_run_date is not None:
         status = SETTLING
     elif verdict.severity is Severity.WATCH:
         status = WATCH
     else:
         status = OK
-    return SweepCell(verdict.metric, status, pct=pct, delta=delta, direction=direction)
+    return _moved(verdict, status)
 
 
 def _time_evidence(
@@ -670,6 +704,77 @@ def scope_sweep(
         detector=group.detector, platform=group.platform, sample=group.sample,
         rows=tuple(rows), unread=unread, failures=tuple(group.job_failures),
     )
+
+
+#: Another scope took the *same* step when it moved the same way and the smaller
+#: of the two is at least this fraction of the larger, in the metric's own unit
+#: or as a percentage: a cost shared by every job is equal in the first, a
+#: proportional one in the second.
+_ALIKE_FRACTION = 1 / 2
+
+
+def _alike(cell: SweepCell, step: SweepCell) -> bool:
+    """Whether *cell* is the same movement as *step* (:data:`_ALIKE_FRACTION`)."""
+    return any(
+        theirs is not None and ours
+        and _ALIKE_FRACTION <= theirs / ours <= 1 / _ALIKE_FRACTION
+        for theirs, ours in ((cell.delta, step.delta), (cell.pct, step.pct))
+    )
+
+
+def _same_transition(step: MetricVerdict, verdict: MetricVerdict) -> bool:
+    """Whether *step* entered across exactly the change *verdict*'s did: between
+    the same two releases, measured on the same platform at each end.
+
+    An overlapping window is not enough: a pull request that landed in the part
+    only *verdict*'s covers can have caused it and not *step*. Nor is a step
+    across a geometry version switch, which the new geometry can explain alone."""
+    return not step.spans_detector_switch and (
+        step.last_accepted_run_date, step.onset_run_date,
+        step.base_platform, step.onset_run_platform,
+    ) == (
+        verdict.last_accepted_run_date, verdict.onset_run_date,
+        verdict.base_platform, verdict.onset_run_platform,
+    )
+
+
+def same_step_elsewhere(
+    report: NightlyReport, verdict: MetricVerdict,
+) -> dict[tuple[str, str, str], tuple[MetricVerdict, ...]]:
+    """``scope -> its verdicts of the step`` for every other scope of
+    *verdict*'s platform that took the step *verdict* confirms: in the same
+    metric and across the same change (:func:`_same_transition`), most of its
+    judged configurations stepped alike (:func:`_alike`). Whatever caused
+    *verdict* can have acted in those scopes too, which points at what they have
+    in common.
+
+    One stepped configuration among many is that configuration's own story, so
+    a scope takes the step only by majority. An unreadable, unjudged or
+    settling configuration counts neither way."""
+    window = (
+        verdict.last_accepted_run_date, verdict.onset_run_date or "", None, None,
+    )
+    step = _moved(verdict, STEPPED)
+    own = (verdict.detector, verdict.platform, verdict.sample)
+    out = {}
+    for group in report.groups:
+        scope = (group.detector, group.platform, group.sample)
+        if scope == own or group.platform != verdict.platform:
+            continue
+        judged, alike = 0, []
+        for other in group.verdicts:
+            if (other.metric, other.sub_detector) != (verdict.metric, verdict.sub_detector):
+                continue
+            cell = _cell(other, window)
+            if cell.status != STEPPED and not cell.comparable:
+                continue
+            judged += 1
+            taken = _step_in(other, window)
+            if taken is not None and _same_transition(taken, verdict) and _alike(cell, step):
+                alike.append(taken)
+        if len(alike) * 2 > judged:
+            out[scope] = tuple(alike)
+    return out
 
 
 def window_sweeps(

@@ -70,9 +70,9 @@ the scope its members are likely for; a likely pull request in no group is an
 **independent** contribution. When a comment's attributed regressions have a
 competing explanation that also clears `min_score`, the comment says so under
 its assessment, naming the other pull request inertly. A pull request that is
-not a candidate for a regression is never named as its competing explanation,
-whatever the reviewer scored it: the complete candidate search outranks the
-model there, as it does in the table.
+not a candidate for a regression, or is ruled out of it, is never named as its
+competing explanation, whatever the reviewer scored it: what the pipeline knows
+outranks the model there, as it does in the table.
 
 The joint review is one unit. Whatever the reply leaves out — a regression's
 verdict, a pull request's summary, or whether the pull requests likely for a
@@ -119,15 +119,16 @@ into the joint form through the render version.
     |:---|:---|
     | Scored | It was a candidate in that scope and the first pass rated it. A PR that scored 92 on ALLEGRO and 30 on IDEA is a PR whose reach the IDEA row bounds. |
     | Not a candidate | The candidate search in that scope was complete and this change was not in it. The strongest exculpatory evidence the pipeline produces — and the row a collection driven by candidacy loses entirely. |
+    | Ruled out | It was a candidate, but another scope took the same step in this window in runs that never loaded its package (see [When a comment is posted](#when-a-comment-is-posted)). The review is told which scopes, and to look for what they share. |
     | Not scored | It was a candidate, but the first pass returned no judgement about it (a partial response). Unknown, never zero. |
     | Discovery incomplete | The candidate population there is not known to be complete, so nothing follows from absence. Stated as such rather than dropped. |
 
     The state is attached to **each row**, not once per run group: a metric's
     candidate range is its own, so the same detector, platform and sample can
     hold a row this PR was ranked 92 on and a row it is not a candidate for.
-    A row it is *not* a candidate for never carries a likelihood, not even one
-    the review offers for it — that absence is a measurement, and it outranks a
-    model's opinion about it.
+    A row it is *not* a candidate for, or is ruled out of, never carries a
+    likelihood, not even one the review offers for it — that is a measurement,
+    and it outranks a model's opinion about it.
 
     An incomplete scope does *not* suppress the comment: the accusation already
     requires a complete, scored scope to have cleared the threshold, so a
@@ -148,7 +149,12 @@ into the joint form through the render version.
   failure, no failed metric of its own, no confirmed step in this window. A run
   whose reliability is simply *unknown* is not a control either — silence from a
   run that may not have happened is never evidence of absence, and the prompt
-  names such a scope as unread.
+  names such a scope as unread. A configuration whose step in this window an
+  **earlier night** already confirmed is shown as stepped, with that step's size
+  and the night: its baseline has moved onto the new level since, so tonight's
+  own percentage is close to zero and says nothing about the window. An
+  unreliable host can delay one scope's confirmation by a night or more, so the
+  scopes of one window are often confirmed on different nights.
 - The detectors a pull request **reaches but that did not move** are stated
   next to the ones that did. For every benchmarked detector whose compact
   directory or geometry tree the diff touches, the review is told what the diff
@@ -269,6 +275,7 @@ being wrong about far less often than it is worth being silent.
 | Repository | The candidate's repo is listed in `.github/blame-comments.yml` under the suite whose regression it is. A suite with an empty list, or none, comments nowhere. |
 | Judged | The ranker actually scored the candidate. An unranked one carries no opinion, and no threshold — not even `min_score: 0` — is cleared by a missing judgement. |
 | Likelihood | The ranker's score is at or above `min_score` (default 80). |
+| Not ruled out | No other scope took the same step without loading any package the PR changes. SiD does not load k4geo, so a memory drop that SiD and ALLEGRO took together, in the same window and of similar size, is not a k4geo pull request's, whatever it scored. "The same step" means the same metric and direction between the same two releases, measured on the same platforms, on most of the scope's judged configurations, within a factor of two in size (in the metric's unit or in percent). A step across a geometry version switch does not count, since the new geometry can explain it alone. Two causes can still produce similar steps in one window; the rule then keeps the bot silent rather than naming the wrong change. Runs that did not record what they loaded rule nothing out, and k4Bench itself, which runs every job, is never ruled out. |
 | Merged | The PR is merged — an open PR cannot have shipped in a release. |
 | Complete discovery | The blame entry's candidate search was complete. Naming one PR out of a knowingly partial set is the overclaim the ranker itself refuses to make. |
 | The step is not read as noise | Neither pass concluded the movement is `likely_noise`. Each is shown the metric's recent release-by-release history — how much the series moves on its own, whether the level held, what switching machines does to it — and whether a few long events carry a time step, and either saying "this is probably noise" withholds the comment, however high the candidate scored. |
@@ -366,8 +373,8 @@ table covers; then the strongest rows remaining. The strongest row is reserved
 first because the alert quotes it — a table that hid the 95% row while the alert
 said "highest 95%" would contradict itself. Only in the defensive case where
 no row reaches the threshold does the table fall back to every row of the
-window, and then a row nobody scored says "not scored" (or "not a candidate")
-rather than 0%, which would claim a judgement no model made.
+window, and then a row nobody scored says "not scored" (or "not a candidate",
+or "ruled out") rather than 0%, which would claim a judgement no model made.
 
 Each row carries its **own tightest change window** rather than the comment's.
 A containing window is the union of several steps, and a metric that settled
@@ -639,8 +646,10 @@ Two rules run through the rendering:
   cross-configuration review it quotes the per-configuration ranker and says "the
   most likely cause" only where this PR outranks every other candidate of the same
   ranking call. It says in words when the preference was thin — or ran against
-  this PR — comparing only scores that one ranking call produced: the rank group
-  behind this PR's strongest score and the strongest other candidate there.
+  this PR — comparing only scores that one ranking call produced: this PR's
+  strongest score and the strongest other candidate not ruled out of the same
+  regression. Where several regressions carry that score, the one with the
+  closest candidate decides both statements.
 - **Nobody is notified who did not need to be.** Competing candidates are named
   as inert `owner/repo#123` text, never as references GitHub would turn into a
   cross-reference on their timeline. Externally-authored prose (PR titles, both

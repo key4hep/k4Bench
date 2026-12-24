@@ -21,11 +21,13 @@ from k4bench.blame.sweep import (
     STEPPED,
     UNJUDGED,
     WATCH,
+    same_step_elsewhere,
     scope_sweep,
     time_shape,
     window_sweeps,
 )
 from k4bench.regression.models import (
+    AcceptedStep,
     Direction,
     EventProfile,
     EventSample,
@@ -475,3 +477,82 @@ def test_a_family_only_settling_is_read_on_the_metric_that_is_settling():
     reading = sweep.reading("time")
     assert reading.lead == "wall_time_s"
     assert dict(reading.excluded) == {"baseline": SETTLING, "no_A": SETTLING}
+
+
+# ── Steps an earlier night confirmed ──────────────────────────────────────────
+
+def _settled(label, metric, pct, *, base=2800.0, onset="2026-09-24", accepted="2026-09-23", **kw):
+    """A series judged flat tonight, settling after a step of *pct* confirmed
+    the night before."""
+    level = base * (1 + pct)
+    return _v(
+        label, metric, 0.001, value=level, baseline=level,
+        reanchor_run_date=onset,
+        accepted_step=AcceptedStep(
+            direction=Direction.UP if pct > 0 else Direction.DOWN,
+            value=level, baseline_median=base, pct_change=pct,
+            first_confirmed_run_id="2026-09-24", onset_run_id=onset,
+            onset_run_date=onset, last_accepted_run_id=accepted,
+            last_accepted_run_date=accepted,
+        ), **kw,
+    )
+
+
+def test_a_step_an_earlier_night_confirmed_is_a_step_of_its_own_window():
+    sweep = scope_sweep(_group([
+        _settled("baseline", "peak_vmem_mb", -0.40),
+        _settled("no_A", "peak_vmem_mb", -0.40, onset="2026-09-10", accepted="2026-09-09"),
+    ]), base_release=_WINDOW[0], onset_release=_WINDOW[1])
+    cell = sweep.row("baseline").cell("peak_vmem_mb")
+    # The move shown is the step's, not tonight's fraction of a percent.
+    assert (cell.status, cell.confirmed_on, cell.direction) == (STEPPED, "2026-09-24", "DOWN")
+    assert cell.pct == pytest.approx(-0.40)
+    assert cell.delta == pytest.approx(-1120.0)
+    # One that entered in another window says nothing about this one.
+    other = sweep.row("no_A").cell("peak_vmem_mb")
+    assert (other.status, other.confirmed_on) == (SETTLING, "")
+
+
+def _down(label, pct, *, base=2800.0, **kw):
+    return _v(label, "peak_vmem_mb", pct, Severity.CONFIRMED,
+              value=base * (1 + pct), baseline=base, **kw)
+
+
+def _flat(label, **kw):
+    return _v(label, "peak_vmem_mb", 0.0, value=2800.0, baseline=2800.0, **kw)
+
+
+def _elsewhere(*verdicts, detector="SiD", platform=_PLAT):
+    """The scopes that took the same step as ILD's 30% decrease, when *detector*
+    measured *verdicts*."""
+    subject = _down("baseline", -0.30)
+    other = dataclasses.replace(
+        _group([dataclasses.replace(v, platform=platform) for v in verdicts], detector=detector),
+        platform=platform,
+    )
+    report = NightlyReport(generated_at="", groups=[_group([subject]), other])
+    return {scope[0]: len(steps) for scope, steps in same_step_elsewhere(report, subject).items()}
+
+
+def test_the_same_step_is_found_whichever_night_confirmed_it():
+    assert _elsewhere(_down("baseline", -0.31), _down("no_A", -0.29)) == {"SiD": 2}
+    assert _elsewhere(_settled("baseline", "peak_vmem_mb", -0.31)) == {"SiD": 1}
+    # The same number of megabytes off a much larger job is the same step.
+    assert _elsewhere(_down("baseline", -0.084, base=10000.0)) == {"SiD": 1}
+
+
+@pytest.mark.parametrize("verdicts", [
+    [_down("baseline", +0.30)],
+    [_down("baseline", -0.05)],
+    [_down("baseline", -0.90)],
+    [_settled("baseline", "peak_vmem_mb", -0.30, onset="2026-09-20", accepted="2026-09-19")],
+    [_flat("baseline"), _down("no_A", -0.30)],
+    [_v("baseline", "wall_time_s", -0.30, Severity.CONFIRMED, value=1960.0, baseline=2800.0)],
+], ids=["other-direction", "much-smaller", "much-larger", "other-window",
+        "one-of-two-configurations", "other-metric"])
+def test_a_different_movement_is_not_the_same_step(verdicts):
+    assert _elsewhere(*verdicts) == {}
+
+
+def test_another_platforms_step_is_not_compared():
+    assert _elsewhere(_down("baseline", -0.30), platform="x86_64-el9-gcc16-dbg") == {}

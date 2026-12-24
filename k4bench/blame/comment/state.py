@@ -25,6 +25,7 @@ from datetime import date
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
+from k4bench.blame.attribute import EXONERATED_STATES
 from k4bench.blame.prompt import movement
 from k4bench.layout import SIM, SUITES
 from k4bench.regression.models import MetricVerdict
@@ -149,7 +150,8 @@ class RetainedRow:
 
     ``state`` is the pull request's scope standing on that night
     (:data:`~k4bench.blame.attribute.ScopeCandidateState`), kept so a
-    ``not_candidate`` row can never be resurrected wearing a percentage. The
+    row the pull request is not held responsible for can never be resurrected
+    wearing a percentage. The
     window, ``stack``, ``onset`` and the two run ids are exactly the fields a
     dashboard deep link needs, so no URL is ever stored — ``base_run`` and
     ``onset_run`` qualify a same-release window, which its releases alone
@@ -830,7 +832,7 @@ def _validated_retained(payload: object) -> list[RetainedRow] | None:
 
 _RETAINED_DIRECTIONS = frozenset({"UP", "DOWN", "NONE"})
 _RETAINED_STATES = frozenset({
-    "ranked", "unranked", "not_candidate", "discovery_incomplete",
+    "ranked", "unranked", "discovery_incomplete", *EXONERATED_STATES,
 })
 _RETAINED_SOURCES = frozenset({"reviewer", "ranker", ""})
 _MAX_RETAINED_FIELD_CHARS = 200
@@ -884,7 +886,7 @@ def _valid_retained(row: RetainedRow) -> bool:
         # A missing number and a missing producer must agree, and the state the
         # pipeline *knows* has no number can never be smuggled one.
         and (likelihood is None) == (row.source == "")
-        and not (row.state == "not_candidate" and likelihood is not None)
+        and not (row.state in EXONERATED_STATES and likelihood is not None)
         and (
             row.pct is None
             or (

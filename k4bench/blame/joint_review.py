@@ -46,6 +46,7 @@ import logging
 from collections.abc import Sequence
 
 from k4bench.blame.attribute import (
+    EXONERATED_STATES,
     _MAX_COMPLETION_ROUNDS,
     _MAX_DIFF_CHARS,
     _MAX_FILES_LISTED,
@@ -256,6 +257,15 @@ def _competitors(requests: Sequence[AttributionRequest]) -> list[CompetingPR]:
     return sorted(field.values(), key=competitor_order)[:MAX_COMPETITORS]
 
 
+def _others_ruled_out(requests: Sequence[AttributionRequest]) -> list[str]:
+    """The pull requests ruled out for any request, minus those under review."""
+    under_review = {r.slug.lower() for r in requests}
+    return sorted({
+        slug for r in requests for slug in r.others_ruled_out
+        if slug.lower() not in under_review
+    })
+
+
 def build_joint_prompt(
     requests: Sequence[AttributionRequest],
     *,
@@ -330,7 +340,8 @@ def build_joint_prompt(
         *_package_lines(first),
         *subject_lines,
         *_competitor_lines(
-            competitors, competitor_budgets, by_detector, _described(first), joint=True,
+            competitors, competitor_budgets, by_detector, _described(first),
+            ruled_out=_others_ruled_out(requests), joint=True,
         ),
         *historical_lines(union.historical),
         "",
@@ -705,12 +716,12 @@ def _unassessed_relations(
     """The scopes where two or more pull requests reach *floor* on some row
     and the reply has not said whether they compete.
 
-    A row a pull request is *not a candidate* for does not count towards it,
+    A row a pull request is not held responsible for does not count towards it,
     whatever the reply scored: that pull request can never be named a
     competing explanation there (:func:`_alternatives`), so a relation asked
     for it would answer nothing, and a missing one must not decline the
     window."""
-    excluded = _not_candidate_rows(requests)
+    excluded = _exonerated_rows(requests)
     out = []
     for sid, rows in _scope_rows(requests[0]).items():
         if sid in reply.competing:
@@ -747,11 +758,11 @@ def _gaps(
     return _Gaps(subjects=subjects, relations=_unassessed_relations(reply, requests, floor))
 
 
-def _not_candidate_rows(requests: Sequence[AttributionRequest]) -> dict[str, set[str]]:
-    """``slug -> offered row ids`` it is *not a candidate* for — rows the
-    complete candidate search put it outside the commit range of."""
+def _exonerated_rows(requests: Sequence[AttributionRequest]) -> dict[str, set[str]]:
+    """``slug -> offered row ids`` it is not held responsible for
+    (:data:`~k4bench.blame.attribute.EXONERATED_STATES`)."""
     return {
-        r.slug: {f.id for f in _attributed_facts(r) if f.scope_state == "not_candidate"}
+        r.slug: {f.id for f in _attributed_facts(r) if f.scope_state in EXONERATED_STATES}
         for r in requests
     }
 
@@ -765,13 +776,13 @@ def _alternatives(
     on, the pull requests named with it in a competing group of the row's scope
     and their likelihoods for that row — read from the final, merged answers.
 
-    A pull request that is *not a candidate* for a row is never its competing
-    explanation, whatever the reply scored it: the complete candidate search
-    put it outside the commit range behind that regression, and that outranks a
-    model's opinion here exactly as it does in the table
+    A pull request not held responsible for a row
+    (:data:`~k4bench.blame.attribute.EXONERATED_STATES`) is never its competing
+    explanation, whatever the reply scored it: that outranks a model's opinion
+    here exactly as it does in the table
     (:func:`k4bench.blame.comment.table._likelihood`). The same holds for
     *request*'s own rows."""
-    excluded = _not_candidate_rows(requests)
+    excluded = _exonerated_rows(requests)
     ids = scope_ids(_attributed_facts(request))
     scope_of = {f.id: ids[_fact_scope(f)] for f in _attributed_facts(request)}
     out: dict[str, tuple[tuple[str, float], ...]] = {}

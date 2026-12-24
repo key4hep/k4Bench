@@ -638,6 +638,7 @@ def _attribution_request(
             # inside one shared timeout — to show thirty.
             for other, scope in _sorted_others(plan)[:MAX_COMPETITORS]
         ),
+        others_ruled_out=plan.others_ruled_out,
         packages_by_platform=plan.packages_by_platform,
         external_changes=tuple(sorted(plan.external_changes)),
         unchanged_by_platform=dict(plan.unchanged),
@@ -662,7 +663,7 @@ def _fact(row: RegressionRow) -> RegressionFact:
         pct_change=v.pct_change, value=v.value,
         baseline_median=v.baseline_median, z_score=v.z_score,
         scope_score=row.scope_score, scope_reason=row.scope_reason,
-        scope_state=row.scope_state,
+        scope_state=row.scope_state, ruled_out_by=row.ruled_out_by,
         # The release-boundary package counts come from the sidecar entry that
         # examined this row (:attr:`RegressionRow.boundary_changes`): this pass
         # has no provenance access of its own, and a boundary the ranker

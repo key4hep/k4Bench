@@ -63,7 +63,9 @@ _VALUE_COLUMNS = ["label", "metric", "value", "severity", "failed", "run_id", "r
 
 #: The fields of a confirmed verdict that :attr:`NightSummary.regressions`
 #: leaves out: the evidence behind it, most of a report's size.
-EVIDENCE = frozenset({"history", "region_deltas", "event_profile", "component_deltas"})
+EVIDENCE = frozenset({
+    "history", "region_deltas", "event_profile", "component_deltas", "accepted_step",
+})
 
 #: The fields :attr:`NightSummary.regressions` keeps, in the verdict's order.
 _REGRESSION_COLUMNS = [

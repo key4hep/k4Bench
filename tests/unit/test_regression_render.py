@@ -13,7 +13,10 @@ import dataclasses
 import json
 import math
 
+import pytest
+
 from k4bench.regression.models import (
+    AcceptedStep,
     ComponentDelta,
     Direction,
     EventProfile,
@@ -377,8 +380,9 @@ _HISTORY_FIELDS = {"history", "region_deltas", "event_profile", "component_delta
 #: Machine-readable reason an UNKNOWN verdict was not judged.
 _UNJUDGED_FIELDS = {"unjudged"}
 #: The release a still-provisional baseline is re-anchoring onto, so a reader
-#: can tell "has not moved again" from "did not move" without parsing `reason`.
-_REANCHOR_FIELDS = {"reanchor_run_date"}
+#: can tell "has not moved again" from "did not move" without parsing `reason`,
+#: and the step it is re-anchoring after.
+_REANCHOR_FIELDS = {"reanchor_run_date", "accepted_step"}
 #: The platform and detector config each window end was measured on, when a
 #: series continues a replaced platform's or detector's history.
 _ENDPOINT_PLATFORM_FIELDS = {
@@ -454,6 +458,44 @@ def test_reanchor_release_survives_json_roundtrip():
         direction=Direction.NONE,
         reanchor_run_date="2026-01-10",
     ))
+    assert restored.reanchor_run_date == "2026-01-10"
+
+
+_ACCEPTED = AcceptedStep(
+    direction=Direction.DOWN, value=1690.0, baseline_median=2803.0, pct_change=-0.397,
+    first_confirmed_run_id="2026-01-11", onset_run_id="2026-01-10",
+    onset_run_date="2026-01-10", last_accepted_run_id="2026-01-09",
+    last_accepted_run_date="2026-01-09",
+)
+
+
+def _settling():
+    return _verdict(
+        severity=Severity.OK, direction=Direction.NONE,
+        reanchor_run_date="2026-01-10", accepted_step=_ACCEPTED,
+    )
+
+
+def test_the_accepted_step_survives_json_roundtrip():
+    assert _round_trip(_settling()).accepted_step == _ACCEPTED
+
+
+@pytest.mark.parametrize("broken", [
+    None, "a step", {}, {"direction": "SIDEWAYS"}, {"direction": "NONE"}, {"value": None},
+    {"baseline_median": float("nan")}, {"onset_run_date": None},
+    {"first_confirmed_run_id": ""},
+])
+def test_an_accepted_step_that_cannot_be_placed_is_not_read(broken):
+    report = _full_report()
+    report.groups[0].verdicts[0] = _settling()
+    data = to_json(report)
+    raw = data["groups"][0]["verdicts"][0]
+    if isinstance(broken, dict) and broken:
+        raw["accepted_step"] = {**raw["accepted_step"], **broken}
+    else:
+        raw["accepted_step"] = broken
+    restored = from_json(data).groups[0].verdicts[0]
+    assert restored.accepted_step is None
     assert restored.reanchor_run_date == "2026-01-10"
 
 

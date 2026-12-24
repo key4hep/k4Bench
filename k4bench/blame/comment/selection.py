@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from k4bench.blame.attribute import (
@@ -39,7 +39,6 @@ from k4bench.blame.models import (
     BlameEntry,
     BlameReport,
     CandidatePR,
-    rank_group_key,
 )
 from k4bench.blame.sweep import window_sweeps
 from k4bench.layout import SUITES
@@ -240,6 +239,8 @@ def select(
 
     * it was a candidate and was scored — the prior the review starts from;
     * it was a candidate and was not scored — unknown, and never a zero;
+    * it was a candidate and was ruled out — another scope took the same step
+      without ever loading its package, so its score there counts for nothing;
     * it was **not** a candidate and the search there was complete — the
       strongest exculpatory evidence this pipeline produces, and precisely the
       row a one-pass collection loses, because a pull request absent from a
@@ -397,7 +398,8 @@ def _targets(
     A target needs one *complete* first-pass judgement clearing every gate —
     allowlisted repo, merged, ranked, at or above ``min_score``, from an entry
     whose candidate discovery was complete, and whose step the ranker did not
-    read as noise. Evidence is gathered afterwards (:func:`_collect_window`), so
+    read as noise, on a regression the pull request is not ruled out of
+    (:meth:`~k4bench.blame.models.BlameEntry.ruled_out_by`). Evidence is gathered afterwards (:func:`_collect_window`), so
     no row can widen or narrow the field here.
 
     Windows nested inside one another are one target, not several; independent
@@ -448,6 +450,15 @@ def _targets(
         for candidate in entry.candidates:
             if not policy.allows(candidate):
                 continue
+            if ruled_out_by := entry.ruled_out_by(candidate):
+                _log.info(
+                    "select: %s/%s %s — %s#%d scored %.0f%% but is ruled out: %s took "
+                    "the same step without loading its package",
+                    entry.detector, entry.sample, entry.metric,
+                    candidate.repo, candidate.number, candidate.score,
+                    ", ".join(ruled_out_by),
+                )
+                continue
             key = (
                 candidate.repo.lower(), candidate.number,
                 entry.base_release, entry.onset_release,
@@ -485,7 +496,7 @@ def _collect_window(confirmed: list[_Confirmed], plan: CommentPlan) -> None:
     for verdict, stack, entry in confirmed:
         if not steps_in_window(verdict, window):
             continue
-        state, candidate = _scope_state(entry, ident)
+        state, candidate, ruled_out_by = _scope_state(entry, ident)
         # Recorded whether or not the sidecar has an entry: a platform whose
         # regression has *no* entry at all (missing provenance, an
         # unattributable window) had no release diff read for it either, and is
@@ -515,11 +526,16 @@ def _collect_window(confirmed: list[_Confirmed], plan: CommentPlan) -> None:
                 _record_historical(plan, entry)
             _record_others(plan, entry, ident)
             if state == "ranked":
-                _record_standing(plan, verdict, entry, candidate, ident)
+                _record_standing(plan, entry, candidate, ident)
         plan.rows.append(RegressionRow(
             verdict=verdict, stack=stack, scope_state=state,
             scope_score=candidate.score if candidate is not None else None,
             scope_reason=candidate.description if candidate is not None else "",
+            ruled_out_by=ruled_out_by,
+            rivals_ruled_out=tuple(sorted({
+                f"{other.repo}#{other.number}" for other in entry.candidates
+                if (other.repo.lower(), other.number) != ident and entry.ruled_out_by(other)
+            })) if entry is not None else (),
             # Taken from *this row's own* entry, which is joined on the row's
             # identity and window: the boundary counts describe that metric's
             # history tail, so they are correct even for a row that entered on a
@@ -531,27 +547,25 @@ def _collect_window(confirmed: list[_Confirmed], plan: CommentPlan) -> None:
     # meant last time.
     plan.rows.sort(key=_row_identity)
     plan.rows = [
-        RegressionRow(
-            verdict=row.verdict, stack=row.stack, fact_id=f"r{index}",
-            scope_score=row.scope_score, scope_reason=row.scope_reason,
-            scope_state=row.scope_state, boundary_changes=row.boundary_changes,
-        )
-        for index, row in enumerate(plan.rows, start=1)
+        replace(row, fact_id=f"r{index}") for index, row in enumerate(plan.rows, start=1)
     ]
 
 
 def _scope_state(
     entry: BlameEntry | None, ident: tuple[str, int]
-) -> tuple[ScopeCandidateState, CandidatePR | None]:
-    """What the first pass knew about *ident* in one regression's own scope.
+) -> tuple[ScopeCandidateState, CandidatePR | None, tuple[str, ...]]:
+    """What is known about *ident* in one regression's own scope: its state, the
+    first pass's judgement when that state is ``"ranked"``, and the scopes that
+    rule it out when it is ``"ruled_out"``.
 
     No entry at all is read as ``"discovery_incomplete"``, not as absence: the
     sidecar carries no entry when provenance was missing or the window was not
     attributable, and in none of those cases was a candidate population ever
     established. Only a *complete* entry that does not list the pull request
-    licenses the claim that it was not in the range."""
-    if entry is None or entry.discovery_incomplete:
-        return "discovery_incomplete", None
+    licenses the claim that it was not in the range. A pull request that is
+    ruled out is so however complete the search for others was."""
+    if entry is None:
+        return "discovery_incomplete", None, ()
     candidate = next(
         (
             c for c in entry.candidates
@@ -559,11 +573,24 @@ def _scope_state(
         ),
         None,
     )
+    if candidate is not None and (ruled_out_by := entry.ruled_out_by(candidate)):
+        return "ruled_out", None, ruled_out_by
+    if entry.discovery_incomplete:
+        return "discovery_incomplete", None, ()
     if candidate is None:
-        return "not_candidate", None
+        return "not_candidate", None, ()
     if not candidate.ranked:
-        return "unranked", None
-    return "ranked", candidate
+        return "unranked", None, ()
+    return "ranked", candidate, ()
+
+
+def _rivals(entry: BlameEntry, ident: tuple[str, int]) -> list[CandidatePR]:
+    """*entry*'s candidates other than *ident* that could have caused its
+    regression: one that is ruled out explains it no better than *ident*."""
+    return [
+        other for other in entry.candidates
+        if (other.repo.lower(), other.number) != ident and not entry.ruled_out_by(other)
+    ]
 
 
 def _record_others(plan: CommentPlan, entry: BlameEntry, ident: tuple[str, int]) -> None:
@@ -581,10 +608,8 @@ def _record_others(plan: CommentPlan, entry: BlameEntry, ident: tuple[str, int])
 
     A ranked sighting beats an unranked one whatever the scores say, since an
     unranked one carries no score at all."""
-    for other in entry.candidates:
+    for other in _rivals(entry, ident):
         other_ident = (other.repo.lower(), other.number)
-        if other_ident == ident:
-            continue
         sighting = (other, _scope_label(entry))
         previous = plan.others.get(other_ident)
         if previous is None or _candidate_rank(other) > _candidate_rank(previous[0]):
@@ -596,27 +621,19 @@ def _record_others(plan: CommentPlan, entry: BlameEntry, ident: tuple[str, int])
 
 def _record_standing(
     plan: CommentPlan,
-    verdict: MetricVerdict,
     entry: BlameEntry,
     candidate: CandidatePR,
     ident: tuple[str, int],
 ) -> None:
-    """Record the subject's first-pass score in *verdict*'s rank group and the
-    strongest other candidate that same ranking call scored. Every entry of one
-    group carries the same ranking, so a repeat changes nothing."""
-    key = rank_group_key(verdict)
-    if key in plan.standings:
-        return
-    others = [
-        other for other in entry.candidates
-        if (other.repo.lower(), other.number) != ident
-    ]
+    """Record the subject's first-pass score on *entry*'s regression and the
+    strongest other candidate that same ranking call scored for it."""
+    others = _rivals(entry, ident)
     ranked = [other for other in others if other.ranked]
-    plan.standings[key] = ScopeStanding(
+    plan.standings.append(ScopeStanding(
         score=candidate.score,
         rival=max(ranked, key=lambda other: other.score, default=None),
         unranked_rivals=len(ranked) < len(others),
-    )
+    ))
 
 
 def _record_historical(plan: CommentPlan, entry: BlameEntry) -> None:
