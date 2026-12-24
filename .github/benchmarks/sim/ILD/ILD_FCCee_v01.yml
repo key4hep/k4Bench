@@ -37,6 +37,8 @@ ddsim_args: >-
   --random.enableEventSeed
   --crossingAngleBoost 0.015
 
+# The gun's electrons take no crossing-angle boost, which would skew their
+# uniform angular distribution.
 samples:
   - name: single_e-_10GeV
     n_events: 600
@@ -45,6 +47,7 @@ samples:
       --gun.particle e-
       --gun.distribution uniform
       --gun.energy 10*GeV
+      --crossingAngleBoost 0
 
   - name: p8_ee_Zbb_ecm91
     n_events: 60
