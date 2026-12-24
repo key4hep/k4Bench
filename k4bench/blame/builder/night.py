@@ -29,6 +29,7 @@ from k4bench.blame.builder.runs import (
     _harness_candidate_signal,
     _harness_change,
     _loaded_packages,
+    _runs_of,
 )
 from k4bench.blame.geometry import benchmarked_geometry
 from k4bench.blame.github import (
@@ -165,7 +166,7 @@ class _NightBlame:
         self.loaded_cache: dict[RankGroupKey, frozenset[str] | None] = {}
         #: The same reading for a scope that only bears witness to a window: it
         #: took a regression's step without being part of its rank group.
-        self.witness_cache: dict[tuple, frozenset[str] | None] = {}
+        self.witness_cache: dict[frozenset[tuple], frozenset[str] | None] = {}
         self.report = report
         self.packages_for_release = packages_for_release
         self.k4bench_commit_for_run = k4bench_commit_for_run
@@ -474,17 +475,10 @@ class _NightBlame:
             return {}
         out: dict[str, list[str]] = {}
         for (detector, platform, sample), steps in same_step_elsewhere(self.report, v).items():
-            # Every configuration of a scope is measured by the scope's one run
-            # of a night, so their windows name only a few distinct runs.
-            by_runs = {
-                (s.last_accepted_run_id, s.onset_run_id): s for s in steps
-            }
-            key = (detector, platform, sample, frozenset(by_runs))
-            if key not in self.witness_cache:
-                self.witness_cache[key] = _loaded_packages(
-                    by_runs.values(), self.provenance_for_run,
-                )
-            loaded = self.witness_cache[key]
+            runs = _runs_of(steps)
+            if runs not in self.witness_cache:
+                self.witness_cache[runs] = _loaded_packages(runs, self.provenance_for_run)
+            loaded = self.witness_cache[runs]
             if loaded is None:
                 continue
             for package in packages:
@@ -520,7 +514,7 @@ class _NightBlame:
         rank_group = rank_group_key(v)
         if rank_group not in self.loaded_cache:
             self.loaded_cache[rank_group] = _loaded_packages(
-                self.verdicts_by_rank_group[rank_group], self.provenance_for_run,
+                _runs_of(self.verdicts_by_rank_group[rank_group]), self.provenance_for_run,
             )
         loaded = self.loaded_cache[rank_group]
         if loaded is not None:

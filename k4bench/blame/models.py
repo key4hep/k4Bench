@@ -214,6 +214,12 @@ class RepoBlame:
     ruled_out_by: tuple[str, ...] = ()
 
     @property
+    def discovery_incomplete(self) -> bool:
+        """Whether the candidate population or its file evidence is known to be
+        incomplete (unavailable or truncated)."""
+        return bool(self.commits_unavailable or self.truncated or self.truncation_reasons)
+
+    @property
     def searched(self) -> bool:
         """Whether every pull request behind this movement could be found: a
         commit range on GitHub, read in full. A package that was added or
@@ -222,7 +228,7 @@ class RepoBlame:
         return (
             self.status == CHANGED and self.repo is not None
             and bool(self.base_commit) and bool(self.head_commit)
-            and not (self.commits_unavailable or self.truncated or self.truncation_reasons)
+            and not self.discovery_incomplete
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -247,6 +253,9 @@ class RepoBlame:
         if raw_reasons is not None and not isinstance(raw_reasons, list | tuple):
             raise TypeError("truncation_reasons must be a list")
         reasons = tuple(str(r) for r in raw_reasons or ())
+        ruled_out_by = d.get("ruled_out_by")
+        if ruled_out_by is not None and not isinstance(ruled_out_by, list | tuple):
+            raise TypeError("ruled_out_by must be a list")
         return cls(
             package=str(d["package"]),
             repo=_opt_str(d["repo"]),
@@ -260,7 +269,7 @@ class RepoBlame:
             commits_unavailable=bool(d.get("commits_unavailable", False)),
             truncated=bool(d.get("truncated", False)) or bool(reasons),
             truncation_reasons=reasons,
-            ruled_out_by=tuple(str(s) for s in d.get("ruled_out_by") or ()),
+            ruled_out_by=tuple(str(s) for s in ruled_out_by or ()),
         )
 
 
@@ -497,10 +506,14 @@ class BlameEntry:
         """The scopes that rule *candidate* out as this regression's cause
         (:attr:`RepoBlame.ruled_out_by`), or ``()`` when nothing does. For one
         that ships in several packages, those are the scopes that loaded none of
-        them: a scope that loaded any can have been moved by it."""
+        them: a scope that loaded any can have been moved by it. A package of the
+        same repository whose pull requests could not all be read counts as one
+        of them, since it may ship this one unlisted."""
+        ident = (candidate.repo.lower(), candidate.number)
         carriers = [
             set(r.ruled_out_by) for r in self.repos
-            if any((c.repo, c.number) == (candidate.repo, candidate.number) for c in r.candidates)
+            if any((c.repo.lower(), c.number) == ident for c in r.candidates)
+            or (r.discovery_incomplete and (r.repo or "").lower() == ident[0])
         ]
         return tuple(sorted(set.intersection(*carriers))) if carriers else ()
 
@@ -553,10 +566,7 @@ class BlameEntry:
         rank, and completeness checks exempt this entry: calling one of a
         partial or partially evidenced set "most likely" would be worse than no
         ranking."""
-        return any(
-            r.commits_unavailable or r.truncated or r.truncation_reasons
-            for r in self.repos
-        )
+        return any(r.discovery_incomplete for r in self.repos)
 
     def to_dict(self) -> dict[str, Any]:
         return {

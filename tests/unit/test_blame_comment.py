@@ -5525,6 +5525,11 @@ def test_the_joint_prompt_does_not_call_a_subject_the_only_candidate():
     prompt = build_joint_prompt(_joint_requests())
     assert "this is the only candidate" not in prompt
     assert "No other pull request beyond the ones under review was found" in prompt
+    # One of the subjects being ruled out for the other is not another candidate.
+    requests = _joint_requests()
+    ruled_out = (requests[1].slug, "key4hep/DD4hep#77")
+    prompt = build_joint_prompt([replace(requests[0], others_ruled_out=ruled_out), requests[1]])
+    assert "did not load its package: key4hep/DD4hep#77." in prompt
 
 
 def _joint_drafts():
@@ -5760,6 +5765,42 @@ def test_a_ruled_out_pull_request_is_not_offered_as_the_other_explanation():
     entry = replace(subject, repos=subject.repos + (replace(rival.repos[0], package="DD4hep"),))
     (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
     assert plan.others == {}
+    # It was found all the same, so neither text may call the subject alone.
+    assert plan.others_ruled_out == ("key4hep/DD4hep#77",)
+    (comment,) = _comments(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert "Every other pull request found in this window is ruled out" in comment.body
+    assert "only pull request found" not in comment.body
+    prompt = build_user_prompt(
+        build_mod._attribution_request(plan, lambda r, n: "", lambda r, n: ""),
+    )
+    assert "key4hep/DD4hep#77" in prompt and "this is the only candidate" not in prompt
+
+
+def test_a_rival_ruled_out_of_one_row_only_is_still_one_of_the_others():
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    entries = (_with_rival(wall), _with_rival(memory, (_WITNESS,)))
+    (plan,) = _plans(_report(wall, memory), BlameReport("x", "2026-07-05", entries=entries))
+    assert ("key4hep/dd4hep", 77) in plan.others
+    assert plan.others_ruled_out == ()
+
+
+def test_a_ruled_out_rival_in_two_packages_is_recorded_once():
+    v = _verdict()
+    entry = _with_rival(v, (_WITNESS,))
+    entry = replace(entry, repos=(*entry.repos, replace(entry.repos[1], package="DDG4")))
+    (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert plan.rows[0].rivals_ruled_out == ("key4hep/DD4hep#77",)
+
+
+def test_a_retained_ruled_out_row_is_neither_scored_nor_listed():
+    tonight = _drafts(_report(_verdict()), _blame([_verdict()], [_candidate()]))[0]
+    marker = _forged_marker([
+        _snapshot_payload(state="ruled_out", likelihood=None, source=""),
+    ])
+    body = tonight.render([f"{tonight.marker}\n{marker}"]).body
+    assert len(_table_rows(body)) == 1 and "mean_time_s" not in body
+    (row,) = state_mod._decoded_retained(marker)
+    assert table_mod._past_likelihood_cell(row) == "_ruled out_"
 
 
 def test_rows_ruled_out_by_different_scopes_each_name_their_own():

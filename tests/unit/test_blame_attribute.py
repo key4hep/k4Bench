@@ -243,6 +243,15 @@ def test_prompt_says_so_when_this_was_the_only_candidate():
     assert "this is the only candidate" in prompt
 
 
+def test_prompt_names_the_others_when_all_of_them_are_ruled_out():
+    prompt = build_user_prompt(_request(
+        competitors=(), others_ruled_out=("key4hep/k4geo#700",),
+    ))
+    assert "Every other pull request found in this window is ruled out" in prompt
+    assert "key4hep/k4geo#700" in prompt
+    assert "this is the only candidate" not in prompt
+
+
 def test_an_unrecognized_sample_and_platform_degrade_to_the_raw_names():
     prompt = build_user_prompt(_request(regressions=(
         _fact(sample="brand_new_sample", platform="riscv64-unknown"),

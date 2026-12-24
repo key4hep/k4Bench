@@ -350,6 +350,23 @@ def test_failed_config_metrics_are_not_judged(tmp_path):
     assert "metrics were not judged" in group.failures[0].reason
 
 
+def test_a_failed_config_does_not_keep_the_step_its_series_is_settling_after(tmp_path):
+    walls = [100.0] * 9 + [120.0] * 3
+
+    def wall(**last_run):
+        run_dirs = _make_history(tmp_path / str(len(last_run)), walls, {11: last_run})
+        group = group_report_from_run_dirs(
+            SIM, "DET", _PLAT, "single_e", tuple(str(d) for d in run_dirs)
+        )
+        return next(v for v in group.verdicts if v.metric == "wall_time_s")
+
+    settling = wall()
+    assert settling.accepted_step is not None and settling.reanchor_run_date
+    failed = wall(returncode=139)
+    assert failed.severity is Severity.FAILURE
+    assert failed.accepted_step is None and failed.reanchor_run_date is None
+
+
 def test_failed_warmup_metrics_do_not_keep_an_unjudged_cause(tmp_path):
     run_dirs = _make_history(
         tmp_path, [100.0, 100.0, 5.0], {2: {"returncode": 139}},

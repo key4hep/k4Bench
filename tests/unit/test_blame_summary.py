@@ -441,12 +441,12 @@ def test_a_family_settling_or_stepped_elsewhere_is_judged_not_unjudged():
     assert "time not judged" not in scope_line(sweep)
 
 
-def _accepted(label, pct):
+def _accepted(label, pct, night="2026-09-24"):
     return _v(
         label, "peak_vmem_mb", 0.001, reanchor_run_date="2026-09-24",
         accepted_step=AcceptedStep(
             direction=Direction.DOWN, value=1690.0, baseline_median=2803.0, pct_change=pct,
-            first_confirmed_run_id="2026-09-24", onset_run_id="2026-09-24",
+            first_confirmed_run_id=night, onset_run_id="2026-09-24",
             onset_run_date="2026-09-24", last_accepted_run_id="2026-09-23",
             last_accepted_run_date="2026-09-23",
         ),
@@ -465,6 +465,10 @@ def test_a_step_confirmed_on_an_earlier_night_is_reported_with_its_size_and_nigh
         _v("no_A", "peak_vmem_mb", -0.395, Severity.CONFIRMED),
     ])
     assert "1 of them already confirmed on 2026-09-24" in scope_line(mixed)
+    spread = _sweep([
+        _accepted("baseline", -0.397), _accepted("no_A", -0.395, night="2026-09-25"),
+    ])
+    assert "already confirmed between 2026-09-24 and 2026-09-25" in scope_line(spread)
     table = "\n".join(sweep_table_lines(mixed))
     assert "-39.7%s" in table and "-39.5%S" in table
 

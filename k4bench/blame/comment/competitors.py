@@ -54,7 +54,8 @@ _CROWDED_SPREAD = 10.0
 def _others_section(plan: CommentPlan, dashboard_url: str | None = None) -> str:
     """The rest of the candidates scored across this window, with their
     likelihoods — the reader needs to see what else was in the frame to weigh
-    the claim against this PR, including the case where nothing else was.
+    the claim against this PR, including the case where nothing else was or
+    everything else is ruled out.
 
     Collapsed by default, but the summary carries the strongest competing score
     without being opened: how far ahead this PR sits — the difference between a
@@ -69,13 +70,14 @@ def _others_section(plan: CommentPlan, dashboard_url: str | None = None) -> str:
     others = _sorted_others(plan)
     diff = _package_diff_line(plan, dashboard_url)
     if not others:
-        return "\n".join([
-            "",
-            "> [!NOTE]",
-            "> This was the only pull request found across every tracked "
-            "package that changed in this window."
-            + (f" {diff}" if diff else ""),
-        ])
+        note = (
+            "Every other pull request found in this window is ruled out: the "
+            "same step also happened in runs that did not load its package."
+            if plan.others_ruled_out else
+            "This was the only pull request found across every tracked package "
+            "that changed in this window."
+        )
+        return "\n".join(["", "> [!NOTE]", f"> {note}" + (f" {diff}" if diff else "")])
 
     shown = others[:_MAX_OTHER_CANDIDATES]
     strongest = _closest_candidate(plan)

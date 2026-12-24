@@ -307,6 +307,10 @@ class AttributionRequest:
     regressions: tuple[RegressionFact, ...] = ()
     outcomes: tuple[ScopeOutcome, ...] = ()
     competitors: tuple[CompetingPR, ...] = ()
+    #: Pull requests of this window, as ``owner/repo#123``, that are ruled out of
+    #: every regression they were candidates for. They are not competitors, but
+    #: an empty field must not read as though nothing else had landed.
+    others_ruled_out: tuple[str, ...] = ()
     external_changes: tuple[ExternalChange, ...] = ()
     #: The release diff, kept **per build platform** rather than unioned.
     #: Provenance is recorded per platform, so two platforms can carry different
@@ -1172,6 +1176,7 @@ def _competitor_lines(
     by_detector: dict[str, list[ScopeSweep]] | None = None,
     described: dict[tuple[str, str, str], str] | None = None,
     *,
+    ruled_out: Sequence[str] = (),
     joint: bool = False,
 ) -> list[str]:
     """The rest of the window, each with the first pass's reading of it —
@@ -1182,6 +1187,14 @@ def _competitor_lines(
     a diff-grounded summary the review gets for free — and because a competitor
     the first pass rated higher than the PR under review is exactly the case the
     comment must not overclaim in."""
+    if not competitors and ruled_out:
+        return [
+            "",
+            "Every other pull request found in this window is ruled out, because "
+            "the same step also happened in runs that did not load its package: "
+            + ", ".join(ruled_out[:MAX_COMPETITORS])
+            + (" and more" if len(ruled_out) > MAX_COMPETITORS else "") + ".",
+        ]
     if not competitors:
         return [
             "",
@@ -1297,6 +1310,7 @@ def build_user_prompt(
         *_subject_lines(request, subject_budget),
         *_competitor_lines(
             competitors, competitor_budgets, by_detector, _described(request),
+            ruled_out=request.others_ruled_out,
         ),
         # Last, and on their own budget: the analogues are background to the
         # window above, and the reviewed pull request and its competitors must
