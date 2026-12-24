@@ -2482,23 +2482,40 @@ def test_the_replaced_series_only_fills_what_the_window_misses(
     assert _content(local) == _content(remote)
 
 
+def _put_regions(run_dir: Path, hcal: float) -> None:
+    """Give the run in *run_dir* a region file charging *hcal* seconds to HCAL."""
+    source = _write_region_run(run_dir.parent / "regions", run_dir.name, run_dir.name, hcal)
+    (Path(source) / "baseline_regions.json").rename(run_dir / "baseline_regions.json")
+    shutil.rmtree(run_dir.parent / "regions")
+
+
 def test_the_replaced_series_continues_until_the_new_one_first_measures(tmp_path, monkeypatch):
     # The new platform failed for ten nights while the old one still ran: the
-    # step on its first two good nights entered after the old one's last night,
+    # step on its first two good nights entered after the old one's last release,
     # not after the night before the failures began.
     _store_tree(tmp_path, _SID, platform=_PLAT, walls=[100.0] * 30)
-    _store_tree(tmp_path, _SID, platform=_GCC16, walls=[120.0, 120.5], start="2026-01-31")
-    for night in _nights(11, "2026-01-20")[:-1]:
+    new_root = tmp_path / run_path(SIM, _SID) / _GCC16
+    for night in _nights(13, "2026-01-20"):
+        # The last failed night and the good ones measured one release, which
+        # the old platform measured on that night as well.
+        release = min(night, "2026-01-30")
+        good = night > "2026-01-30"
         _write_run(
-            tmp_path / run_path(SIM, _SID) / _GCC16 / f"key4hep-{night}" / "single_e" / night,
-            night=night, platform=_GCC16, returncode=1,
+            new_root / f"key4hep-{release}" / "single_e" / night, night=night, release=release,
+            platform=_GCC16, wall_time_s=120.0, returncode=0 if good else 1,
         )
+    for run in list(iter_run_dirs(tmp_path, SIM)):
+        failed = run.platform == _GCC16 and run.path.name < "2026-01-31"
+        _put_regions(run.path, 90.0 if failed else 3.0 if run.platform == _GCC16 else 1.0)
     remote = _build(monkeypatch, tmp_path)
     local = build_nightly_report_local(str(tmp_path), SIM)
     for report in (remote, local):
         [group] = [g for g in report.groups if g.platform == _GCC16]
         wall = next(v for v in group.regressions if v.metric == "wall_time_s")
-        assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-30", "2026-01-31")
+        assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-29", "2026-01-31")
+        # Where it landed is read from either side of the switch, and not from the
+        # partial region files of the failed ones.
+        assert [(d.base, d.onset) for d in wall.region_deltas] == [(1.0, 3.0)]
 
 
 @pytest.mark.parametrize("returncode, expected", [(0, (40, "2026-01-19")), (1, (41, "2026-01-20"))])

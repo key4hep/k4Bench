@@ -956,21 +956,29 @@ def _fetch_run_dirs(
     return tuple(r["run_dir"] for r in sorted(runs, key=lambda r: (r["date"], r["stack"])))
 
 
+def _first_measured_night(run_dirs: tuple[str, ...]) -> str:
+    """Where the series of *run_dirs* takes over from the one it continues: the
+    date of its first run with a judgeable config, or of its newest run when
+    none has one. Runs that failed before it measured nothing, and the continued
+    series may still have run beside them."""
+    judgeable = judgeable_config_keys(build_results_trend(run_dirs))
+    return min(
+        (key.partition("@")[0] for key, _ in judgeable),
+        default=max(Path(d).name for d in run_dirs),
+    )
+
+
 def _continued_window(
     run_dirs: tuple[str, ...], fetch_window_runs: int,
 ) -> tuple[int, str] | None:
     """How many runs of the series *run_dirs* continue are still missing from a
     window of *fetch_window_runs*, and the last date one can have: the day before
-    the first of *run_dirs* with a judgeable config. Runs that failed before it
-    measured nothing, and the continued series may still have run beside them.
-    ``None`` once *run_dirs* fill the window: runs from before it would leave a
-    gap in the history the engine walks."""
+    :func:`_first_measured_night`. ``None`` once *run_dirs* fill the window: runs
+    from before it would leave a gap in the history the engine walks."""
     if not run_dirs or len(run_dirs) >= fetch_window_runs:
         return None
-    nights = [Path(d).name for d in run_dirs]
-    judgeable = judgeable_config_keys(build_results_trend(run_dirs))
-    first = min((key.partition("@")[0] for key, _ in judgeable), default=max(nights))
-    missing = fetch_window_runs - sum(night >= first for night in nights)
+    first = _first_measured_night(run_dirs)
+    missing = fetch_window_runs - sum(Path(d).name >= first for d in run_dirs)
     return missing, (pd.Timestamp(first) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
 
 
@@ -1306,13 +1314,16 @@ def _window_ends(
     series continuing its history; *crossing* says whether any does) reads its
     base end from the predecessor's run directories. Each end contributes only
     its own release's directories, so a release date both published under
-    never pools two builds.
+    never pools two builds, and the two series meet at
+    :func:`_first_measured_night`: this group's runs count from that night on,
+    the predecessor's before it.
     """
     if predecessor is None or not crossing:
         return (lambda window, crosses: run_dirs), judgeable_configs
-    own_by_release = dirs_by_release(run_dirs)
+    first_run = _first_measured_night(run_dirs)
+    own_dirs = [d for d in run_dirs if Path(d).name >= first_run]
+    own_by_release = dirs_by_release(own_dirs)
     predecessor_by_release = dirs_by_release(predecessor.run_dirs)
-    first_run = min((Path(d).name for d in run_dirs), default="")
     if judgeable_configs is not None:
         judgeable_configs = judgeable_configs | judgeable_config_keys(
             predecessor.frames.get(RESULTS)
@@ -1320,7 +1331,7 @@ def _window_ends(
 
     def dirs_for(window: tuple, crosses: bool) -> Sequence[str]:
         if not crosses:
-            return run_dirs
+            return own_dirs
         base_dirs = [
             str(d) for d in predecessor_by_release.get(window[1], [])
             if d.name < first_run
