@@ -2514,8 +2514,10 @@ def test_the_replaced_series_continues_until_the_new_one_first_measures(tmp_path
         wall = next(v for v in group.regressions if v.metric == "wall_time_s")
         assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-29", "2026-01-31")
         # Where it landed is read from either side of the switch, and not from the
-        # partial region files of the failed ones.
+        # partial region files of the failed ones: the release's failed night is
+        # not one of the two at the onset, though the old platform's was good.
         assert [(d.base, d.onset) for d in wall.region_deltas] == [(1.0, 3.0)]
+        assert (wall.event_profile.base.nights, wall.event_profile.onset.nights) == (1, 2)
 
 
 @pytest.mark.parametrize("returncode, expected", [(0, (40, "2026-01-19")), (1, (41, "2026-01-20"))])
