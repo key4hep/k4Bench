@@ -21,7 +21,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from k4bench.blame.models import LIKELY_EXTERNAL, RANKING_DISCLOSURE, BlameReport, CandidatePR
+from k4bench.blame.models import (
+    LIKELY_EXTERNAL,
+    RANKING_DISCLOSURE,
+    BlameReport,
+    CandidatePR,
+    WindowBlame,
+)
 from k4bench.regression.models import Direction, MetricVerdict, Severity
 from k4bench.labels import compact_sample
 from k4bench.metrics import pretty_metric as _pretty_metric
@@ -343,8 +349,8 @@ def has_ranking(candidates: list[CandidatePR]) -> bool:
     return any(c.ranked for c in candidates)
 
 
-#: ``(repo, number) -> scopes`` ruling a candidate out of a regression
-#: (:meth:`~k4bench.blame.models.BlameEntry.ruled_out_by`).
+#: ``(repo, number) -> scopes`` ruling a candidate out
+#: (:meth:`~k4bench.blame.models.WindowBlame.ruled_out_by`).
 _RuledOut = dict[tuple[str, int], tuple[str, ...]]
 
 
@@ -503,9 +509,13 @@ def candidate_table(candidates: list[CandidatePR], ruled_out: _RuledOut | None =
 
 def render_candidate_ranking(
     verdict: MetricVerdict, blame: BlameReport | None, *,
-    show_empty: bool = False,
+    show_empty: bool = False, window: WindowBlame | None = None,
 ) -> bool:
     """Render the stored AI ranking for *verdict*, when one exists.
+
+    *window* is given where *verdict* stands for every regression of its change
+    window: what is said of the cause then has to hold for all of them. Without
+    it, the statements are about *verdict* alone.
 
     This framing and ledger are shared by Regressions and Stack Changes so the
     same sidecar never looks more authoritative in one tab than the other.
@@ -513,7 +523,9 @@ def render_candidate_ranking(
     state. Returns whether a ranking was rendered.
     """
     entry = blame.entry_for(verdict) if blame is not None else None
-    if entry is not None and entry.likely_external and not verdict.spans_detector_switch:
+    if window is None:
+        window = WindowBlame(((verdict, entry),))
+    if window.likely_external:
         st.caption(f"🧩 **{LIKELY_EXTERNAL}**")
     if entry is not None and entry.external_changes:
         st.caption("Recorded external changes: " + "; ".join(
@@ -529,6 +541,6 @@ def render_candidate_ranking(
     render_step_assessment(entry)
     candidate_table(entry.candidates, {
         (c.repo, c.number): scopes
-        for c in entry.candidates if (scopes := entry.ruled_out_by(c))
+        for c in entry.candidates if (scopes := window.ruled_out_by(c))
     })
     return True

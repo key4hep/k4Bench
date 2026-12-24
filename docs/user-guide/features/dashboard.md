@@ -672,6 +672,11 @@ A pull request that is [ruled out](pr-comments.md#when-a-comment-is-posted) of a
 regression stays in the ranking, listed last, without a likelihood and with the
 scopes that rule it out.
 
+Where one card stands for several metrics of a change window, both statements
+have to hold for every one of them: a pull request ruled out of the memory step
+but not of the wall-time step keeps its likelihood, and the window is not called
+external.
+
 ### Stack Changes tab
 
 Answers "what came in last night?" — and, when a metric has stepped, "what

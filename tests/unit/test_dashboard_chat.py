@@ -3227,11 +3227,33 @@ def test_a_window_no_pull_request_explains_is_told_apart_as_likely_external():
     assert "likely_external" not in window(entries[:1])
 
 
-def test_a_ruled_out_candidate_names_the_scopes_that_rule_it_out():
+def test_a_candidate_is_ruled_out_only_when_every_regression_of_the_window_says_so():
     tools, store = _tools()
-    entry = _entry("peak_vmem_mb", "2026-09-23", "2026-09-24", [7])
-    entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    verdicts = store.reports["2026-09-25"].groups[0].verdicts
+    confirmed = [v for v in verdicts if v.severity is Severity.CONFIRMED]
+    entries = [_entry(v.metric, "2026-09-23", "2026-09-24", [7], label=v.label) for v in confirmed]
     store.blames = {"2026-09-25": {"generated_at": "t", "report_night": "2026-09-25",
-                                   "entries": [entry]}}
-    out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
-    assert out["windows"][0]["candidates"][0]["ruled_out_by"] == ["SiD"]
+                                   "entries": entries}}
+
+    def answers():
+        for order in (confirmed, confirmed[::-1]):
+            verdicts[:] = order
+            out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+            (window,) = out["windows"]
+            yield window["candidates"][0].get("ruled_out_by")
+
+    entries[0]["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert list(answers()) == [None, None]
+    for entry in entries:
+        entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert list(answers()) == [["SiD"], ["SiD"]]
+
+
+def test_the_night_summary_names_no_candidate_ruled_out_of_its_regression():
+    from chat.tools.blame import blame_digest
+    from k4bench.blame.models import BlameEntry
+
+    raw = _entry("peak_vmem_mb", "2026-09-23", "2026-09-24", [7])
+    assert blame_digest([BlameEntry.from_dict(raw)])["top_candidates"]
+    raw["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert "top_candidates" not in blame_digest([BlameEntry.from_dict(raw)])

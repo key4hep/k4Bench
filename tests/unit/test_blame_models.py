@@ -18,6 +18,7 @@ from k4bench.blame.models import (
     HistoricalRef,
     RepoBlame,
     StepAssessment,
+    WindowBlame,
     rank_group_key,
     ranking_coverage,
 )
@@ -565,3 +566,31 @@ def test_a_real_step_no_pull_request_explains_is_likely_external():
         "added-package", "removed-package"])
 def test_nothing_is_likely_external_without_the_whole_elimination(over):
     assert not _external_entry(**over).likely_external
+
+
+_STEP = SimpleNamespace(spans_detector_switch=False)
+_SWITCH = SimpleNamespace(spans_detector_switch=True)
+
+
+def _scored_85(*ruled_out_by) -> BlameEntry:
+    return _external_entry(repos=_with_candidates(_pr(1, score=85.0), ruled_out_by=ruled_out_by))
+
+
+def test_a_window_is_likely_external_only_when_every_regression_is():
+    memory, wall = _scored_85("SiD"), _scored_85()
+    assert WindowBlame(((_STEP, memory), (_STEP, memory))).likely_external
+    for order in ((memory, wall), (wall, memory)):
+        assert not WindowBlame(tuple((_STEP, e) for e in order)).likely_external
+    # One nobody attributed, or one across a new geometry, leaves it open.
+    assert not WindowBlame(((_STEP, memory), (_STEP, None))).likely_external
+    assert not WindowBlame(((_STEP, memory), (_SWITCH, memory))).likely_external
+    assert not WindowBlame(()).likely_external
+
+
+def test_a_candidate_is_ruled_out_of_a_window_only_by_every_regression():
+    memory, wall, candidate = _scored_85("SiD"), _scored_85(), _pr(1)
+    for order in ((memory, wall), (wall, memory), (memory, None)):
+        assert WindowBlame(tuple((_STEP, e) for e in order)).ruled_out_by(candidate) == ()
+    # Different scopes can rule it out of different regressions.
+    both = WindowBlame(((_STEP, memory), (_STEP, _scored_85("CLD"))))
+    assert both.ruled_out_by(candidate) == ("CLD", "SiD")

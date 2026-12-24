@@ -658,6 +658,39 @@ def rank_group_key(verdict) -> RankGroupKey:
     )
 
 
+@dataclass(frozen=True)
+class WindowBlame:
+    """What the entries of one change window's regressions say of the window as
+    a whole.
+
+    The ranking is shared across a window, but what rules a candidate out of a
+    regression is that regression's own. A surface that shows one card for the
+    window reads both statements here, so neither depends on which regression
+    stands for the others. *regressions* pairs every verdict of the window with
+    its entry, or ``None`` when nothing attributed it: an unattributed one leaves
+    the window's cause open."""
+
+    regressions: tuple[tuple[Any, BlameEntry | None], ...]
+
+    @property
+    def likely_external(self) -> bool:
+        """Whether every regression is :attr:`BlameEntry.likely_external` and
+        none spans a geometry version switch, which can explain it alone."""
+        return bool(self.regressions) and all(
+            entry is not None and entry.likely_external and not verdict.spans_detector_switch
+            for verdict, entry in self.regressions
+        )
+
+    def ruled_out_by(self, candidate: CandidatePR) -> tuple[str, ...]:
+        """The scopes that rule *candidate* out, when it is ruled out of every
+        regression of the window; else ``()``."""
+        scopes = [
+            entry.ruled_out_by(candidate) if entry is not None else ()
+            for _verdict, entry in self.regressions
+        ]
+        return tuple(sorted({s for found in scopes for s in found})) if all(scopes) else ()
+
+
 def sidecar_nights(verdict) -> tuple[str, ...]:
     """The report nights whose blame sidecar may attribute *verdict*, in the
     order to try them.

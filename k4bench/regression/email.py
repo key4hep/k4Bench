@@ -46,6 +46,7 @@ from k4bench.blame.models import (
     CandidatePR,
     RankGroupKey,
     StepAssessment,
+    WindowBlame,
     rank_group_key,
 )
 from k4bench.regression.models import (
@@ -662,9 +663,8 @@ class RankingCard:
     #: a ranked list of pull requests needs to know when the model that produced
     #: it also thought the step was probably noise.
     assessment: StepAssessment | None = None
-    #: The recorded external changes, when every confirmed metric of the window
-    #: has an entry and all read as
-    #: :attr:`~k4bench.blame.models.BlameEntry.likely_external`; else empty.
+    #: The recorded external changes, when the window reads as
+    #: :attr:`~k4bench.blame.models.WindowBlame.likely_external`; else empty.
     likely_external: list[str] = field(default_factory=list)
 
     @property
@@ -752,10 +752,9 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
                     f"{c.name} {c.before} → {c.after}"
                     for _v, entry, _reused in items for c in entry.external_changes
                 ))
-                if len(items) == len(window_verdicts) and all(
-                    entry.likely_external and not v.spans_detector_switch
-                    for v, entry, _reused in items
-                ) else []
+                if WindowBlame(tuple(
+                    (v, index.lookup(v)[0]) for v in window_verdicts
+                )).likely_external else []
             ),
         ))
     # New confirmations are the night's decision; reused attribution is

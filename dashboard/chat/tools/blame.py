@@ -21,6 +21,7 @@ from k4bench.blame.models import (
     BlameEntry,
     BlameReport,
     BlameSchemaError,
+    WindowBlame,
     rank_group_key,
     sidecar_nights,
 )
@@ -50,10 +51,9 @@ def get_blame(
                         "nothing was blamed; get_regressions shows what was flagged."}
     windows: dict = {}
     for v, (entry, source) in zip(verdicts, blame_entries(ctx, suite, verdicts)):
-        w = windows.setdefault(rank_group_key(v), {"verdicts": [], "entries": [], "nights": set()})
-        w["verdicts"].append(v)
+        w = windows.setdefault(rank_group_key(v), {"regressions": [], "nights": set()})
+        w["regressions"].append((v, entry))
         if entry is not None:
-            w["entries"].append(entry)
             w["nights"].add(source)
     out = [blame_window(key, w) for key, w in windows.items()]
     return {"suite": suite, "night": night, "detector": detector, "windows": out}
@@ -113,7 +113,7 @@ def blame_digest(entries: list[BlameEntry | None]) -> dict:
     top: dict[str, dict] = {}
     if not any(e.discovery_incomplete for e in found):
         for e in found:
-            best = next((c for c in e.candidates if c.ranked), None)
+            best = next((c for c in e.candidates if c.ranked and not e.ruled_out_by(c)), None)
             if best is not None:
                 top.setdefault(f"{best.repo}#{best.number}", {
                     "pr": f"{best.repo}#{best.number}", "score": best.score, "url": best.url,
@@ -129,9 +129,11 @@ def blame_digest(entries: list[BlameEntry | None]) -> dict:
 def blame_window(key, window: dict) -> dict:
     """One change window's blame. Every metric of a window shares one ranking,
     so the first entry's candidates — in blame's own order, judged ones first —
-    stand for all of them."""
-    verdicts: list[MetricVerdict] = window["verdicts"]
-    entries: list[BlameEntry] = window["entries"]
+    stand for all of them. What rules one out is each metric's own, so that is
+    read over the whole window (:class:`~k4bench.blame.models.WindowBlame`)."""
+    regressions: list[tuple[MetricVerdict, BlameEntry | None]] = window["regressions"]
+    verdicts = [v for v, _ in regressions]
+    entries = [entry for _, entry in regressions if entry is not None]
     row = {
         "sample": key.sample, "platform": key.platform,
         "window": window_token(key.base_release, key.onset_release,
@@ -145,6 +147,7 @@ def blame_window(key, window: dict) -> dict:
                        "its night, or blame could not attribute it).")
         return clean(row)
     first = entries[0]
+    whole = WindowBlame(tuple(regressions))
     examples: list[dict] = []
     for e in entries:
         if e.assessment and len(examples) < 3 and all(x["reason"] != e.assessment.reason for x in examples):
@@ -161,16 +164,13 @@ def blame_window(key, window: dict) -> dict:
             "pr": f"{c.repo}#{c.number}", "title": c.title, "url": c.url, "author": c.author,
             "merged_at": c.merged_at, "ranked": c.ranked, "score": c.score if c.ranked else None,
             "why": c.description[:300], "against": c.against[:300],
-            "ruled_out_by": list(first.ruled_out_by(c)),
+            "ruled_out_by": list(whole.ruled_out_by(c)),
         }) for c in first.candidates[:6]],
         "repos_changed": [clean({
             "package": r.package, "status": r.status, "compare": r.compare_url,
             "n_candidates": len(r.candidates),
         }) for r in first.repos[:15]],
-        "likely_external": (
-            len(entries) == len(verdicts) and all(e.likely_external for e in entries)
-            and not any(v.spans_detector_switch for v in verdicts)
-        ) or None,
+        "likely_external": whole.likely_external or None,
         "external_changes": [
             {"name": x.name, "kind": x.kind, "before": x.before, "after": x.after}
             for x in first.external_changes[:15]
@@ -188,7 +188,8 @@ BLAME = Tool(
     "is incomplete), the repositories that moved and the recorded external changes. `likely_external` "
     "marks a window none of whose pull requests is a plausible cause while an external "
     "change (ROOT, Geant4, …) was recorded. A candidate with `ruled_out_by` is not a "
-    "plausible cause whatever it scored: those scopes took the same step without its package.",
+    "plausible cause of any of the window's regressions, whatever it scored: those scopes "
+    "took the same steps without its package.",
     obj({"suite": SUITE, "night": NIGHT, "detector": DETECTOR, "sample": SAMPLE,
           "platform": PLATFORM}, ["suite", "detector"]),
     lambda a: f"Checking blame for {a.get('detector', '')}",

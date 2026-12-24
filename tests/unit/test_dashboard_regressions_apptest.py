@@ -12,6 +12,7 @@ pins one directly. All remote calls are stubbed; nothing touches the network.
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -909,6 +910,53 @@ def test_an_unranked_candidate_shows_no_likelihood_rather_than_zero():
     assert likelihoods[0] == 92.0
     assert likelihoods[1] is None or pd.isna(likelihoods[1])
     assert list(frame["Why"])[1] == "Not scored by the ranker"
+
+
+def _two_metric_window(memory_pct, *, ruled_out_everywhere=False, memory_night=NIGHT):
+    """The page for one window two metrics entered in: a k4geo pull request
+    scored 85 for both and ruled out of the memory drop, or of both.
+    *memory_night* is the night whose sidecar attributes the memory drop."""
+    from k4bench.blame.models import CandidatePR
+
+    wall = _windowed_confirmed()
+    memory = dataclasses.replace(
+        wall, metric="peak_vmem_mb", metric_family="memory", pct_change=memory_pct,
+        direction=Direction.DOWN, first_confirmed_run_id=memory_night,
+    )
+    raw = _blame_json([CandidatePR(
+        repo="key4hep/k4geo", number=700, title="Overlinking", author="a", url="u",
+        score=85.0, description="fits", ranked=True,
+    )])
+    (entry,) = raw["entries"]
+    entry["assessment"] = {"verdict": "real_change", "reason": "held"}
+    entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                  "after": "559b66d6", "kind": "pin"}]
+    other = json.loads(json.dumps(entry)) | {"metric": "peak_vmem_mb"}
+    other["repos"][0]["ruled_out_by"] = ["SiD"]
+    if ruled_out_everywhere:
+        entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    sidecars = {NIGHT: raw}
+    sidecars.setdefault(memory_night, {**raw, "entries": []})["entries"].append(other)
+    at = _run(_report([_group(verdicts=[wall, memory])]), blame_map=sidecars)
+    (table,) = [d.value for d in at.dataframe if "Pull request" in d.value.columns]
+    return any("Likely external" in c.value for c in at.caption), table
+
+
+@pytest.mark.parametrize("memory_pct", [-0.45, -0.03])
+def test_a_window_card_speaks_for_every_metric_whichever_one_represents_it(memory_pct):
+    external, table = _two_metric_window(memory_pct)
+    assert not external
+    assert list(table["Likelihood"]) == [85.0]
+    external, table = _two_metric_window(memory_pct, ruled_out_everywhere=True)
+    assert external
+    assert table["Why"][0].startswith("Ruled out (scored 85%): SiD")
+
+
+def test_a_metric_attributed_on_another_night_still_counts_for_its_window():
+    external, _table = _two_metric_window(
+        -0.45, ruled_out_everywhere=True, memory_night="2026-07-06",
+    )
+    assert external
 
 
 def test_a_ruled_out_candidate_shows_why_and_no_likelihood(monkeypatch):

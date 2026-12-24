@@ -49,7 +49,13 @@ from remote_cache import (
     cached_list_report_dates,
     cached_list_run_dates,
 )
-from k4bench.blame.models import BlameReport, BlameSchemaError, rank_group_key
+from k4bench.blame.models import (
+    BlameReport,
+    BlameSchemaError,
+    WindowBlame,
+    rank_group_key,
+    sidecar_nights,
+)
 from k4bench.provenance.diff import diff_packages
 from k4bench.regression.lineage import successor_series
 from tabs.reports import _blame
@@ -372,13 +378,16 @@ class _WindowAttribution:
 
     ``verdict`` represents the window (they all share its packages and PRs);
     ``night`` is the report night the ranking is read from; ``n_metrics``
-    counts the metrics carrying the window on the selected night.
+    counts the metrics carrying the window on the selected night. ``window``
+    holds the entry of each of those metrics: the ranking night's, or for one
+    confirmed on a later night of the release, that night's.
     """
 
     verdict: MetricVerdict
     night: str
     verdicts: tuple[MetricVerdict, ...]
     blame: BlameReport | None
+    window: WindowBlame
 
     @property
     def n_metrics(self) -> int:
@@ -440,10 +449,24 @@ def _window_attributions(
         if _blame.has_window(v):
             tonight.setdefault(_window_key(v), []).append(v)
 
+    sidecars: dict[str, BlameReport | None] = {}
+
+    def sidecar(night: str) -> BlameReport | None:
+        if night not in sidecars:
+            sidecars[night] = _blame_for_night(data_url, suite, night)
+        return sidecars[night]
+
+    def entry_of(v: MetricVerdict, ranking_night: str):
+        for night in (ranking_night, *sidecar_nights(v)):
+            blame = sidecar(night)
+            if blame is not None and (entry := blame.entry_for(v)) is not None:
+                return entry
+        return None
+
     attributions: list[_WindowAttribution] = []
     for key, seen in by_window.items():
         night = first_night[key]
-        blame = _blame_for_night(data_url, suite, night)
+        blame = sidecar(night)
         # Prefer the selected night's metrics for the count and representative;
         # a window the selected rerun did not confirm still describes this
         # release, and falls back to the metrics of the nights that did.
@@ -459,6 +482,7 @@ def _window_attributions(
         attributions.append(_WindowAttribution(
             verdict=representative, night=night, verdicts=tuple(ranked),
             blame=blame,
+            window=WindowBlame(tuple((v, entry_of(v, night)) for v in ranked)),
         ))
     # Most recent change first: the newest onset is the one tonight's reader is
     # most likely acting on.
@@ -624,7 +648,9 @@ def _render_blame_card(data_url: str, suite: str, attribution: _WindowAttributio
                     st.markdown(
                         "**Changed between these runs:** " + " · ".join(moved)
                     )
-            if not render_candidate_ranking(v, attribution.blame) and entry is None:
+            if not render_candidate_ranking(
+                v, attribution.blame, window=attribution.window,
+            ) and entry is None:
                 st.caption(
                     "Check benchmark code/config, inputs, runner environment, "
                     "or noise."
@@ -650,7 +676,9 @@ def _render_blame_card(data_url: str, suite: str, attribution: _WindowAttributio
             st.markdown(
                 f"**{len(changes)} package(s) moved:** " + _blame.changes_summary(changes)
             )
-        render_candidate_ranking(v, attribution.blame, show_empty=True)
+        render_candidate_ranking(
+            v, attribution.blame, show_empty=True, window=attribution.window,
+        )
         if v.base_platform != v.onset_run_platform:
             # Stack Changes compares two releases of one platform.
             st.caption(
