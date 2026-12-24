@@ -594,6 +594,7 @@ def _parse_round(
     names = labels(requests)
     slugs = {label: slug for slug, label in names.items()}
     summaries = data.get("summaries") if isinstance(data.get("summaries"), dict) else {}
+    summaries = {label.strip().upper(): text for label, text in summaries.items()}
     raw_scopes = data.get("scopes") if isinstance(data.get("scopes"), list) else []
     scope_rows = _scope_rows(requests[0])
 

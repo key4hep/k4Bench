@@ -5275,6 +5275,11 @@ def test_the_joint_reply_is_split_per_pull_request_with_its_competitors():
     assert first.alternatives == {"r1": (("key4hep/k4geo#1300", 85.0),)}
     assert second.alternatives == {"r1": (("key4hep/k4geo#1234", 90.0),)}
 
+    # Labels are read in any case, in the summaries as in the verdicts.
+    lower = _joint_reply()
+    lower["summaries"] = {k.lower(): v for k, v in lower["summaries"].items()}
+    assert parse_joint(json.dumps(lower), requests) == answered
+
     independent = parse_joint(json.dumps(_joint_reply(competing=())), requests)
     assert independent["key4hep/k4geo#1234"].alternatives == {}
     # A garbled group is no judgement — never read as "none compete" — so two

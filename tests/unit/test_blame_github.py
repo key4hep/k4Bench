@@ -212,6 +212,37 @@ def test_exhausted_fallback_lookups_mark_truncated(monkeypatch):
     assert res.truncation_reasons == {"commit_lookup_cap"}
 
 
+@pytest.mark.parametrize("answer", [_Resp(502, {"message": "Bad Gateway"}), _Resp(200)])
+def test_a_commit_whose_pull_requests_cannot_be_read_marks_truncated(answer):
+    routes = {
+        "/compare/": _Resp(200, {
+            "total_commits": 2,
+            "commits": [
+                _commit("aaa1", "A rebased commit"), _commit("aaa2", "Fix (#55)"),
+            ],
+        }),
+        "/commits/aaa1/pulls": answer,
+        "/pulls/55/files": _Resp(200, [{"filename": "x"}]),
+        "/pulls/55": _Resp(200, _pr_body(55)),
+    }
+    res = resolve_repo_prs(_client(routes), "key4hep/k4geo", "a" * 40, "c" * 40)
+    assert [c.number for c in res.candidates] == [55]
+    assert res.truncated is True
+    assert res.truncation_reasons == {"commit_lookup_failed"}
+
+
+def test_a_commit_pushed_without_a_pull_request_leaves_the_list_complete():
+    routes = {
+        "/compare/": _Resp(200, {
+            "total_commits": 1, "commits": [_commit("aaa1", "Release Notes for v1")],
+        }),
+        "/commits/aaa1/pulls": _Resp(200, []),
+    }
+    res = resolve_repo_prs(_client(routes), "key4hep/k4geo", "a" * 40, "c" * 40)
+    assert res.candidates == []
+    assert res.truncated is False
+
+
 def test_failed_pr_fetch_marks_truncated():
     # A PR known to be in the range but unreadable right now leaves a hole in
     # the candidate list — flagged, not silently smaller.
@@ -381,6 +412,13 @@ def test_list_issue_comments_captures_the_lowercased_author():
     routes = {"/issues/7/comments": _Resp(200, body)}
     got = gh_mod.list_issue_comments(_client(routes), "key4hep/k4geo", 7)
     assert got[0].author == "k4bench-bot"
+
+
+def test_a_comment_saved_in_the_web_editor_keeps_its_marker_line():
+    marker = "<!-- k4bench-blame-comment:v1 window=2026-07-03..2026-07-04 -->"
+    routes = {"/issues/7/comments": _Resp(200, [_comment(1, f"{marker}\r\ntext\r\n")])}
+    got = gh_mod.list_issue_comments(_client(routes), "key4hep/k4geo", 7)
+    assert got[0].body == f"{marker}\ntext\n"
 
 
 def test_list_issue_comments_captures_when_each_comment_was_last_updated():

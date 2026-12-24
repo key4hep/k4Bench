@@ -252,7 +252,8 @@ def resolve_repo_prs(
     ``result.patches``). Nothing here raises for an incomplete view: a 404
     marks ``commits_unavailable``, and every way the candidate list can fall
     short of the range's full population — the compare cap, the local PR and
-    lookup caps, a PR that fails to fetch — marks ``truncated``.
+    lookup caps, a commit whose pull requests could not be read, a PR that fails
+    to fetch — marks ``truncated``.
     """
     result = RepoResolution()
     compare = client.get(f"/repos/{slug}/compare/{base}...{head}")
@@ -292,7 +293,12 @@ def resolve_repo_prs(
                 result.mark_truncated("commit_lookup_cap")
                 continue
             lookups_left -= 1
-            number = _pr_for_commit(client, slug, commit.get("sha", ""))
+            try:
+                number = _pr_for_commit(client, slug, commit.get("sha", ""))
+            except ValueError as exc:
+                _log.warning("resolve_repo_prs: %s: %s", slug, exc)
+                result.mark_truncated("commit_lookup_failed")
+                continue
         if number is not None and number not in seen:
             seen.add(number)
             pr_numbers.append(number)
@@ -327,17 +333,16 @@ def resolve_repo_prs(
 
 
 def _pr_for_commit(client: GitHubClient, slug: str, sha: str) -> int | None:
-    """The PR a commit belongs to, via the commits→pulls endpoint. Only used
-    when the subject carries no ``(#N)`` — a merge commit or a non-squash repo."""
+    """The PR a commit belongs to, via the commits→pulls endpoint, or ``None``
+    when it belongs to none (it was pushed directly). Only used when the subject
+    carries no ``(#N)`` — a merge commit or a non-squash repo. Raises
+    :class:`ValueError` when GitHub did not answer, which is not the same."""
     if not sha:
         return None
     resp = client.get(f"/repos/{slug}/commits/{sha}/pulls")
     if resp.status_code != 200:
-        return None
-    try:
-        pulls = resp.json()
-    except ValueError:
-        return None
+        raise ValueError(f"pull requests of commit {sha} -> HTTP {resp.status_code}")
+    pulls = resp.json()
     return pulls[0].get("number") if pulls else None
 
 
@@ -673,6 +678,9 @@ def list_issue_comments(
     "did not see the thread", which must *not* — posting blind would duplicate a
     comment already there. A thread longer than the page budget is reported as
     unreadable for the same reason.
+
+    Bodies come with ``\\n`` line ends: GitHub's web editor saves ``\\r\\n``, and
+    the marker a comment is recognised by is its whole first line.
     """
     out: list[IssueComment] = []
     for page in range(1, _MAX_COMMENT_PAGES + 1):
@@ -695,7 +703,7 @@ def list_issue_comments(
         out.extend(
             IssueComment(
                 id=int(c["id"]),
-                body=str(c.get("body") or ""),
+                body=str(c.get("body") or "").replace("\r\n", "\n"),
                 author=str((c.get("user") or {}).get("login", "")).lower(),
                 updated_at=str(c.get("updated_at") or ""),
             )
