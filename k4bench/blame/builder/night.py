@@ -400,13 +400,10 @@ class _NightBlame:
 
         Built from the rank group's own metrics' history tails — the releases
         the prompt already shows — so the offer never names a boundary the model
-        has no reason to care about. The current window is excluded: its
-        packages are already in the prompt as scored candidates, and offering
-        them again as "history" would invite the same pull requests to be
-        reasoned about twice under two different rules."""
+        has no reason to care about, and only those before the current window:
+        what moved inside it is in the prompt as scored candidates."""
         if not self.historical_diffs or self.github is None:
             return None
-        base_platform, base, platform, onset = window
         index = build_index(
             [
                 (
@@ -417,8 +414,8 @@ class _NightBlame:
                 for v in rank_verdicts
             ],
             changed_packages=self.changed_packages,
-            exclude={(base_platform, base or "", platform, onset)}
-            | _detector_switch_boundaries(rank_verdicts),
+            before=window[1],
+            exclude=_detector_switch_boundaries(rank_verdicts),
         )
         # The index is the offer; this build is how it is redeemed. Built apart
         # so the offer stays a pure function of provenance the report already

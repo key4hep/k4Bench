@@ -114,6 +114,33 @@ def test_a_level_that_held_reads_as_persisted():
     assert history.persistence == "persisted"
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_level_that_moved_further_the_same_way_reads_as_persisted(sign):
+    history = _history([
+        _point("2026-07-14", 100.0),
+        _point("2026-07-18", 100.0 + sign * 10, severity="CONFIRMED"),
+        _point("2026-07-22", 100.0 + sign * 16, severity="CONFIRMED"),
+    ], median=100.0)
+    assert history.persistence == "persisted"
+
+
+def test_a_level_that_overshot_the_baseline_reads_as_returned():
+    history = _history([
+        _point("2026-07-14", 100.0),
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        _point("2026-07-22", 84.0),
+    ], median=100.0)
+    assert history.persistence == "returned"
+
+
+def test_persistence_against_a_baseline_that_is_no_number_is_unknown():
+    history = _history([
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        _point("2026-07-22", 110.0),
+    ], median=float("nan"))
+    assert history.persistence == "unknown"
+
+
 def test_a_level_that_fell_back_reads_as_returned():
     history = _history([
         _point("2026-07-14", 12.0),

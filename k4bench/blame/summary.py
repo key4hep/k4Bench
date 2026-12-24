@@ -487,6 +487,11 @@ def family_reading_lines(
             f"{bullet}Moved as far as a stepped configuration in {name} without "
             f"confirming: {_named(reading.unconfirmed)}."
         )
+    if reading.against:
+        lines.append(
+            f"{bullet}Moved as far in {name} in the opposite direction, without "
+            f"confirming: {_named(reading.against)}."
+        )
     lines += _relative_lines(sweep, reading, bullet)
     if family == "time":
         # The clause names one configuration of each shape and counts the rest;

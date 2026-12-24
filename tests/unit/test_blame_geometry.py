@@ -74,6 +74,48 @@ def test_includes_are_read_and_commented_out_ones_are_not():
     assert change.other_lines == 0  # comments are not changes to the geometry
 
 
+def test_a_change_after_an_edited_multi_line_comment_is_read():
+    # The comment's end is a context line in one hunk, a removed line at the
+    # start of the line in the other.
+    kept_end = """@@ -1,4 +1,4 @@
+-<!-- the old radius
++<!-- the new radius
+ of the barrel
+ -->
+-<constant name="r" value="1*m"/>
++<constant name="r" value="2*m"/>"""
+    change = file_change(FilePatch(_ALLEGRO + "a.xml", kept_end))
+    assert change.constants_changed == (("r", "1*m", "2*m"),)
+
+    removed_end = """@@ -1,4 +1 @@
+-<!-- the barrel
+--->
+-<constant name="r" value="1*m"/>
+ <constant name="z" value="1*m"/>"""
+    change = file_change(FilePatch(_ALLEGRO + "a.xml", removed_end))
+    assert change.constants_removed == (("r", "1*m"),)
+
+
+def test_a_change_inside_a_comment_opened_on_a_context_line_is_not_geometry():
+    change = file_change(FilePatch(_ALLEGRO + "a.xml", """@@ -1,4 +1,4 @@
+ <!-- kept for reference
+-<constant name="r" value="1*m"/>
++<constant name="r" value="2*m"/>
+ -->"""))
+    assert not change.geometry_changed
+
+
+def test_a_comment_left_open_at_the_end_of_a_hunk_does_not_reach_the_next():
+    change = file_change(FilePatch(_ALLEGRO + "a.xml", """@@ -1,2 +1,2 @@
+-<!-- old
++<!-- new
+ text
+@@ -40 +40 @@
+-<constant name="r" value="1*m"/>
++<constant name="r" value="2*m"/>"""))
+    assert change.constants_changed == (("r", "1*m", "2*m"),)
+
+
 def test_display_and_metadata_changes_are_told_apart_from_geometry():
     display = file_change(FilePatch(
         _ALLEGRO + "display.xml",

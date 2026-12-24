@@ -217,6 +217,11 @@ class RankRequest:
     #: k4Bench does not track at all. The second pass has always been shown this;
     #: the first had not.
     n_unchanged: int = 0
+    #: Tracked packages that did move, the harness aside, whether or not a pull
+    #: request was found for them.
+    n_moved: int = 0
+    #: Those of them with no pull request among :attr:`candidates`, by name.
+    moved_without_pr: tuple[str, ...] = ()
     #: The geometry tree this run actually loads, e.g. ``FCCee/ALLEGRO/`` — the
     #: seam that turns "does this diff reach this detector?" from an inference
     #: over path names into a fact. Empty when the run recorded no geometry path
@@ -931,9 +936,6 @@ def _build_user_prompt(
     # The harness is not one of the tracked stack packages, so it never rides
     # in the moved/stood-still count — that number is a statement about the
     # simulation stack, and folding the harness in would quietly corrupt it.
-    packages = sorted(
-        {c.repo for c in request.candidates} - {request.harness_repo}
-    )
     parts = [
         f"Run context — the {request.detector} run these metrics were "
         f"measured on; judge every candidate against it:",
@@ -947,10 +949,16 @@ def _build_user_prompt(
         "",
         # The denominator bounds the search: whatever caused this is in the
         # packages that moved, or in something k4Bench does not track.
-        f"{len(packages)} of {len(packages) + request.n_unchanged} tracked "
+        f"{request.n_moved} of {request.n_moved + request.n_unchanged} tracked "
         + ("git-built package(s) moved across this window; external changes are listed above."
          if request.external_changes else "package(s) moved across this window; the rest stood still."),
     ]
+    if request.moved_without_pr:
+        parts.append(
+            "Moved with no pull request to judge (commits pushed directly, or a "
+            "package added, removed or not on GitHub): "
+            + ", ".join(request.moved_without_pr) + "."
+        )
     if request.harness_repo:
         # Said whether or not any harness pull request survived as a candidate:
         # "the harness changed" is part of what the window's evidence has to be

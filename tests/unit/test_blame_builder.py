@@ -477,6 +477,31 @@ def test_rank_request_carries_every_metric_sharing_the_window(monkeypatch):
     assert [m.metric for m in ranker.requests[0].metrics] == ["wall_time_s", "peak_rss_mb"]
 
 
+def test_rank_request_counts_moved_packages_that_have_no_pull_request(monkeypatch):
+    # k4reco advanced by commits pushed without a pull request, podio left the stack.
+    reco = "https://github.com/key4hep/k4Reco"
+    _stub_resolve(monkeypatch, lambda _client, slug, *_a: RepoResolution(candidates=[
+        CandidatePR(repo=slug, number=10, title="t", author="a", url="u")
+    ] if slug == "key4hep/k4geo" else []))
+    ranker = _FakeRanker({("key4hep/k4geo", 10): Ranking(60.0, "x")})
+    build_blame_report(
+        _report([_verdict()]),
+        packages_for_release=_provenance({
+            (_PLAT, "2026-07-03"): {
+                "k4geo": _pkgs("a" * 40), "k4reco": _pkgs("a" * 40, reco),
+                "podio": _pkgs("a" * 40, "https://github.com/AIDASoft/podio"),
+            },
+            (_PLAT, "2026-07-04"): {
+                "k4geo": _pkgs("b" * 40), "k4reco": _pkgs("b" * 40, reco),
+            },
+        }),
+        github=GitHubClient(), ranker=ranker,
+    )
+    request = ranker.requests[0]
+    assert request.n_moved == 3
+    assert sorted(request.moved_without_pr) == ["k4reco", "podio"]
+
+
 def test_rank_request_samples_the_runs_own_compact_directory_first(monkeypatch):
     # Alphabetically, CMakeLists and the other ALLEGRO variants spend the
     # generic sample before the directory this run loads is reached at all.

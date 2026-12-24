@@ -134,28 +134,39 @@ def quoted(text: str, limit: int = _MAX_QUOTED_CHARS) -> str:
 def _code_lines(text: str) -> list[tuple[str, str]]:
     """``(sign, body)`` for every added or removed line of *text* with its XML
     comments stripped; lines that were only comment or whitespace are dropped.
-    A comment opened on one line and closed on a later one of the same sign is
-    followed across them."""
+
+    A comment is followed across lines, separately in the old file (removed and
+    context lines) and the new one (added and context lines), up to the end of
+    the hunk: what lies between two hunks is not shown. GitHub's hunks carry no
+    ``---``/``+++`` file header, so ``--->`` is a removed ``-->``."""
     out: list[tuple[str, str]] = []
-    open_comment = {"+": False, "-": False}
+    in_comment = {"+": False, "-": False}
     for line in text.splitlines():
         sign = line[:1]
-        if sign not in "+-" or line.startswith(("+++", "---")):
-            continue
-        body = line[1:]
-        if open_comment[sign]:
-            if "-->" not in body:
-                continue
-            body = body.split("-->", 1)[1]
-            open_comment[sign] = False
-        body = _COMMENT.sub("", body)
-        if "<!--" in body:
-            body = body.split("<!--", 1)[0]
-            open_comment[sign] = True
-        body = " ".join(body.split())
-        if body:
-            out.append((sign, body))
+        if sign == "@":
+            in_comment = {"+": False, "-": False}
+        elif sign == " ":
+            for side, inside in in_comment.items():
+                _, in_comment[side] = _without_comments(line[1:], inside)
+        elif sign in in_comment:
+            body, in_comment[sign] = _without_comments(line[1:], in_comment[sign])
+            body = " ".join(body.split())
+            if body:
+                out.append((sign, body))
     return out
+
+
+def _without_comments(line: str, inside: bool) -> tuple[str, bool]:
+    """*line* without its XML comments, and whether one is still open at its
+    end; *inside* says whether one was open at its start."""
+    if inside:
+        if "-->" not in line:
+            return "", True
+        line = line.split("-->", 1)[1]
+    line = _COMMENT.sub("", line)
+    if "<!--" in line:
+        return line.split("<!--", 1)[0], True
+    return line, False
 
 
 def file_change(patch: FilePatch) -> FileChange:

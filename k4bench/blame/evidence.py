@@ -77,8 +77,8 @@ def external_changes(
 
 # ── The metric's own history ──────────────────────────────────────────────────
 
-#: How far a release's level may sit from the onset level and still count as
-#: "the step is still there", as a fraction of the step itself. Half the step is
+#: How far back towards the baseline a release's level may sit and still count
+#: as "the step is still there", as a fraction of the step itself. Half the step is
 #: deliberately generous: the question this answers is whether the new level
 #: *held*, not whether it held to a percent, and a release drifting a third of
 #: the way back is still much closer to the step than to the baseline.
@@ -366,8 +366,8 @@ class MetricHistory:
     def persistence(self) -> str:
         """What the releases after onset did with the new level.
 
-        ``"persisted"`` — they stayed at it; ``"returned"`` — they came back to
-        the baseline, which is what a fluke looks like once the noise passes;
+        ``"persisted"`` — they stayed at it, or moved further the same way;
+        ``"returned"`` — they came back towards the baseline, which is what a fluke looks like once the noise passes;
         ``"unknown"`` — the step is too fresh to say, the ordinary case on the
         night a regression is first confirmed, and never to be read as either
         of the other two.
@@ -376,13 +376,14 @@ class MetricHistory:
         after = [p for p in self.after_onset if p.judged and p.value is not None]
         if onset is None or onset.value is None or not after:
             return "unknown"
-        step = onset.value - (self.baseline_median or 0.0)
-        if self.baseline_median is None or step == 0:
+        if self.baseline_median is None:
             return "unknown"
-        tolerance = abs(step) * _PERSISTENCE_TOLERANCE
+        step = onset.value - self.baseline_median
+        if step == 0 or not math.isfinite(step):
+            return "unknown"
         held = [
             p for p in after
-            if abs(p.value - onset.value) <= tolerance
+            if (p.value - self.baseline_median) / step >= 1 - _PERSISTENCE_TOLERANCE
         ]
         return "persisted" if len(held) * 2 >= len(after) else "returned"
 
