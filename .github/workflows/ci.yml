@@ -11,6 +11,10 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+  pull-requests: read  # the smoke test lists the files a pull request changes
+
 env:
   CONTAINER_IMAGE: ghcr.io/key4hep/key4hep-images/alma9
 
@@ -59,7 +63,7 @@ jobs:
             -e MPLCONFIGDIR=/workspace/.cache/matplotlib \
             ${{ env.CONTAINER_IMAGE }} bash -c "
             set -e
-            
+
             echo '::group::Install system dependencies'
             dnf install -y --setopt=metadata_expire=-1 time
             echo '::endgroup::'
@@ -70,7 +74,7 @@ jobs:
 
 
             echo '::group::Install k4bench'
-            pip install --no-build-isolation ".[test]"
+            pip install --no-build-isolation '.[test]'
             echo '::endgroup::'
 
             echo '::group::Run unit tests'
@@ -88,10 +92,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # A failed request must fail the step, not pass for a pull request
+          # without changed configs.
+          set -o pipefail
           K4BENCH_SMOKE_CONFIGS="$(
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
-              --jq '[.[][] | select(.status != "removed") | .filename | select(startswith(".github/benchmarks/") and endswith(".yml"))]' \
-              | jq -c .
+              | jq -c '[.[][] | select(.status != "removed") | .filename | select(startswith(".github/benchmarks/") and endswith(".yml"))]'
           )"
           export K4BENCH_SMOKE_CONFIGS
           if [[ "$K4BENCH_SMOKE_CONFIGS" == '[]' ]]; then
