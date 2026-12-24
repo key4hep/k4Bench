@@ -2609,14 +2609,21 @@ def test_a_query_cannot_build_a_huge_value():
 def test_a_result_with_too_many_columns_is_refused_before_it_is_built():
     wide = ", ".join(["x"] * (chat_query.MAX_COLUMNS + 1))
 
-    with pytest.raises(QueryError, match="name the columns you need, at most 200"):
+    with pytest.raises(QueryError, match="name the columns you need, at most 300"):
         _db().query(f"SELECT {wide} FROM t")
+
+
+def test_a_run_info_with_a_column_per_package_loads():
+    db = QueryDB()
+    # CLD's reconstruction runs record 201 fields, and more as the stack grows.
+    db.load("file", [f"package_{i}" for i in range(201)], [tuple(range(201))], "run_info.json")
+    assert len(db.tables["file"].columns) == 201
 
 
 def test_a_table_with_too_many_columns_says_how_to_load_less():
     n = chat_query.MAX_COLUMNS + 1
 
-    with pytest.raises(QueryError, match=r"file big\.json has 201 columns .*json_path"):
+    with pytest.raises(QueryError, match=r"file big\.json has 301 columns .*json_path"):
         QueryDB().load("t", [f"c{i}" for i in range(n)], [tuple(range(n))], "file big.json")
 
 

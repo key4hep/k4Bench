@@ -37,8 +37,11 @@ import pandas as pd
 QUERY_SECONDS = 5.0
 MAX_SQL_CHARS = 8000
 MAX_VALUE_BYTES = 1_000_000
-#: With :data:`MAX_VALUE_BYTES`, bounds one row of a result to 200 MB.
-MAX_COLUMNS = 200
+#: Above the widest files of the store: a run's ``run_info.json`` has a column
+#: per package of its stack, about 200. With :data:`MAX_VALUE_BYTES`, a limit on
+#: UTF-8 bytes, a result's row holds at most 300 MB of text, which Python can
+#: need up to 1.2 GB for: one emoji makes it store every character in 4 bytes.
+MAX_COLUMNS = 300
 #: SQLite's own memory, every connection of the process together: the tables
 #: of the questions being answered and the scratch space of their queries.
 HEAP_LIMIT_BYTES = 256 * 1024 * 1024
