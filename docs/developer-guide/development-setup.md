@@ -44,8 +44,9 @@ Reading it top to bottom, it is idempotent and safe to re-source:
    dependencies, again whenever `pyproject.toml` changes.
 5. **Builds the timing plugins** via `plugin/build.sh` (idempotent — only
    recompiles changed sources).
-6. **Installs the `pre-commit` hook**, again on every run, since it records the
-   Python that installed it.
+6. **Installs the `pre-commit` hook** with an environment of its own
+   (`py-venv/git-hook`), so that it also runs for commits made in a shell or
+   editor without the Key4hep stack.
 7. **Captures the environment to `.env`** so Jupyter kernels can reproduce the
    Key4hep environment (it excludes a few huge/unsafe vars like `PKG_CONFIG_PATH`
    and Singularity/Apptainer ones).

@@ -116,13 +116,22 @@ fi
 # Build the k4Bench timing plugin (idempotent)
 bash "${K4BENCH_REPO}/plugin/build.sh" || return 1
 
-# Install the git hook on every run: it records the Python that installed it,
-# which another stack replaces
-if (cd "${K4BENCH_REPO}" && pre-commit install > /dev/null); then
-    echo "✅ Pre-commit hooks installed."
+# Install the git hook, which records the Python it runs with. Commits are made in
+# shells without the stack too, on which py-venv's packages depend: the hook has an
+# environment of its own, made without the stack's packages
+_hook_env="${VIRTUAL_ENV}/git-hook"
+if (
+    unset PYTHONPATH
+    cd "${K4BENCH_REPO}" || exit 1
+    [ -d "${_hook_env}" ] || python3 -m venv "${_hook_env}" || exit 1
+    "${_hook_env}/bin/python3" -m pip install --quiet --disable-pip-version-check --upgrade -r requirements.txt \
+        && "${_hook_env}/bin/python3" -m pre_commit install --install-hooks > /dev/null
+); then
+    echo "✅ Pre-commit hook installed."
 else
-    echo "⚠️  Could not install the pre-commit hooks."
+    echo "⚠️  Could not install the pre-commit hook."
 fi
+unset _hook_env
 
 # Capture all environment variables for the current session
 # This allows us to use jupyter notebooks in the key4hep environment
