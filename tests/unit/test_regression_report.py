@@ -2545,6 +2545,92 @@ def test_a_long_retired_series_is_read_only_as_its_successors_history(tmp_path, 
     assert len(listings) == len(set(listings))
 
 
+@pytest.mark.parametrize("successor_nights, continued", [(30, 12), (32, 10), (42, 0), (50, 0)])
+def test_the_replaced_series_only_fills_what_the_window_misses(
+    tmp_path, monkeypatch, successor_nights, continued,
+):
+    # The window is the last 42 nights of the two series together, whichever
+    # measured them, so the history walked has no gap between the two.
+    assert report_builder.FETCH_WINDOW_RUNS == 42
+    _migrated_store(tmp_path, successor_nights=successor_nights, start="2026-01-13")
+    # A run of the replaced series after the switch takes no place in it.
+    _store_tree(tmp_path, _SID, platform=_PLAT, walls=[100.0], start="2026-01-20")
+    store = _Store(tmp_path)
+    remote = _build(monkeypatch, tmp_path, store=store)
+
+    def fetched(platform):
+        return sorted(r[-1] for r in store.requests if r[0] == "fetch" and r[2] == platform)
+
+    assert fetched(_PLAT) == _nights(12)[12 - continued:]
+    assert fetched(_GCC16) == _nights(successor_nights, "2026-01-13")[-42:]
+    local = build_nightly_report_local(str(tmp_path), SIM)
+    assert _content(local) == _content(remote)
+
+
+def _put_regions(run_dir: Path, hcal: float) -> None:
+    """Give the run in *run_dir* a region file charging *hcal* seconds to HCAL."""
+    source = _write_region_run(run_dir.parent / "regions", run_dir.name, run_dir.name, hcal)
+    (Path(source) / "baseline_regions.json").rename(run_dir / "baseline_regions.json")
+    shutil.rmtree(run_dir.parent / "regions")
+
+
+def test_the_replaced_series_continues_until_the_new_one_first_measures(tmp_path, monkeypatch):
+    # The new platform failed for ten nights while the old one still ran: the
+    # step on its first two good nights entered after the old one's last release,
+    # not after the night before the failures began.
+    _store_tree(tmp_path, _SID, platform=_PLAT, walls=[100.0] * 30)
+    new_root = tmp_path / run_path(SIM, _SID) / _GCC16
+    for night in _nights(13, "2026-01-20"):
+        # The last failed night and the good ones measured one release, which
+        # the old platform measured on that night as well.
+        release = min(night, "2026-01-30")
+        good = night > "2026-01-30"
+        _write_run(
+            new_root / f"key4hep-{release}" / "single_e" / night, night=night, release=release,
+            platform=_GCC16, wall_time_s=120.0, returncode=0 if good else 1,
+        )
+    for run in list(iter_run_dirs(tmp_path, SIM)):
+        failed = run.platform == _GCC16 and run.path.name < "2026-01-31"
+        _put_regions(run.path, 90.0 if failed else 3.0 if run.platform == _GCC16 else 1.0)
+    remote = _build(monkeypatch, tmp_path)
+    local = build_nightly_report_local(str(tmp_path), SIM)
+    for report in (remote, local):
+        [group] = [g for g in report.groups if g.platform == _GCC16]
+        wall = next(v for v in group.regressions if v.metric == "wall_time_s")
+        assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-29", "2026-01-31")
+        # Where it landed is read from either side of the switch, and not from the
+        # partial region files of the failed ones: the release's failed night is
+        # not one of the two at the onset, though the old platform's was good.
+        assert [(d.base, d.onset) for d in wall.region_deltas] == [(1.0, 3.0)]
+        assert (wall.event_profile.base.nights, wall.event_profile.onset.nights) == (1, 2)
+
+
+@pytest.mark.parametrize("returncode, expected", [(0, (40, "2026-01-19")), (1, (41, "2026-01-20"))])
+def test_the_replaced_series_is_read_up_to_the_first_good_run_or_else_the_newest(
+    tmp_path, returncode, expected,
+):
+    run_dirs = tuple(
+        str(_write_run(tmp_path / night, night=night, returncode=returncode))
+        for night in ("2026-01-20", "2026-01-21")
+    )
+    assert report_builder._continued_window(run_dirs, 42) == expected
+
+
+def test_a_filled_window_never_opens_a_change_on_the_replaced_series(tmp_path):
+    # Only the last two of the successor's 42 nights are reliable: too few to
+    # judge, and the replaced platform's nights are too old to judge them by.
+    _store_tree(tmp_path, _SID, platform=_PLAT, walls=[100.0] * 12)
+    for i, night in enumerate(_nights(42, "2026-02-01")):
+        _write_run(
+            tmp_path / run_path(SIM, _SID) / _GCC16 / f"key4hep-{night}" / "single_e" / night,
+            night=night, wall_time_s=80.0, platform=_GCC16, contended=i < 40,
+        )
+    [group] = build_nightly_report_local(str(tmp_path), SIM).groups
+    assert group.platform == _GCC16 and not group.regressions
+    wall = next(v for v in group.verdicts if v.metric == "wall_time_s")
+    assert wall.unjudged is Unjudged.INSUFFICIENT_HISTORY
+
+
 def test_a_series_retired_within_the_grace_period_is_still_read(tmp_path, monkeypatch):
     _migrated_store(tmp_path, successor_nights=3, start="2026-01-13")
     expected = _without_retirement(monkeypatch, tmp_path)
