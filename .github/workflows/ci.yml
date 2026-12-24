@@ -20,6 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # In the deployed dashboard's environment (dashboard/Dockerfile) rather than
+      # the Key4hep stack below. Part of this job because only its check is
+      # required to merge, Dependabot's Streamlit updates included.
+      - name: Test the dashboard
+        run: |
+          pip install -e . -r dashboard/requirements.txt pytest pytest-xdist pyyaml
+          python -m pytest tests/unit/test_dashboard*.py tests/unit/test_metrics.py -n auto --junitxml=junit-dashboard.xml -o junit_family=legacy
+
       - uses: cvmfs-contrib/github-action-cvmfs@v5
 
       - name: Cache Matplotlib font cache
@@ -62,7 +74,7 @@ jobs:
             echo '::endgroup::'
 
             echo '::group::Run unit tests'
-            python -m pytest tests/unit/ --cov=k4bench --cov-report= --junitxml=junit-unit.xml -o junit_family=legacy
+            python -m pytest tests/unit/ --ignore-glob='tests/unit/test_dashboard*.py' --cov=k4bench --cov-report= --junitxml=junit-unit.xml -o junit_family=legacy
             echo '::endgroup::'
 
             echo '::group::Run integration tests'
@@ -109,5 +121,5 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: junit-unit.xml,junit-integration.xml
+          files: junit-dashboard.xml,junit-unit.xml,junit-integration.xml
           report_type: test_results
