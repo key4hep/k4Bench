@@ -13,7 +13,6 @@ repos:
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
-        args: [ --unsafe ] # syntax only: mkdocs.yml has tags of its own
       - id: end-of-file-fixer
         exclude: ^tests/fixtures/ # recorded output, kept as it was written
       - id: trailing-whitespace

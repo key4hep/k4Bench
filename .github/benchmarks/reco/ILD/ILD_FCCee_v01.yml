@@ -9,7 +9,7 @@
 # (.github/benchmarks/reco/{concept}/{detector}.yml). The dashboard's
 # Reconstruction page reads that tree, and the nightly reco regression report
 # judges it.
-# Keys: docs/reference/configuration-reference.md#nightly-benchmark-yaml-keys
+# Keys: docs/reference/nightly-config.md
 #
 # The inputs are frozen ILD_FCCee_v01 simulations, one per sample: 100
 # p8_ee_Zbb_ecm91 events, and 1000 uniform 10 GeV electrons from ddsim's gun

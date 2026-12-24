@@ -3,12 +3,12 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-light.svg">
-      <img alt="k4Bench — detector-agnostic performance benchmarking for Key4hep" src="https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-light.svg" width="520">
+      <img alt="k4Bench — performance benchmarks for Key4hep" src="https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-light.svg" width="520">
     </picture>
   </a>
   <br><br>
-  <b>Detector-agnostic performance benchmarking for Key4hep simulations</b><br>
-  👉 <a href="https://k4bench-dashboard.app.cern.ch/">Open the live dashboard</a> &nbsp;·&nbsp; 📖 <a href="https://key4hep.github.io/k4Bench/">Read the docs</a>
+  <b>Performance benchmarks for Key4hep simulation and reconstruction</b><br>
+  <a href="https://k4bench-dashboard.app.cern.ch/">Live dashboard</a> &nbsp;·&nbsp; <a href="https://key4hep.github.io/k4Bench/">Documentation</a>
 </p>
 
 <br>
@@ -21,87 +21,39 @@
 
 ---
 
-**k4Bench** measures *where the time and memory go* in DD4hep / Geant4 detector
-simulations run through `ddsim` in the [Key4hep](https://key4hep.github.io/key4hep-doc/) stack.
+k4Bench measures how much time and memory a [Key4hep](https://key4hep.github.io/key4hep-doc/) simulation or
+reconstruction needs, and which subdetector or algorithm is responsible. It works with any DD4hep geometry and any
+Gaudi options file, without changing either.
 
-Point it at any DD4hep compact geometry and it will tell you how long a
-simulation takes, how much memory it needs, and — crucially — **which
-subdetector is responsible**. It does this without you editing a single XML
-file or recompiling anything.
-
-## What it does
-
-- ⚡ **Geometry sweeps** — automatically run a baseline, then re-run with each
-  subdetector removed (or only a chosen subset kept) to measure each
-  detector's cost. The original geometry is never touched.
-- ⏱️ **Per-event & per-detector timing** — C++ Geant4 timing plugins record
-  per-event wall time, RSS memory, and per-subdetector stepping time.
-- 📊 **Analysis & dashboard** — load results into pandas, plot them with the
-  bundled helpers, or browse historical trends across Key4hep releases on the
-  [live dashboard](https://k4bench-dashboard.app.cern.ch/).
-- 🔭 **Detector-agnostic** — works on any DD4hep compact XML. FCC-ee detectors
-  (ALLEGRO, IDEA, ILD_FCCee, CLD) and DD4hep's own SiD example are the worked
-  examples and nightly-CI targets, not a limit.
+- **Browse results.** The FCC detectors and SiD are benchmarked every night. Compare them on the
+  [live dashboard](https://k4bench-dashboard.app.cern.ch/), with nothing to install.
+- **Run your own benchmark** on lxplus, or on any Linux machine with CVMFS.
+- **Analyse** your own results or the nightly ones in Python, on any laptop.
 
 ## Quick start
 
-The recommended install is from source, so the C++ timing plugins are built and
-you get the full set of metrics:
-
 ```bash
-# 1. Clone the repository
 git clone https://github.com/key4hep/k4Bench.git
 cd k4Bench
+source setup.sh    # loads Key4hep, installs k4bench, builds its plugins
 
-# 2. Source setup.sh to source Key4hep, make a CVMFS-aware venv, install deps
-# and the k4bench command, build the timing plugins, and install pre-commit hooks.
-source setup.sh
-
-# 3. Benchmark a geometry (single particle-gun run)
-k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v03/ALLEGRO_o1_v03.xml \
-        --events 100 \
-        --ddsim-args="--enableGun --gun.particle e- --gun.distribution uniform"
+k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml --events 10 \
+        --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' --gun.distribution uniform"
 ```
 
-Want to know each subdetector's cost? Add `--sweep`:
-
-```bash
-k4bench --xml ALLEGRO_o1_v03.xml --sweep \
-        --ddsim-args="--enableGun --gun.particle e- --gun.distribution uniform"
-```
-
-Results print as a summary table and are written as CSV (plus per-event /
-per-region JSON) under `logs/<geometry>/`.
-
-> **Also on PyPI:** `pip install k4bench --no-deps` (inside Key4hep) gives you
-> run-level metrics, but **not** the C++ timing plugins — so per-event and
-> per-detector timing are unavailable. Installing from source is recommended.
-
-## Analyse and plot the results
-
-The bundled analysis helpers load a run directory into pandas and produce
-ready-made Plotly figures:
+Which subdetector took the time?
 
 ```python
-from k4bench.analysis import load_results, plot_run_overview
+from k4bench.analysis import load_region_timing
 
-df = load_results("logs/ALLEGRO_o1_v03")        # one row per run
-plot_run_overview("logs/ALLEGRO_o1_v03").show()  # bar charts across runs
+regions = load_region_timing("logs/ALLEGRO_o1_v04")["baseline"]
+print(regions["at_location"].sum().nlargest(5))    # seconds of Geant4 stepping
 ```
 
-## Documentation
-
-Full documentation — installation, every CLI option, the sweep modes, the
-timing plugins, the architecture, and the dashboard — lives at:
-
-### 📖 **<https://key4hep.github.io/k4Bench/>**
-
-| I want to… | Start here |
-| --- | --- |
-| Install and run my first benchmark | [Getting started](https://key4hep.github.io/k4Bench/getting-started/installation/) |
-| Understand sweep modes & options | [User guide](https://key4hep.github.io/k4Bench/user-guide/overview/) |
-| Understand how it works | [Architecture](https://key4hep.github.io/k4Bench/architecture/overview/) |
+`k4bench --sweep` measures what removing each subdetector saves, and `k4bench k4run` times every algorithm of a
+reconstruction job. The [documentation](https://key4hep.github.io/k4Bench/) explains how to use them and how to tell a
+real difference from noise.
 
 ## License
 
-Distributed under the terms of the [LICENSE](LICENSE) in this repository.
+See [LICENSE](LICENSE).

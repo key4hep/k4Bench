@@ -211,14 +211,14 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         metavar="DETECTOR",
         dest="include_only",
-        help="Sweep removing each named detector in turn (all others stay active).",
+        help="One run with only the named detectors; all others are removed.",
     )
     sweep.add_argument(
         "--exclude-only",
         nargs="+",
         metavar="DETECTOR",
         dest="exclude_only",
-        help="Sweep over all detectors except the named ones.",
+        help="One run without the named detectors, all removed together.",
     )
 
     # --- simulation ---

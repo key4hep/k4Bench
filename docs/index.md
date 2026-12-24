@@ -1,136 +1,56 @@
 ---
-hide:
-  - navigation
+title: k4Bench
+hide: [toc]
 ---
 
-# k4Bench
+![k4Bench](https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-light.svg#only-light){ width="300" }
+![k4Bench](https://raw.githubusercontent.com/key4hep/k4Bench/main/assets/k4bench-logo-dark.svg#only-dark){ width="300" }
 
-**Detector-agnostic performance benchmarking for DD4hep / Geant4 (`ddsim`)
-simulations in the [Key4hep](https://key4hep.github.io/key4hep-doc/) stack.**
+# Where does the time go?
 
-k4Bench answers a deceptively hard question: *when you run a detector
-simulation, where do the seconds and the megabytes actually go?* It runs
-`ddsim` under controlled, instrumented conditions and attributes cost down to
-the level of an individual subdetector — without you editing a geometry file or
-recompiling Geant4.
+k4Bench measures how much time and memory a Key4hep simulation or reconstruction needs, and which
+subdetector or algorithm is responsible. It runs your job unchanged, on any DD4hep geometry or Gaudi
+options file. The FCC detectors and SiD are benchmarked every night.
 
-<div class="grid cards" markdown>
+<div class="k4-paths" markdown>
 
--   :material-rocket-launch: **Get going in minutes**
+[**Explore benchmark results**<br>Compare detectors and Key4hep releases on the live dashboard. Nothing to install.](https://k4bench-dashboard.app.cern.ch/)
 
-    ---
+[**Run your first benchmark**<br>Install k4Bench on lxplus or any machine with CVMFS and time a detector.](getting-started.md)
 
-    Install inside Key4hep and run your first benchmark.
-
-    [:octicons-arrow-right-24: Getting started](getting-started/installation.md)
-
--   :material-book-open-variant: **Learn the tool**
-
-    ---
-
-    Sweep modes, configuration, the timing plugins, the dashboard.
-
-    [:octicons-arrow-right-24: User guide](user-guide/overview.md)
-
--   :material-sitemap: **Understand the design**
-
-    ---
-
-    Components, data flow, lifecycle, and the decisions behind them.
-
-    [:octicons-arrow-right-24: Architecture](architecture/overview.md)
-
--   :material-tools: **Extend it**
-
-    ---
-
-    Add metrics, benchmarks, dashboard tabs, or a new timing action.
-
-    [:octicons-arrow-right-24: Developer guide](developer-guide/repository-layout.md)
+[**Analyse results in Python**<br>Load the public nightly results into pandas. No Key4hep needed.](guides/python.md)
 
 </div>
 
-## What problem does it solve?
+## A first look
 
-Detector simulation is one of the most CPU-hungry steps in an HEP software
-chain. As geometries grow and Key4hep releases march forward, two questions
-recur:
-
-1. **Which subdetector dominates the runtime / memory?** Answering this by hand
-   means hacking copies of the geometry XML, which is error-prone and easy to
-   get subtly wrong (orphaned plugins, broken include paths).
-2. **Did a Key4hep release make things slower?** Spotting regressions needs
-   reproducible measurements collected the same way over time.
-
-k4Bench automates both. It scans a DD4hep geometry, *patches it in memory* to
-add or remove detectors, times each configuration with `/usr/bin/time -v` plus
-optional in-process Geant4 instrumentation, and emits machine-readable results
-that feed a historical dashboard.
-
-!!! info "Scope today, and where it's heading"
-    k4Bench currently benchmarks **simulation** (`ddsim`). The framework is
-    written to be general — geometry handling, the runner, the result model,
-    and the analysis layer are not simulation-specific — and is intended to
-    widen to **reconstruction** in the future. Likewise, nothing is tied to
-    FCC-ee: any DD4hep compact geometry works. ALLEGRO, IDEA, CLD and the
-    FCC-ee-adapted ILD (`ILD_FCCee`) simply happen to be the examples used
-    throughout these docs and in nightly CI, alongside DD4hep's own SiD
-    reference detector.
-
-## How it fits together
-
-```mermaid
-flowchart LR
-    XML[DD4hep compact XML] --> SCAN[Scan detectors]
-    SCAN --> PATCH[Patch geometry<br/>in temp files]
-    PATCH --> RUN[Run ddsim under<br/>/usr/bin/time -v]
-    RUN -. optional .-> PLUG[DDG4 timing plugins]
-    RUN --> RES[RunResult metrics]
-    PLUG --> JSON[event / region JSON]
-    RES --> CSV[results CSV + summary table]
-    CSV --> AN[Analysis &amp; plots]
-    JSON --> AN
-    CSV --> EOS[(CERN EOS<br/>nightly CI)]
-    JSON --> EOS
-    EOS --> DASH[Streamlit dashboard]
-```
-
-Read the narrative version on the [User guide overview](user-guide/overview.md)
-and the implementation version under [Architecture](architecture/overview.md).
-
-## A 30-second taste
+How much does each part of the ALLEGRO detector cost to simulate? Run it in full, then again without
+one subdetector at a time:
 
 ```bash
-# Inside the Key4hep environment, with k4bench installed:
-k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v03/ALLEGRO_o1_v03.xml \
-        --sweep \
-        --events 100 \
-        --ddsim-args="--enableGun --gun.particle e- --gun.distribution uniform"
+k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml \
+        --sweep-detectors ECalBarrel EMEC_turbine DCH_v2 --events 200 \
+        --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' ..."
 ```
 
-This runs the full geometry once as a baseline, then once more for every
-subdetector with that detector removed, and prints a table sorted by run:
+![Stepping time, event loop time saved and total time saved for three ALLEGRO subdetectors](assets/figures/subdetector-cost-light.png#only-light){ width="760" }
+![Stepping time, event loop time saved and total time saved for three ALLEGRO subdetectors](assets/figures/subdetector-cost-dark.png#only-dark){ width="760" }
 
-```text
-=================================================================================
-SUMMARY
-=================================================================================
-Label                                           Wall(s)    RSS(MB)  CPU usr(s)   Out(MB)     ev/s   RC
----------------------------------------------------------------------------------
-baseline                                       16.2     2095.4        47.3      1.84    6.165    0
-no_ECalBarrel                                 11.8     1980.1        33.0      1.12    8.475    0
-no_HCalBarrel                                 14.9     2031.7        41.2      1.55    6.711    0
-...
-```
+*An example, not a reference: Key4hep nightly of 24 December 2026, AMD EPYC 7702.*
 
-Then explore the numbers in Python, or browse them on the
-[live dashboard](https://k4bench-dashboard.app.cern.ch/).
+Here most of the time is spent in the calorimeter barrel, yet leaving out the drift chamber (`DCH_v2`)
+saves the most. [Find the expensive subdetector](guides/subdetector-cost.md) explains why both are true, and
+has the full command.
 
-## Where to next
+## Find your way
 
-- New here? → [Installation](getting-started/installation.md) →
-  [Quickstart](getting-started/quickstart.md) →
-  [Your first workflow](getting-started/first-workflow.md)
-- Looking for a specific flag or field? → [Reference](reference/configuration-reference.md)
-- Hit a wall? → [FAQ](faq.md)
-- Unsure of a term? → [Glossary](glossary.md)
+| I want to… | |
+| --- | --- |
+| know which subdetector is expensive | [Find the expensive subdetector](guides/subdetector-cost.md) |
+| test my own geometry, or compare two | [Compare detector configurations](guides/compare.md) |
+| time a reconstruction, algorithm by algorithm | [Benchmark reconstruction](guides/reconstruction.md) |
+| understand a k4Bench comment on my pull request | [Investigate a regression](guides/regressions.md#k4bench-commented-on-my-pull-request) |
+| know whether a difference is real | [How reliable is a result?](results/reliability.md) |
+| look up an option, a column or a key | [Reference](reference/cli.md) |
+
+Questions and problems are welcome as [GitHub issues](https://github.com/key4hep/k4Bench/issues).

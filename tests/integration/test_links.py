@@ -42,7 +42,7 @@ _URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+")
 _TRAILING_PUNCT = ".,;:`"
 
 # Fenced code blocks hold illustrative examples (elided SHAs, made-up PR
-# numbers), not links a reader can click — mkdocs renders them as plain text.
+# numbers), not links a reader can click — the site renders them as plain text.
 _FENCED_BLOCK_RE = re.compile(r"^(`{3,}).*?^\1", re.M | re.S)
 
 #: Hosts that name the reader's own machine. Docs mention them for trying the
@@ -162,9 +162,8 @@ def test_link_resolves(url: str) -> None:
 def test_extractor_strips_markdown_inline_code(tmp_path: Path) -> None:
     """A URL written as inline code yields the URL, not the closing backtick.
 
-    The env-var table in docs/user-guide/features/dashboard.md documents
-    defaults that way, and a swallowed backtick turns every one of them into a
-    check against a host nobody wrote."""
+    Docs write addresses such as defaults that way, and a swallowed backtick
+    turns every one of them into a check against a host nobody wrote."""
     doc = tmp_path / "doc.md"
     doc.write_text(
         "| `K4BENCH_DASHBOARD_URL` | `https://example.cern.ch` | the URL |\n"
@@ -181,8 +180,8 @@ def test_extractor_strips_markdown_inline_code(tmp_path: Path) -> None:
 def test_extractor_skips_loopback_urls(tmp_path: Path) -> None:
     """A URL on the reader's own machine is not a link the check can reach.
 
-    The dashboard docs give `http://localhost:8501/sso/callback` as the
-    redirect URI for a local sign-in, next to the deployed one."""
+    Docs give such a URL for trying the dashboard locally, next to the
+    deployed one."""
     doc = tmp_path / "doc.md"
     doc.write_text(
         "Redirect URI `https://example.cern.ch/sso/callback` (add\n"

@@ -3,7 +3,7 @@
 # A sim-suite benchmark: the nightly runs each sample below as one ddsim job and
 # uploads it to EOS under runs/sim/{concept}/{detector}/, the run tree this
 # file's path names (.github/benchmarks/sim/{concept}/{detector}.yml). Keys:
-# docs/reference/configuration-reference.md#nightly-benchmark-yaml-keys
+# docs/reference/nightly-config.md
 #
 # SiD is DD4hep's own reference/example detector (a CLIC-CDR-era silicon
 # tracking + calorimetry detector), not a maintained FCC/Key4hep experiment

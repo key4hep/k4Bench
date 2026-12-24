@@ -36,7 +36,7 @@ spec:
             - name: K4BENCH_DASHBOARD_URL
               value: "https://k4bench-dashboard.app.cern.ch"
             # The chat's CERN AI Gateway key, from a secret created by hand
-            # (see docs/user-guide/features/dashboard.md, Deployment). Optional:
+            # (see docs/contributing/nightly.md, Chat). Optional:
             # without the secret the dashboard runs without the chat.
             - name: K4BENCH_CHAT_API_KEY
               valueFrom:
@@ -45,8 +45,8 @@ spec:
                   key: api-key
                   optional: true
             # The chat's CERN sign-in for viewers outside CERN, from a secret
-            # created by hand (see docs/user-guide/features/dashboard.md,
-            # Deployment). Optional: without it, the chat is for viewers
+            # created by hand (see docs/contributing/nightly.md,
+            # Chat). Optional: without it, the chat is for viewers
             # inside CERN only.
             - name: K4BENCH_CHAT_SSO_CLIENT_ID
               valueFrom:

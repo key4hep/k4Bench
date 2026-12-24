@@ -3,7 +3,7 @@
 # When a confirmed regression's change window is attributed to a merged pull
 # request with a high enough likelihood, k4Bench posts one comment on that pull
 # request (and edits it in place on later nights). See
-# docs/user-guide/features/pr-comments.md.
+# docs/contributing/reports.md.
 #
 # Commenting writes into a repository k4Bench does not own, so it is opt-in per
 # repository and reviewed here rather than flipped in a CI setting: a suite
