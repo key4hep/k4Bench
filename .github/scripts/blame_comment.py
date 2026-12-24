@@ -530,22 +530,30 @@ def supersede_moved_claims(args, report, blame, policy, *, dry_run: bool) -> int
     if not args.data_url or not night:
         _log.info("blame_comment: no data URL or report night — no superseded-claim check")
         return 0
-    history = []
     try:
         earlier = [
             date for date in list_report_dates(args.data_url, report.suite)
             if date < night
         ][:HISTORY_NIGHTS]
-        for date in earlier:
-            data = fetch_blame(args.data_url, report.suite, date)
-            if data is not None:
-                history.append(BlameReport.from_json(data))
-    except (BlameSchemaError, ValueError, TypeError, KeyError, OSError) as exc:
+    except (ValueError, TypeError, KeyError, OSError) as exc:
         _log.warning(
-            "blame_comment: could not read the earlier sidecars (%s) — no "
+            "blame_comment: could not list the earlier nights (%s) — no "
             "superseded-claim check", exc,
         )
         return 0
+    history = []
+    for date in earlier:
+        # Each night only adds threads to read, so one that cannot be read
+        # costs its own and not the others'.
+        try:
+            data = fetch_blame(args.data_url, report.suite, date)
+            if data is not None:
+                history.append(BlameReport.from_json(data))
+        except (BlameSchemaError, ValueError, TypeError, KeyError, OSError) as exc:
+            _log.warning(
+                "blame_comment: could not read the sidecar of %s (%s) — the "
+                "superseded-claim check goes on without it", date, exc,
+            )
     if not history:
         return 0
     tonight = placements(report, blame)
