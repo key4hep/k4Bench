@@ -376,6 +376,25 @@ def test_an_expression_the_chosen_configuration_cannot_give_is_replaced(monkeypa
     )
 
 
+def test_an_expression_another_run_cannot_give_is_replaced(monkeypatch, tmp_path):
+    # Another run of the same configuration, as when the sidebar's detector changes.
+    run, other = _reco_run(tmp_path / "a"), _reco_run(tmp_path / "b")
+    for r, collection in ((run, "SiTracks"), (other, "PandoraPFOs")):
+        _write_source(r, numbered=True)
+        _write_outputs(r, "baseline", {collection: list(range(_EVENTS))})
+    at = _reco_page(monkeypatch, tmp_path, run)
+    at.selectbox(key="corr_of").set_value("Refit").run()
+    at.text_input(key="corr_x").set_value("out_n_SiTracks * 2").run()
+    assert not at.error
+
+    at.text_input(key="reco_data_dir").set_value(str(other)).run()
+    assert not at.exception, at.exception
+    assert not at.error
+    replaced = at.text_input(key="corr_x").value
+    assert replaced and "out_n_SiTracks" not in replaced
+    assert "`out_n_SiTracks * 2` cannot be computed for **baseline**'s events" in _caption_text(at)
+
+
 def test_a_pending_click_is_not_carried_to_another_configuration(monkeypatch, tmp_path):
     run = _reco_run(tmp_path)
     _write_source(run)

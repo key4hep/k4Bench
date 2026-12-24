@@ -1128,10 +1128,8 @@ def test_failure_only_metric_history_keeps_reason_metadata(monkeypatch):
     )
     assert warnings == []
     assert len(figures) == 1
-    metric_line = next(
-        trace for trace in figures[0].data if trace.mode == "lines+markers"
-    )
-    assert list(metric_line.y) == [5.0]
+    # The failed run is a marker of its own, never a point of the line.
+    assert not [trace for trace in figures[0].data if trace.mode == "lines+markers"]
     failure_badges = [
         trace for trace in figures[0].data
         if trace.mode == "markers" and trace.hoverinfo != "skip"
@@ -1185,7 +1183,7 @@ def test_drilldown_shows_another_runs_failure_under_all_runs_only(
     )
     assert scopes == [1]
     line = next(tr for tr in figures[0].data if tr.mode == "lines+markers")
-    assert list(line.y) == ([5.0, 6.0] if reliable_only else [5.0, 1.0, 6.0])
+    assert list(line.y) == [5.0, 6.0]
     failure_badges = [
         tr for tr in figures[0].data
         if tr.mode == "markers" and tr.hoverinfo != "skip"

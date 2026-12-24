@@ -320,6 +320,53 @@ def test_confirmed_rerun_defaults_over_a_later_quiet_night():
     assert by_label["🔴 Regressed"] == "2"
 
 
+#: A release run on two nights with a missed one between, then the next release.
+_MISSED = "2026-07-11"
+_MISSED_NIGHT = dict(
+    reports_map={
+        NIGHT: _quiet_report(),
+        _MISSED: _report([_group(job_failures=[f"no run uploaded for {_MISSED}"])]),
+        "2026-07-12": _confirmed_report(),
+        "2026-07-13": _report([dataclasses.replace(
+            _group(), k4h_release="key4hep-2026-07-13", run_date="2026-07-13", run_id="2026-07-13",
+        )]),
+    },
+    dates=("2026-07-13", "2026-07-12", _MISSED, NIGHT),
+    stacks_dates={STACK: [NIGHT, "2026-07-12"], "key4hep-2026-07-13": ["2026-07-13"]},
+)
+
+
+def test_a_missed_night_is_on_offer_but_not_the_default():
+    at = _run(**_MISSED_NIGHT)
+
+    assert list(_night_picker(at).options) == ["🔴 2026-07-12", f"❌ {_MISSED}", f"✅ {NIGHT}"]
+    assert _night_picker(at).value == "2026-07-12"
+
+
+def test_a_missed_night_alone_with_quiet_ones_is_not_the_default():
+    quiet = {**_MISSED_NIGHT["reports_map"], "2026-07-12": _quiet_report()}
+
+    assert _night_picker(_run(**{**_MISSED_NIGHT, "reports_map": quiet})).value == "2026-07-12"
+
+
+def test_a_link_to_a_missed_night_opens_its_failure():
+    at = _run(**_MISSED_NIGHT, query_params={"report": _MISSED})
+
+    assert _night_picker(at).value == _MISSED and _report_param(at) == _MISSED
+    assert {m.label: m.value for m in at.metric}["❌ Failures"] == "1"
+
+
+def test_a_link_to_another_releases_night_says_it_is_not_shown():
+    at = _run(**_MISSED_NIGHT, query_params={"report": "2026-07-13"})
+
+    said = "The **2026-07-13** report has nothing on release"
+    assert _night_picker(at).value == "2026-07-12"
+    assert any(said in c.value for c in at.caption)
+    # Said once: the picker, and the URL with it, is on another night now.
+    at.run()
+    assert not any(said in c.value for c in at.caption)
+
+
 def test_later_confirmation_defaults_over_an_earlier_watch():
     # First night only WATCHed; the next reliable night CONFIRMED. The default
     # must be the newer, confirmed night — the opposite tie-break from taking

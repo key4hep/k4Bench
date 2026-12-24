@@ -231,8 +231,8 @@ its other configurations take a detector out and are not offered. On the
 Reconstruction page a **Configuration** dropdown, shown when more than one
 configuration succeeded with per-event costs recorded, chooses whose costs and
 outputs are drawn, the baseline first; all of them read the same input, so
-they share its generator particles and collections. Switching keeps the
-metric, cost and expression where the new configuration has them, and says
+they share its generator particles and collections. Switching, to another run
+too, keeps the metric, cost and expression where the new one has them, and says
 what it changed where it does not; a link naming a configuration that failed,
 recorded no per-event costs or is not in the run says so and shows the first
 one on offer, ordinarily the baseline. A run
@@ -568,7 +568,9 @@ above the report — one option carrying that night's glance badge
 per night to step through the rest when it was benchmarked several times. The
 newest release (the sidebar default) still surfaces the latest report even
 when it is newer than the release's last run, so a "no run uploaded" failure
-stays visible. The banner, flagged metrics, and trend preview follow the
+stays visible. The nights the release was due to run but has no run are on offer
+too, so a link to an earlier missing-run failure opens it; the tab never opens on
+one by default. The banner, flagged metrics, and trend preview follow the
 selected night's historical evidence. Package and pull-request attribution is
 instead **release-level**: it is fixed from the first report night that
 confirmed a change window for the release and reused on every rerun, because
@@ -883,7 +885,8 @@ excluded by default with the same **Reliable only / All runs** selector as every
 view (the nightly report carries each night's per-detector verdict); their raw
 values are still recorded — as unjudged points, never flagged — so choosing
 **All runs** plots them like Run Trends does. Failed measurements are hidden
-under **Reliable only** too and drawn as ❌ markers under **All runs**; a
+under **Reliable only** too and drawn as ❌ markers under **All runs**, but the
+Regression Status trend of a failure always shows the run it is about; a
 detector whose every run in the window was hidden is named in the caption below
 the chart. One selector covers all three views,
 the Regression Status trend preview included, and it reaches

@@ -66,7 +66,7 @@ _CONFIG_KEY = f"{_KEY}_config"
 #: A configuration asked for that is not on offer, and the one shown
 #: instead, said so for as long as that one is shown.
 _MISSING_CONFIG_KEY = f"{_KEY}_config_missing"
-#: The configuration drawn on the previous run, to tell when it changes.
+#: The run and configuration drawn before, to tell when either changes.
 _SHOWN_KEY = f"{_KEY}_config_shown"
 _METRIC_KEY = f"{_KEY}_metric"
 _MEASURE_KEY = f"{_KEY}_of"
@@ -192,11 +192,11 @@ def render(
         # what each event holds for its first run only, and its other
         # configurations take a detector out, which is not what this is for.
         config = configs[0]
-    # What was chosen among another configuration's costs and outputs is
-    # checked against this one's before it is drawn.
+    # What was chosen among the costs and outputs of another run, or of another
+    # configuration, is checked against this one's before it is drawn.
     previous = st.session_state.get(_SHOWN_KEY)
-    st.session_state[_SHOWN_KEY] = config
-    changed = reco and previous is not None and previous != config
+    st.session_state[_SHOWN_KEY] = (data_dir, config)
+    changed = previous is not None and previous != (data_dir, config)
     if changed:
         # A new figure: a selection on the old one names other squares.
         st.session_state[f"{_MATRIX_KEY}_nonce"] = (

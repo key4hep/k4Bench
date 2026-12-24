@@ -22,6 +22,7 @@ preview downloads run data, and only for the series being inspected.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 import requests
 import streamlit as st
@@ -35,6 +36,7 @@ from k4bench.regression.models import (
     unjudged_cause,
 )
 from k4bench.labels import pretty_sample
+from k4bench.regression.report_builder import MISSING_RUN_GRACE_DAYS
 from sections import SectionScope, regressions_derived_release
 from k4bench.regression.render import (
     WINDOW_WATCH_TOKEN,
@@ -118,6 +120,19 @@ def render(
             f"Could not load release **{_release(stack)}**'s report(s) from EOS."
         )
         return None
+    default_night = _pick_night(reports, detector, platform, sample)
+    # Offered beside the release's own nights, but never opened by default: a
+    # missed night is a failure, and would hide what the release measured.
+    missed_nights = [
+        n for n in _nights_without_run(stacks_dates, stack, dates) if n not in nights
+    ]
+    if missed_nights:
+        missed, unread = _load_reports(data_url, suite, missed_nights)
+        reports = reports | {
+            n: report for n, report in missed.items()
+            if (g := _night_group(report, detector, platform, sample)) and g.k4h_release == stack
+        }
+        unavailable = unavailable + unread
     # A ?report= deep link pointing at a night that could not be loaded must say
     # so, rather than silently defaulting to another night and rewriting the URL
     # under the reader (who followed a link to a specific report).
@@ -130,11 +145,18 @@ def render(
         )
     elif unavailable:
         st.caption(
-            f"❔ {len(unavailable)} of {len(nights)} report night(s) for this "
+            f"❔ {len(unavailable)} of {len(reports) + len(unavailable)} report night(s) for this "
             "release could not be loaded (a transient EOS error or a malformed "
             "report)."
         )
-    default_night = _pick_night(reports, detector, platform, sample)
+    if (
+        pinned in dates and pinned not in reports and pinned not in unavailable
+        and _NIGHT_KEY not in st.session_state
+    ):
+        st.caption(
+            f"⚠️ The **{pinned}** report has nothing on release **{_release(stack)}** "
+            "for this detector and sample — showing another night."
+        )
     night = render_night_picker(
         sorted(reports, reverse=True),
         key=_NIGHT_KEY,
@@ -285,6 +307,25 @@ def _candidate_nights(
     if not nights:
         return None, True, stacks_dates
     return sorted(nights, reverse=True), True, stacks_dates
+
+
+def _nights_without_run(
+    stacks_dates: dict[str, list[str]] | None, stack: str, dates: list[str],
+) -> list[str]:
+    """The report nights on which *stack* was the release being benchmarked
+    but has no run: from its first run to the next release's, or for as long as
+    a report names a missing run. Such a night's report holds the missing-run
+    failure, or a run that started before midnight and carries the date before."""
+    run_dates = (stacks_dates or {}).get(stack)
+    if not run_dates:
+        return []
+    first = min(run_dates)
+    later = [min(ds) for s, ds in stacks_dates.items() if s > stack and ds]
+    grace = date.fromisoformat(max(run_dates)) + timedelta(days=MISSING_RUN_GRACE_DAYS)
+    return [
+        d for d in dates
+        if first < d <= grace.isoformat() and d not in run_dates and all(d < n for n in later)
+    ]
 
 
 def _replaced_by(
