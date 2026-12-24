@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 import requests
+from urllib3.util import Retry
 
 from k4bench.blame.models import CandidatePR
 
@@ -40,6 +41,20 @@ _log = logging.getLogger(__name__)
 _PR_NUMBER_RE = re.compile(r"\(#(\d+)\)\s*$")
 
 _TIMEOUT = 15
+#: Three attempts for a read GitHub answered with a server error, or did not
+#: answer: one failed read leaves every window that shares its commit range
+#: unranked for the night. A write is not repeated once it was sent, since it may
+#: have been carried out. A rate limit is not waited out, whatever its
+#: ``Retry-After`` says: it ends the run (:class:`RateLimitError`).
+#: ``raise_on_status=False`` hands the last error response to the caller.
+_RETRY = Retry(
+    total=2,
+    backoff_factor=1,
+    status_forcelist=(500, 502, 503, 504),
+    allowed_methods=frozenset({"GET"}),
+    respect_retry_after_header=False,
+    raise_on_status=False,
+)
 #: Bound per repo/PR so one sweeping range can't explode the call count or the
 #: file lists stored in ``blame.json``.
 _MAX_PRS_PER_REPO = 40
@@ -78,6 +93,14 @@ class RateLimitError(RuntimeError):
     """GitHub returned a rate-limit (403/429) response — abort the night."""
 
 
+def _session() -> requests.Session:
+    """A pooled session whose reads are retried (:data:`_RETRY`)."""
+    session = requests.Session()
+    for scheme in ("https://", "http://"):
+        session.mount(scheme, requests.adapters.HTTPAdapter(max_retries=_RETRY))
+    return session
+
+
 @dataclass
 class GitHubClient:
     """Thin authenticated wrapper over the GitHub REST API.
@@ -95,7 +118,7 @@ class GitHubClient:
 
     token: str | None = None
     api_url: str = "https://api.github.com"
-    session: requests.Session = field(default_factory=requests.Session)
+    session: requests.Session = field(default_factory=_session)
     timeout: int = _TIMEOUT
 
     def get(self, path: str, params: dict | None = None) -> requests.Response:
