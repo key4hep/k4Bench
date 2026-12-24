@@ -156,9 +156,9 @@ ScopeCandidateState = Literal[
     "ranked", "not_candidate", "ruled_out", "unranked", "discovery_incomplete",
 ]
 
-#: The states in which the pipeline knows the pull request did not cause the
-#: row. That is a fact, so it outranks any model's opinion: such a row never
-#: carries a likelihood, whatever a reply scored it.
+#: The states in which the pipeline does not hold the pull request responsible
+#: for the row. Both rest on what the runs recorded, which outranks a model's
+#: opinion: such a row never carries a likelihood, whatever a reply scored it.
 EXONERATED_STATES: frozenset[ScopeCandidateState] = frozenset({"not_candidate", "ruled_out"})
 
 
@@ -878,7 +878,8 @@ def _prior_summary(facts: Sequence[RegressionFact]) -> list[str]:
     groups: dict[tuple, list[RegressionFact]] = {}
     for fact in facts:
         score = None if fact.scope_score is None else round(fact.scope_score)
-        groups.setdefault((fact.scope_state, score, fact.scope_reason), []).append(fact)
+        prior = (fact.scope_state, score, fact.scope_reason, fact.ruled_out_by)
+        groups.setdefault(prior, []).append(fact)
     if len(groups) == 1:
         return [f"  - prior on every row: {_prior_phrase(facts[0])}"]
     return [
@@ -1068,9 +1069,10 @@ def _prior_phrase(fact: RegressionFact) -> str:
         )
     if fact.scope_state == "ruled_out":
         return (
-            "this pull request CANNOT have caused this regression: "
-            f"{', '.join(fact.ruled_out_by)} took the same step in this window "
-            "without loading the package it changes. Look for what they share"
+            "this pull request is not held responsible for this regression: "
+            f"{', '.join(fact.ruled_out_by)} took the same step in the same "
+            "window without loading any package it changes, which points at a "
+            "cause they share"
         )
     if fact.scope_state == "not_candidate":
         return (

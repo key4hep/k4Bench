@@ -724,14 +724,31 @@ def _alike(cell: SweepCell, step: SweepCell) -> bool:
     )
 
 
+def _same_transition(step: MetricVerdict, verdict: MetricVerdict) -> bool:
+    """Whether *step* entered across exactly the change *verdict*'s did: between
+    the same two releases, measured on the same platform at each end.
+
+    An overlapping window is not enough: a pull request that landed in the part
+    only *verdict*'s covers can have caused it and not *step*. Nor is a step
+    across a geometry version switch, which the new geometry can explain alone."""
+    return not step.spans_detector_switch and (
+        step.last_accepted_run_date, step.onset_run_date,
+        step.base_platform, step.onset_run_platform,
+    ) == (
+        verdict.last_accepted_run_date, verdict.onset_run_date,
+        verdict.base_platform, verdict.onset_run_platform,
+    )
+
+
 def same_step_elsewhere(
     report: NightlyReport, verdict: MetricVerdict,
 ) -> dict[tuple[str, str, str], tuple[MetricVerdict, ...]]:
     """``scope -> its verdicts of the step`` for every other scope of
     *verdict*'s platform that took the step *verdict* confirms: in the same
-    window and metric, most of its judged configurations stepped alike
-    (:func:`_alike`). Whatever caused *verdict* can have acted in those scopes
-    too, which bounds the cause to what they have in common.
+    metric and across the same change (:func:`_same_transition`), most of its
+    judged configurations stepped alike (:func:`_alike`). Whatever caused
+    *verdict* can have acted in those scopes too, which points at what they have
+    in common.
 
     One stepped configuration among many is that configuration's own story, so
     a scope takes the step only by majority. An unreadable, unjudged or
@@ -754,8 +771,9 @@ def same_step_elsewhere(
             if cell.status != STEPPED and not cell.comparable:
                 continue
             judged += 1
-            if cell.status == STEPPED and _alike(cell, step):
-                alike.append(_step_in(other, window))
+            taken = _step_in(other, window)
+            if taken is not None and _same_transition(taken, verdict) and _alike(cell, step):
+                alike.append(taken)
         if len(alike) * 2 > judged:
             out[scope] = tuple(alike)
     return out
