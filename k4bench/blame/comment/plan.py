@@ -27,7 +27,6 @@ from k4bench.blame.evidence import (
 from k4bench.blame.models import (
     CandidatePR,
     HistoricalRef,
-    RankGroupKey,
 )
 from k4bench.blame.sweep import ScopeSweep
 from k4bench.layout import SIM
@@ -80,22 +79,29 @@ class RegressionRow:
 
 @dataclass(frozen=True)
 class ScopeStanding:
-    """This pull request against its field in one rank group, as the first pass
+    """This pull request against its field on one regression, as the first pass
     scored it there.
 
     A competitor's score is only comparable with the subject's when one ranking
     call produced both: the first pass ranks each rank group on its own, so a
     95 on one detector and a 70 on another are answers to different questions.
-    ``rival`` is the strongest *other* ranked candidate of the same group, and
-    ``unranked_rivals`` whether that group also held candidates nobody scored."""
+    ``rival`` is the strongest *other* ranked candidate of the same call, and
+    ``unranked_rivals`` whether it also held candidates nobody scored. Both are
+    the regression's own, not its rank group's: a candidate ruled out of one
+    metric can still be the likelier cause of another."""
 
     score: float
     rival: CandidatePR | None
     unranked_rivals: bool
 
     @property
+    def outranks_all(self) -> bool:
+        """Whether every other candidate was scored, and scored lower."""
+        return not self.unranked_rivals and (self.rival is None or self.score > self.rival.score)
+
+    @property
     def margin(self) -> float | None:
-        """Subject minus rival, or ``None`` when the group had no ranked rival."""
+        """Subject minus rival, or ``None`` when there is no ranked rival."""
         return None if self.rival is None else self.score - self.rival.score
 
 
@@ -138,9 +144,9 @@ class CommentPlan:
     #: ``(repo, number) -> (detector, platform, sample)`` of the sighting kept in
     #: ``others``, for rendering where that score was given.
     others_scope: dict[tuple[str, int], tuple[str, str, str]] = field(default_factory=dict)
-    #: ``rank group -> standing`` for every group whose first pass ranked this
-    #: pull request (:class:`ScopeStanding`).
-    standings: dict[RankGroupKey, ScopeStanding] = field(default_factory=dict)
+    #: One standing for every regression whose first pass ranked this pull
+    #: request (:class:`ScopeStanding`).
+    standings: list[ScopeStanding] = field(default_factory=list)
     outcomes: tuple[ScopeOutcome, ...] = ()
     #: Loaded environment changes observed within this comment's window.
     external_changes: set[ExternalChange] = field(default_factory=set)
@@ -267,3 +273,10 @@ class CommentPlan:
 
 def _row_identity(row: RegressionRow) -> tuple:
     return _verdict_identity(row.verdict)
+
+
+def _leading_standings(plan: CommentPlan) -> list[ScopeStanding]:
+    """The standings at this pull request's strongest first-pass score, which is
+    the claim the comment leads with."""
+    top = max((standing.score for standing in plan.standings), default=None)
+    return [standing for standing in plan.standings if standing.score == top]

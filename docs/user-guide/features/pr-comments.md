@@ -646,8 +646,10 @@ Two rules run through the rendering:
   cross-configuration review it quotes the per-configuration ranker and says "the
   most likely cause" only where this PR outranks every other candidate of the same
   ranking call. It says in words when the preference was thin — or ran against
-  this PR — comparing only scores that one ranking call produced: the rank group
-  behind this PR's strongest score and the strongest other candidate there.
+  this PR — comparing only scores that one ranking call produced: this PR's
+  strongest score and the strongest other candidate not ruled out of the same
+  regression. Where several regressions carry that score, the one with the
+  closest candidate decides both statements.
 - **Nobody is notified who did not need to be.** Competing candidates are named
   as inert `owner/repo#123` text, never as references GitHub would turn into a
   cross-reference on their timeline. Externally-authored prose (PR titles, both

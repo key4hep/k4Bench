@@ -15,6 +15,7 @@ from k4bench.blame.comment.markdown import (
     _pct,
 )
 from k4bench.blame.comment.plan import (
+    _leading_standings,
     CommentPlan,
     ScopeStanding,
 )
@@ -215,17 +216,13 @@ def _closest_candidate(plan: CommentPlan) -> CandidatePR | None:
 
 
 def _leading_standing(plan: CommentPlan) -> ScopeStanding | None:
-    """The rank group carrying this pull request's strongest first-pass score —
-    the claim the comment leads with — and, among equally strong groups, the one
-    where a rival came closest."""
-    if not plan.standings:
-        return None
-    return max(
-        plan.standings.values(),
-        key=lambda standing: (
-            standing.score,
-            -(standing.margin if standing.margin is not None else math.inf),
-        ),
+    """Of the regressions carrying this pull request's strongest first-pass score
+    (:func:`~k4bench.blame.comment.plan._leading_standings`), the one where a
+    rival came closest."""
+    return min(
+        _leading_standings(plan),
+        key=lambda standing: standing.margin if standing.margin is not None else math.inf,
+        default=None,
     )
 
 
@@ -248,9 +245,9 @@ def _crowded_note(plan: CommentPlan) -> str | None:
     made — not down beside the competing field, where a reader has already
     finished reading the accusation.
 
-    Both scores come from one ranking call: the rank group behind this pull
+    Both scores come from one ranking call: the regression behind this pull
     request's strongest score (:func:`_leading_standing`) and the strongest
-    other candidate *that* call scored. A competitor's score from another
+    other candidate *that* call scored for it. A competitor's score from another
     detector answers a different question — which change explains that
     detector's regressions — and says nothing about the preference here."""
     standing = _leading_standing(plan)
