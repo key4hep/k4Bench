@@ -758,15 +758,19 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
 
 def further_move_phrase(history: MetricHistory) -> str:
     """What a ``"moved_further"`` :attr:`MetricHistory.persistence` says, with
-    the onset's level and the latest one."""
-    latest = next(
-        p.value for p in reversed(history.after_onset) if p.judged and p.value is not None
-    )
-    moves = [history.pct_of_baseline(v) for v in (history.onset_point.value, latest)]
+    the onset's level, the furthest later one and the latest, which need not be
+    beyond the onset."""
+    onset = history.onset_point.value
+    later = [p.value for p in history.after_onset if p.judged and p.value is not None]
+    furthest = max(later) if onset > history.baseline_median else min(later)
+    moves = [history.pct_of_baseline(v) for v in (onset, furthest, later[-1])]
     phrase = "later releases moved further the same way"
     if None in moves:
         return phrase
-    return f"{phrase} (onset {pct_phrase(moves[0])}, latest {pct_phrase(moves[1])})"
+    return (
+        f"{phrase} (onset {pct_phrase(moves[0])}, "
+        f"furthest {pct_phrase(moves[1])}, latest {pct_phrase(moves[2])})"
+    )
 
 
 def host_sentences(history: MetricHistory | None) -> list[str]:

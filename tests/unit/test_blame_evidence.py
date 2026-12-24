@@ -123,7 +123,7 @@ def test_a_level_that_moved_further_the_same_way_says_nothing_about_the_step(sig
         _point("2026-07-22", 100.0 + sign * 16, severity="CONFIRMED"),
     ], median=100.0)
     assert history.persistence == "moved_further"
-    levels = f"(onset {sign * 10:+.1f}%, latest {sign * 16:+.1f}%)"
+    levels = f"(onset {sign * 10:+.1f}%, furthest {sign * 16:+.1f}%, latest {sign * 16:+.1f}%)"
     phrase = f"later releases moved further the same way {levels}"
     block = "\n".join(history_block(history))
     summary = "\n".join(history_summary(history, "mean_time_s"))
@@ -147,6 +147,14 @@ def test_noise_beyond_the_onset_level_is_never_called_persisted(onset, later):
         *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate(later)),
     ], median=100.0)
     assert history.persistence == "moved_further"
+
+
+def test_a_further_move_names_its_furthest_level_when_the_latest_swung_back():
+    history = _history([
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate((131.0, 128.0, 85.0))),
+    ], median=100.0)
+    assert "(onset +10.0%, furthest +31.0%, latest -15.0%)" in history_clause(history)
 
 
 def test_a_further_move_from_a_zero_baseline_is_stated_without_percentages():
