@@ -314,6 +314,12 @@ def test_a_failed_second_read_keeps_the_linked_run_rather_than_refusing_it():
     assert "Could not list the runs of" in at.warning[0].value
 
 
+def test_a_link_that_names_no_run_does_not_read_the_store_again():
+    at = _run_pick({"detector": "CLD_o2_v09", "stack": NEW, "run": "last-tuesday"})
+    assert at.session_state["picked"] is None
+    assert "read_again" not in at.session_state
+
+
 def test_a_link_to_a_release_published_since_the_scan_was_cached_opens_it():
     newer = "key4hep-2026-10-12"
     at = _run_pick(

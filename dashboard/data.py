@@ -82,7 +82,9 @@ def _keyed_on(artifacts: Artifacts) -> dict:
     return {str: key}
 
 
-@st.cache_data(show_spinner="Loading benchmark results...", hash_funcs=_keyed_on(RESULTS))
+@st.cache_data(
+    show_spinner="Loading benchmark results...", max_entries=16, hash_funcs=_keyed_on(RESULTS),
+)
 def cached_load_results(data_dir: str) -> pd.DataFrame | None:
     try:
         df = load_results(data_dir)
@@ -95,7 +97,9 @@ def cached_load_results(data_dir: str) -> pd.DataFrame | None:
         return None
 
 
-@st.cache_data(show_spinner="Loading event timing...", hash_funcs=_keyed_on(EVENTS))
+@st.cache_data(
+    show_spinner="Loading event timing...", max_entries=16, hash_funcs=_keyed_on(EVENTS),
+)
 def cached_load_event_timing(data_dir: str) -> dict | None:
     try:
         d = load_event_timing(data_dir)
@@ -108,7 +112,9 @@ def cached_load_event_timing(data_dir: str) -> dict | None:
         return None
 
 
-@st.cache_data(show_spinner="Loading region timing...", hash_funcs=_keyed_on(REGIONS))
+@st.cache_data(
+    show_spinner="Loading region timing...", max_entries=16, hash_funcs=_keyed_on(REGIONS),
+)
 def cached_load_region_timing(data_dir: str) -> dict | None:
     try:
         d = load_region_timing(data_dir)
@@ -211,15 +217,22 @@ def run_metadata(run_dir: str) -> dict:
 # The trend loaders below are thin ``@st.cache_data`` shims over the pure
 # builders in ``k4bench.analysis.trend`` (shared with the nightly regression
 # report, which must run without Streamlit). See that module for behaviour docs.
+# An entry holds one window of one run group. A page draws one window at a time
+# and a chat table joins up to eight, so the bound evicts older windows, not
+# those a rerun still draws.
 
-@st.cache_data(show_spinner="Loading trend data...", ttl=3600, hash_funcs=_keyed_on(RESULTS))
+@st.cache_data(
+    show_spinner="Loading trend data...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(RESULTS),
+)
 def cached_load_trend_results(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_results_trend` for the Trends tab."""
     return _trend.build_results_trend(run_dirs)
 
 
 @st.cache_data(
-    show_spinner="Loading region timing trends...", ttl=3600, hash_funcs=_keyed_on(REGIONS),
+    show_spinner="Loading region timing trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(REGIONS),
 )
 def cached_load_trend_region_timing(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_region_timing_trend`."""
@@ -227,7 +240,8 @@ def cached_load_trend_region_timing(run_dirs: tuple[str, ...]) -> pd.DataFrame |
 
 
 @st.cache_data(
-    show_spinner="Loading job phase trends...", ttl=3600, hash_funcs=_keyed_on(COMPONENTS),
+    show_spinner="Loading job phase trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(COMPONENTS),
 )
 def cached_load_trend_phases(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_phase_trend`."""
@@ -235,7 +249,7 @@ def cached_load_trend_phases(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
 
 
 @st.cache_data(
-    show_spinner="Loading algorithm timing trends...", ttl=3600,
+    show_spinner="Loading algorithm timing trends...", ttl=3600, max_entries=16,
     hash_funcs=_keyed_on(COMPONENTS),
 )
 def cached_load_trend_algorithm_timing(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
@@ -244,7 +258,8 @@ def cached_load_trend_algorithm_timing(run_dirs: tuple[str, ...]) -> pd.DataFram
 
 
 @st.cache_data(
-    show_spinner="Loading component history...", ttl=3600, hash_funcs=_keyed_on(COMPONENTS),
+    show_spinner="Loading component history...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(COMPONENTS),
 )
 def cached_load_trend_component_summary(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_component_summary_trend`."""
@@ -252,21 +267,26 @@ def cached_load_trend_component_summary(run_dirs: tuple[str, ...]) -> pd.DataFra
 
 
 @st.cache_data(
-    show_spinner="Loading component costs...", ttl=3600, hash_funcs=_keyed_on(COMPONENTS),
+    show_spinner="Loading component costs...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(COMPONENTS),
 )
 def cached_load_trend_component_cost(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_component_cost_trend`."""
     return _trend.build_component_cost_trend(run_dirs)
 
 
-@st.cache_data(show_spinner="Loading heap trends...", ttl=3600, hash_funcs=_keyed_on(HEAP))
+@st.cache_data(
+    show_spinner="Loading heap trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(HEAP),
+)
 def cached_load_trend_heap(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_heap_trend`."""
     return _trend.build_heap_trend(run_dirs)
 
 
 @st.cache_data(
-    show_spinner="Loading event size trends...", ttl=3600, hash_funcs=_keyed_on(EVENT_SIZE),
+    show_spinner="Loading event size trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(EVENT_SIZE),
 )
 def cached_load_trend_event_size(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_event_size_trend`."""
@@ -274,7 +294,8 @@ def cached_load_trend_event_size(run_dirs: tuple[str, ...]) -> pd.DataFrame | No
 
 
 @st.cache_data(
-    show_spinner="Loading event size trends...", ttl=3600, hash_funcs=_keyed_on(EVENT_SIZE),
+    show_spinner="Loading event size trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(EVENT_SIZE),
 )
 def cached_load_trend_event_size_metrics(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_event_size_metrics_trend`."""
@@ -282,7 +303,8 @@ def cached_load_trend_event_size_metrics(run_dirs: tuple[str, ...]) -> pd.DataFr
 
 
 @st.cache_data(
-    show_spinner="Loading event timing trends...", ttl=3600, hash_funcs=_keyed_on(EVENTS),
+    show_spinner="Loading event timing trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(EVENTS),
 )
 def cached_load_trend_event_timing(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_event_timing_trend`."""
@@ -290,7 +312,8 @@ def cached_load_trend_event_timing(run_dirs: tuple[str, ...]) -> pd.DataFrame | 
 
 
 @st.cache_data(
-    show_spinner="Loading machine info trends...", ttl=3600, hash_funcs=_keyed_on(MACHINE),
+    show_spinner="Loading machine info trends...", ttl=3600, max_entries=16,
+    hash_funcs=_keyed_on(MACHINE),
 )
 def cached_load_trend_machine_info(run_dirs: tuple[str, ...]) -> pd.DataFrame | None:
     """Cached :func:`k4bench.analysis.trend.build_machine_info_trend`."""

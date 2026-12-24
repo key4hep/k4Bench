@@ -381,7 +381,7 @@ def _pick_run_date(
             and unchecked == (*parent, st.session_state.get(key))
         ):
             linked = unchecked[-1]
-        if linked and linked not in runs and (not runs or linked > runs[0]):
+        if is_run_id(linked) and linked not in runs and (not runs or linked > runs[0]):
             # Newer than anything the cached listing holds: perhaps published
             # since it was read, so the store is asked again before the link
             # is refused.
