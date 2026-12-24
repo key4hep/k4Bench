@@ -1232,7 +1232,8 @@ every benchmark-config label, e.g. a removal sweep's `baseline` vs.
 `no_<detector>` — sharing that group and window shares one ranking,
 applied to all of them). A *different* detector or sample sharing the same
 release dates never shares a ranking. `commits_unavailable` marks a repo whose
-range could not be enumerated at all; `truncated` marks a candidate list known
+range could not be enumerated at all, or was not because the build had no
+GitHub access; `truncated` marks a candidate list known
 to be incomplete (compare/PR caps, or a PR that failed to fetch) — a regression
 touching either is left **unranked**, since "most likely" over a partial
 candidate set would overclaim. `ruled_out_by`, present only when it applies,

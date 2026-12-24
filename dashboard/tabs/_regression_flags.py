@@ -24,7 +24,7 @@ import streamlit as st
 from k4bench.blame.models import (
     LIKELY_EXTERNAL,
     RANKING_DISCLOSURE,
-    BlameReport,
+    BlameEntry,
     CandidatePR,
     WindowBlame,
 )
@@ -508,10 +508,10 @@ def candidate_table(candidates: list[CandidatePR], ruled_out: _RuledOut | None =
 
 
 def render_candidate_ranking(
-    verdict: MetricVerdict, blame: BlameReport | None, *,
+    verdict: MetricVerdict, entry: BlameEntry | None, *,
     show_empty: bool = False, window: WindowBlame | None = None,
 ) -> bool:
-    """Render the stored AI ranking for *verdict*, when one exists.
+    """Render the stored AI ranking *entry* holds for *verdict*, when one exists.
 
     *window* is given where *verdict* stands for every regression of its change
     window: what is said of the cause then has to hold for all of them. Without
@@ -522,7 +522,6 @@ def render_candidate_ranking(
     With *show_empty*, both callers also get the same explicit missing-ranking
     state. Returns whether a ranking was rendered.
     """
-    entry = blame.entry_for(verdict) if blame is not None else None
     if window is None:
         window = WindowBlame(((verdict, entry),))
     if window.likely_external:

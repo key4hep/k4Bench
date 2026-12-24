@@ -959,6 +959,67 @@ def test_a_metric_attributed_on_another_night_still_counts_for_its_window():
     assert external
 
 
+def test_a_card_shows_the_ranking_its_label_was_read_from():
+    # Tonight has no sidecar: the metric's attribution is on the night that
+    # first confirmed it, whose report is not among the loaded ones.
+    from k4bench.blame.models import CandidatePR
+
+    first = "2026-07-06"
+    verdict = dataclasses.replace(_windowed_confirmed(), first_confirmed_run_id=first)
+    raw = _blame_json([CandidatePR(
+        repo="key4hep/k4geo", number=700, title="Overlinking", author="a", url="u",
+        score=85.0, description="fits", ranked=True,
+    )])
+    (entry,) = raw["entries"]
+    entry["assessment"] = {"verdict": "real_change", "reason": "held"}
+    entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                  "after": "559b66d6", "kind": "pin"}]
+    entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    at = _run(_report([_group(verdicts=[verdict])]), blame_map={first: raw})
+    captions = [c.value for c in at.caption]
+    assert any("Likely external" in c for c in captions)
+    assert "Recorded external changes: ROOT 6.42.00 → 559b66d6" in captions
+    assert not any("No AI PR ranking is stored" in c for c in captions)
+    (table,) = [d.value for d in at.dataframe if "Pull request" in d.value.columns]
+    assert table["Why"][0].startswith("Ruled out (scored 85%): SiD")
+
+
+def test_a_window_keeps_the_ranking_of_the_night_that_recorded_it_first(monkeypatch):
+    from dashboard.tabs.reports import regressions
+    from k4bench.blame.models import BlameReport, CandidatePR
+    from k4bench.regression.render import from_json
+
+    def ranking(number, metric):
+        raw = _blame_json([CandidatePR(
+            repo="key4hep/k4geo", number=number, title="t", author="a", url="u",
+            score=60.0, description="fits", ranked=True,
+        )])
+        raw["entries"][0]["metric"] = metric
+        return BlameReport.from_json(raw)
+
+    first, later = "2026-07-06", NIGHT
+    wall = dataclasses.replace(_windowed_confirmed(), first_confirmed_run_id=first)
+    # The larger step, confirmed and ranked on the later night only.
+    memory = dataclasses.replace(
+        wall, metric="peak_vmem_mb", metric_family="memory", pct_change=0.9,
+        first_confirmed_run_id=later,
+    )
+    sidecars = {first: ranking(1, wall.metric), later: ranking(2, memory.metric)}
+    monkeypatch.setattr(
+        regressions, "_blame_for_night", lambda _url, _suite, night: sidecars.get(night),
+    )
+    groups = {first: _group(verdicts=[wall]), later: _group(verdicts=[wall, memory])}
+    group = groups[later]
+    (attribution,) = regressions._window_attributions(
+        {night: from_json(_report([g])) for night, g in groups.items()},
+        group.detector, group.platform, group.sample, group.k4h_release, group, "", "sim",
+    )
+    assert attribution.verdicts[0].metric == "peak_vmem_mb"
+    assert attribution.verdict.metric == wall.metric
+    assert [c.number for c in attribution.entry.candidates] == [1]
+    assert all(entry is not None for _v, entry in attribution.window.regressions)
+
+
 def test_a_ruled_out_candidate_shows_why_and_no_likelihood(monkeypatch):
     import pandas as pd
 
@@ -1505,13 +1566,12 @@ def test_a_likely_external_step_says_so_above_the_recorded_changes(monkeypatch):
         assessment=StepAssessment("real_change", "every detector dropped"),
         external_changes=(ExternalChange("s", "ROOT", "6.42.00", "559b66d6", "pin"),),
     )
-    blame = SimpleNamespace(entry_for=lambda verdict: entry)
-    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=False), blame)
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=False), entry)
     assert "Likely external" in captions[0]
     assert captions[1] == "Recorded external changes: ROOT 6.42.00 → 559b66d6"
     # A replaced geometry version explains the step better than ROOT does.
     captions.clear()
-    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=True), blame)
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=True), entry)
     assert not any("Likely external" in c for c in captions)
 
 

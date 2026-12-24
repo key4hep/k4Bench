@@ -25,7 +25,12 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from k4bench.blame.models import BlameReport, BlameSchemaError, sidecar_nights
+from k4bench.blame.models import (
+    BlameEntry,
+    BlameReport,
+    BlameSchemaError,
+    sidecar_nights,
+)
 from k4bench.provenance.diff import (
     ADDED, CHANGED, REMOVED, diff_packages, unchanged_packages, diff_stacks, hash_only_rebuilds,
     git_comparable_pair, measured_stacks_comparable,
@@ -718,7 +723,7 @@ def _render_regressions_in_range(
         head_release=head_release,
     )
     render_candidate_ranking(
-        selected, _blame_for_verdict(data_url, suite, selected), show_empty=True,
+        selected, _blame_entry_for(data_url, suite, selected), show_empty=True,
     )
     return show_all
 
@@ -754,10 +759,10 @@ def _render_focus_action(
     )
 
 
-def _blame_for_verdict(
+def _blame_entry_for(
     data_url: str, suite: str, verdict: MetricVerdict,
-) -> BlameReport | None:
-    """Load the sidecar that ranked *verdict*, if one is still available.
+) -> BlameEntry | None:
+    """The stored attribution of *verdict*, if one is still available.
 
     ``first_confirmed_run_id`` is the canonical report night for a repeated
     release-level confirmation. Legacy reports lack it, so their own run night
@@ -772,8 +777,8 @@ def _blame_for_verdict(
             blame = BlameReport.from_json(raw)
         except BlameSchemaError:
             continue
-        if blame.entry_for(verdict) is not None:
-            return blame
+        if (entry := blame.entry_for(verdict)) is not None:
+            return entry
     return None
 
 

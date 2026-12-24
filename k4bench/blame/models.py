@@ -26,10 +26,13 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from k4bench.blame.evidence import ExternalChange
 from k4bench.provenance.diff import CHANGED
+
+if TYPE_CHECKING:
+    from k4bench.regression.models import MetricVerdict
 
 
 #: The mandatory qualifier on every rendered ranking — a lead to verify, never
@@ -180,7 +183,7 @@ class RepoBlame:
     it just has no ``candidates``. ``commits_unavailable`` marks a range whose
     PRs could not be enumerated at all — a compare that 404'd (``develop``
     force-pushed, base commit gone; both SHAs are still shown), a rate-limited
-    or errored resolution; ``truncated`` marks candidate discovery or its
+    or errored resolution, a build without GitHub access; ``truncated`` marks candidate discovery or its
     evidence as known to be incomplete — the range passed GitHub's 250-commit
     compare cap or a local resolution bound, a discovered PR failed to fetch,
     or GitHub did not return every changed path for a PR. Either flag means the
@@ -670,7 +673,7 @@ class WindowBlame:
     its entry, or ``None`` when nothing attributed it: an unattributed one leaves
     the window's cause open."""
 
-    regressions: tuple[tuple[Any, BlameEntry | None], ...]
+    regressions: tuple[tuple[MetricVerdict, BlameEntry | None], ...]
 
     @property
     def likely_external(self) -> bool:
