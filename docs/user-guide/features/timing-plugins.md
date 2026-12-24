@@ -149,9 +149,9 @@ The plugin records the same time under two complementary charging schemes:
 
 `by_birth`
 :   Time charged to the detector where the track was **created**. Secondaries
-    inherit their parent's birth detector, so shower secondaries born inside
-    `ECalBarrel` are attributed to `ECalBarrel` even as they cross into
-    neighbours. Primaries born in vacuum (e.g. the interaction point) fall into
+    count as born where the step that made them took place, not where their
+    parent was born or ended: shower secondaries born inside `ECalBarrel` are
+    attributed to `ECalBarrel` even as they cross into neighbours. Primaries born in vacuum (e.g. the interaction point) fall into
     `unattributed`.
 
 The gap between the two is informative: it separates a detector's *intrinsic*
@@ -163,8 +163,11 @@ beampipe) are bucketed as `unattributed`.
 
 On x86_64 the plugin uses `rdtscp` (built with `-DK4BENCH_X86_64=1`, set in
 `CMakeLists.txt`); elsewhere it falls back to `steady_clock`. It measures and
-reports its own per-step timer overhead (`per_step_timer_overhead_ns`) so you
-can judge how much of the attribution is measurement cost.
+reports its own per-step timer overhead (`per_step_timer_overhead_ns`).
+
+The timer is stopped while the plugin works out which detector to charge, so
+that cost is in `event_unaccounted_seconds` and in no detector's time. The first
+step of each event is not timed.
 
 ### Output → `<label>_regions.json`
 A richer schema (`schema_version: 1`) with per-event arrays

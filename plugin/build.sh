@@ -56,7 +56,7 @@ if [ "${TARGET}" != auditor ]; then
   LIB_EVENT="$(installed 'lib*/libk4BenchTimingAction.so')"
   LIB_REGION="$(installed 'lib*/libk4BenchRegionTimingAction.so')"
   needs_build "${LIB_EVENT}" "${SCRIPT_DIR}/k4BenchTimingAction.cpp" "${PROC_STATS}" "${SCRIPT_DIR}/CMakeLists.txt" && STALE_DDG4=true
-  needs_build "${LIB_REGION}" "${SCRIPT_DIR}/k4BenchRegionTimingAction.cpp" "${SCRIPT_DIR}/CMakeLists.txt" && STALE_DDG4=true
+  needs_build "${LIB_REGION}" "${SCRIPT_DIR}/k4BenchRegionTimingAction.cpp" "${SCRIPT_DIR}/k4BenchStepLedger.h" "${SCRIPT_DIR}/CMakeLists.txt" && STALE_DDG4=true
 fi
 
 # Every Gaudi environment puts gaudirun.py on PATH; GAUDI_PLUGIN_PATH is set by

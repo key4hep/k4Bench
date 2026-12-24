@@ -13,13 +13,9 @@
 //
 //   - "at_location": time charged to the detector the step is currently in.
 //   - "by_birth":    time charged to the detector in which the track was
-//                    created. Secondaries inherit their parent step's
-//                    resolved detector (stamped by the stepping action
-//                    before track-begin fires), so e.g. shower secondaries
-//                    born deep inside ECalBarrel are correctly attributed
-//                    to ECalBarrel rather than falling through to
-//                    "unattributed" because their birth LV is a sub-volume.
-//                    Primaries born in vacuum (e.g., the IP) attribute to
+//                    created, resolved from the placement the track starts
+//                    in when Geant4 begins tracking it. Primaries born in
+//                    vacuum (e.g., the IP) attribute to
 //                    "unattributed" since they truly are not inside any
 //                    subdetector at creation.
 //
@@ -47,9 +43,9 @@
 // - Uses __rdtscp where available (x86_64 Linux), falling back to
 //   std::chrono::steady_clock otherwise.
 // - TSC frequency is calibrated against steady_clock at first event begin.
-// - LogicalVolume -> detector-name lookups are cached in an unordered_map
-//   so each LV is walked at most once per process. After warmup the hot
-//   path is one map lookup + two timer reads + two map increments.
+// - A step costs two timer reads, a walk up its placement hierarchy and a
+//   few map lookups. The clock is stopped meanwhile (k4BenchStepLedger.h),
+//   so that work is in the event's unaccounted time, not in a detector's.
 //
 // Multithreading:
 // - This plugin assumes single-threaded simulation. At first event begin
@@ -62,7 +58,7 @@
 #include <DDG4/Geant4TrackingAction.h>
 #include <DDG4/Geant4EventAction.h>
 #include <DDG4/Geant4Context.h>
-#include <DDG4/Geant4Kernel.h>
+#include <DDG4/Geant4Mapping.h>
 #include <DD4hep/Detector.h>
 #include <DD4hep/DetElement.h>
 #include <DD4hep/Volumes.h>
@@ -75,10 +71,11 @@
 #include <G4Track.hh>
 #include <G4Event.hh>
 #include <G4LogicalVolume.hh>
-#include <G4LogicalVolumeStore.hh>
 #include <G4VPhysicalVolume.hh>
 #include <G4TouchableHandle.hh>
 #include <G4Threading.hh>
+
+#include "k4BenchStepLedger.h"
 
 #include <algorithm>
 #include <chrono>
@@ -87,6 +84,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -329,12 +327,9 @@ namespace dd4hep
               else if (lostToOther > 0)
               {
                 // All resolvable daughters were already claimed by other
-                // top-level detectors. This means two DetElements share
-                // the same physical volumes -- legitimate in DD4hep when
-                // a hardware element has multiple roles (e.g., a tube
-                // that is both compensating solenoid coil and screening
-                // solenoid mechanical structure). The per-LV warnings
-                // above already explained where the time went.
+                // top-level detectors: two DetElements place the same
+                // volumes. The per-LV warnings above already explained
+                // where the time went.
                 printout(
                     INFO,
                     "k4BenchRegionTimingAction",
@@ -373,7 +368,7 @@ namespace dd4hep
 
           // Regular solid volume: index it directly.
           const std::string volName = vol.name();
-          const G4LogicalVolume *lv = findG4LogicalVolumeByName(volName);
+          const G4LogicalVolume *lv = g4LogicalVolume(vol);
           if (lv == nullptr)
           {
             printout(
@@ -459,17 +454,15 @@ namespace dd4hep
           }
           // Concrete volume: find its G4LV and register it.
           const std::string daughterName = daughterTVol->GetName();
-          const G4LogicalVolume *lv = findG4LogicalVolumeByName(daughterName);
+          const G4LogicalVolume *lv = g4LogicalVolume(daughter);
           if (lv == nullptr)
           {
-            // Some daughters may have name decorations (replicas, etc.).
-            // Skip silently; the assembly-level warning will fire only
-            // if NOTHING is indexed.
+            // Not converted to Geant4 (a vetoed volume). Skip silently; the
+            // assembly-level warning will fire only if NOTHING is indexed.
             continue;
           }
           // First registration wins. If an LV is somehow reachable from
-          // two top-level detectors (e.g., two DetElements sharing the
-          // same physical tube), the first one named owns it. We log
+          // two top-level detectors, the first one named owns it. We log
           // the collision exactly once per (LV, losing_detector) pair
           // so duplicate placements within one assembly don't spam.
           auto existing = topLogVols.find(lv);
@@ -562,24 +555,14 @@ namespace dd4hep
       }
 
     private:
-      // Look up a G4LogicalVolume by name from the global LV store. Slow
-      // (linear scan), called only once per top-level detector at init.
-      static const G4LogicalVolume *findG4LogicalVolumeByName(
-          const std::string &name)
+      // The G4LogicalVolume DDG4 made from a DD4hep volume, or nullptr. Not
+      // looked up by name: names are not unique (both sides of a beam pipe
+      // element, or the endcaps of several detectors, may share one).
+      static const G4LogicalVolume *g4LogicalVolume(const Volume &volume)
       {
-        const G4LogicalVolumeStore *store = G4LogicalVolumeStore::GetInstance();
-        if (store == nullptr)
-        {
-          return nullptr;
-        }
-        for (const G4LogicalVolume *lv : *store)
-        {
-          if (lv != nullptr && lv->GetName() == name)
-          {
-            return lv;
-          }
-        }
-        return nullptr;
+        const auto &volumes = Geant4Mapping::instance().data().g4Volumes;
+        const auto it = volumes.find(volume);
+        return it == volumes.end() ? nullptr : it->second;
       }
     };
 
@@ -595,36 +578,11 @@ namespace dd4hep
     {
       TscTimer timer;
       DetectorVolumeIndex detIndex;
-      bool calibrated{false};
+      std::once_flag initialised;
       bool enabled{true};
 
-      // Track ID -> birth detector name. Cleared at event begin.
-      std::unordered_map<int, std::string> birthDetector;
-
-      // Track ID -> last resolved detector for the most recent step of
-      // that track. Maintained by the stepping action. The tracking
-      // action's begin() reads parent[trackID].parentID to look up
-      // lastStepLocation[parentID] and inherit it as the secondary's
-      // birth detector. This is how shower secondaries born in deep
-      // sub-volumes correctly inherit their parent step's resolved
-      // top-level detector (e.g., a Compton electron born deep inside
-      // ECalBarrel layers is attributed to ECalBarrel, not to the
-      // layer's anonymous sub-volume).
-      //
-      // Entries persist for the entire event (cleared at event begin)
-      // because Geant4 processes tracks depth-first: a parent finishes
-      // tracking before its sibling secondaries pop from the stack, so
-      // we must keep the parent's last location reachable even after
-      // the parent has terminated.
-      std::unordered_map<int, std::string> lastStepLocation;
-
-      // Per-event accumulators.
-      std::map<std::string, std::uint64_t> atLocationTicks;
-      std::map<std::string, std::uint64_t> byBirthTicks;
-      std::map<std::string, std::uint64_t> intervalCounts;
-
-      // Diagnostic counter for tracking-action / stepping-action ordering.
-      std::uint64_t birthFallbackCount{0};
+      // The current event's time per detector.
+      k4bench::StepLedger ledger;
 
       // Per-event history.
       std::vector<int> eventNumbers;
@@ -648,12 +606,13 @@ namespace dd4hep
 
       void initOnFirstEvent()
       {
-        if (calibrated)
-        {
-          return;
-        }
-        calibrated = true;
+        // Returns only once the initialisation is over, so no thread sees
+        // "enabled" before the multithreading check below has set it.
+        std::call_once(initialised, [this] { init(); });
+      }
 
+      void init()
+      {
         if (G4Threading::IsMultithreadedApplication())
         {
           enabled = false;
@@ -722,50 +681,27 @@ namespace dd4hep
       return index.resolveByTouchable(lv, touch);
     }
 
-    // Resolve a track's birth detector. We can't ask a touchable here
-    // because the track only stores its production-vertex LogicalVolume
-    // (GetLogicalVolumeAtVertex), not the placement hierarchy. We fall
-    // back to a direct LV cache check; if it's a known top-level detector
-    // we return that, else "unattributed". For showers this is usually
-    // correct because secondaries are born inside the same LV as their
-    // parent's step, which has already been resolved.
-    static inline const std::string &trackBirthDetectorName(
+    // Resolve the detector a track starts in. Geant4 sets the track's touchable
+    // before the tracking action's begin(), by locating its position when the
+    // process that created it set none. A track starting outside the world has
+    // no volume.
+    static inline const std::string &trackStartDetectorName(
         const G4Track *track,
         DetectorVolumeIndex &index)
     {
-      if (track == nullptr)
+      const G4VPhysicalVolume *phys = track->GetVolume();
+      if (phys == nullptr)
       {
         return kUnattributed;
       }
-      const G4LogicalVolume *lv = track->GetLogicalVolumeAtVertex();
-      if (lv == nullptr)
-      {
-        return kUnattributed;
-      }
-      auto it = index.lvToDetector.find(lv);
-      if (it != index.lvToDetector.end())
-      {
-        return it->second;
-      }
-      // Not yet cached. We don't have a touchable here; the best we can
-      // do is check direct top-level membership.
-      auto top = index.topLogVols.find(lv);
-      if (top != index.topLogVols.end())
-      {
-        index.lvToDetector[lv] = top->second;
-        return index.lvToDetector[lv];
-      }
-      // Don't pollute the cache with an "unattributed" verdict for this
-      // LV based on incomplete info; the stepping action will likely
-      // visit it with a touchable soon and resolve it properly.
-      return kUnattributed;
+      return index.resolveByTouchable(phys->GetLogicalVolume(), track->GetTouchable());
     }
 
     // -----------------------------------------------------------------------
     // k4BenchRegionTrackingAction
     //
-    // Records the birth detector of every track at creation time so the
-    // stepping action can charge time to the originating detector.
+    // Records the detector every track starts in, so the stepping action can
+    // charge its steps there.
     // -----------------------------------------------------------------------
 
     class k4BenchRegionTrackingAction : public Geant4TrackingAction
@@ -788,47 +724,7 @@ namespace dd4hep
           return;
         }
 
-        const int parentID = track->GetParentID();
-        if (parentID > 0)
-        {
-          // Secondary track: inherit the parent's last-known step
-          // location. The parent step that produced this secondary has
-          // already published its resolved detector to
-          // lastStepLocation[parentID], so we just read it back.
-          // This works regardless of how deeply nested the birth
-          // sub-volume is, because the parent step had a touchable and
-          // walked the placement hierarchy.
-          auto it = state.lastStepLocation.find(parentID);
-          if (it != state.lastStepLocation.end())
-          {
-            state.birthDetector[track->GetTrackID()] = it->second;
-            return;
-          }
-          // Parent's entry missing -- shouldn't happen given Geant4
-          // ordering, but fall through to LV lookup just in case.
-        }
-
-        // Primary track (parentID == 0) or orphaned secondary: fall
-        // back to LV-based attribution. For primaries born in vacuum
-        // at the IP this correctly returns "unattributed".
-        state.birthDetector[track->GetTrackID()] =
-            trackBirthDetectorName(track, state.detIndex);
-      }
-
-      void end(const G4Track *track) override
-      {
-        auto &state = RegionTimingState::instance();
-        if (!state.enabled || track == nullptr)
-        {
-          return;
-        }
-        const int trackID = track->GetTrackID();
-        state.birthDetector.erase(trackID);
-        // Do NOT erase lastStepLocation: a parent track finishes
-        // tracking before its secondaries are popped from the stack
-        // (Geant4 processes tracks depth-first within a parent's
-        // lifetime, but siblings wait on the stack until their turn).
-        // The map is cleared at event begin, which bounds its size.
+        state.ledger.track_started(track->GetTrackID(), trackStartDetectorName(track, state.detIndex));
       }
     };
 
@@ -838,18 +734,11 @@ namespace dd4hep
     // -----------------------------------------------------------------------
     // k4BenchRegionTimingAction
     //
-    // The stepping action. Hot path: two timer reads, one cache lookup,
-    // two map increments, one counter increment.
+    // The stepping action: charges the step just finished.
     // -----------------------------------------------------------------------
 
     class k4BenchRegionTimingAction : public Geant4SteppingAction
     {
-    private:
-      std::uint64_t m_lastTick{0};
-      bool m_haveLastTick{false};
-      std::string m_lastAtLocation;
-      std::string m_lastByBirth;
-
     public:
       k4BenchRegionTimingAction(
           Geant4Context *ctx,
@@ -882,76 +771,19 @@ namespace dd4hep
         finalizeAndWrite();
       }
 
-      void resetStepState()
-      {
-        m_haveLastTick = false;
-        m_lastAtLocation.clear();
-        m_lastByBirth.clear();
-      }
-
       void operator()(const G4Step *step, G4SteppingManager * /*mgr*/) override
       {
         auto &state = RegionTimingState::instance();
-        if (!state.enabled)
+        if (!state.enabled || step == nullptr)
         {
           return;
         }
 
         const std::uint64_t nowTick = state.timer.now();
 
-        if (m_haveLastTick)
-        {
-          // Guard against non-monotonic ticks. With __rdtscp this is rare
-          // but possible across core migrations or clock resync events.
-          // Without the guard, unsigned subtraction would produce a huge
-          // bogus delta that corrupts all timing for the event.
-          std::uint64_t delta = 0;
-          if (nowTick >= m_lastTick)
-          {
-            delta = nowTick - m_lastTick;
-          }
-          state.atLocationTicks[m_lastAtLocation] += delta;
-          state.byBirthTicks[m_lastByBirth] += delta;
-          state.intervalCounts[m_lastAtLocation] += 1;
-        }
-
-        // Update attribution for the next interval.
-        m_lastAtLocation = stepDetectorName(step, state.detIndex);
-
-        const G4Track *track = step ? step->GetTrack() : nullptr;
-        if (track != nullptr)
-        {
-          const int trackID = track->GetTrackID();
-
-          // Publish the current track's location so any secondaries
-          // produced by this step (whose begin() fires after we return)
-          // can inherit it via parent-ID lookup.
-          state.lastStepLocation[trackID] = m_lastAtLocation;
-
-          auto it = state.birthDetector.find(trackID);
-          if (it != state.birthDetector.end())
-          {
-            m_lastByBirth = it->second;
-          }
-          else
-          {
-            // Tracking action did not stamp this track. Stamp it now
-            // using the current step's location as a best-effort
-            // approximation (the track is, after all, currently here)
-            // and bump the diagnostic counter.
-            const std::string &birth = m_lastAtLocation;
-            state.birthDetector[trackID] = birth;
-            m_lastByBirth = birth;
-            state.birthFallbackCount += 1;
-          }
-        }
-        else
-        {
-          m_lastByBirth = m_lastAtLocation;
-        }
-
-        m_lastTick = nowTick;
-        m_haveLastTick = true;
+        state.ledger.step_done(
+            step->GetTrack()->GetTrackID(), stepDetectorName(step, state.detIndex), nowTick);
+        state.ledger.resume(state.timer.now());
       }
     };
 
@@ -964,7 +796,6 @@ namespace dd4hep
     private:
       using Clock = std::chrono::steady_clock;
       Clock::time_point m_eventWallStart;
-      std::uint64_t m_eventBeginFallbackBaseline{0};
 
     public:
       k4BenchRegionEventAction(
@@ -979,7 +810,7 @@ namespace dd4hep
         finalizeAndWrite();
       }
 
-      void begin(const G4Event *event) override
+      void begin(const G4Event * /*event*/) override
       {
         auto &state = RegionTimingState::instance();
 
@@ -990,27 +821,11 @@ namespace dd4hep
           return;
         }
 
-        state.atLocationTicks.clear();
-        state.byBirthTicks.clear();
-        state.intervalCounts.clear();
-        state.birthDetector.clear();
-        state.lastStepLocation.clear();
-
-        m_eventBeginFallbackBaseline = state.birthFallbackCount;
-
-        state.eventNumbers.push_back(event ? event->GetEventID() : -1);
-
+        state.ledger.begin_event();
         m_eventWallStart = Clock::now();
-
-        Geant4Action *act = context()->kernel().steppingAction().get(
-            "k4BenchRegionTimingAction");
-        if (auto *step = dynamic_cast<k4BenchRegionTimingAction *>(act))
-        {
-          step->resetStepState();
-        }
       }
 
-      void end(const G4Event * /*event*/) override
+      void end(const G4Event *event) override
       {
         auto &state = RegionTimingState::instance();
         if (!state.enabled)
@@ -1025,25 +840,25 @@ namespace dd4hep
         std::map<std::string, double> byBirthSec;
         double regionSum = 0.0;
 
-        for (const auto &kv : state.atLocationTicks)
+        for (const auto &kv : state.ledger.at_location())
         {
           const double s = state.timer.toSeconds(kv.second);
           atLocSec[kv.first] = s;
           regionSum += s;
         }
-        for (const auto &kv : state.byBirthTicks)
+        for (const auto &kv : state.ledger.by_birth())
         {
           byBirthSec[kv.first] = state.timer.toSeconds(kv.second);
         }
 
+        state.eventNumbers.push_back(event->GetEventID());
         state.atLocationHistory.push_back(std::move(atLocSec));
         state.byBirthHistory.push_back(std::move(byBirthSec));
-        state.intervalCountHistory.push_back(state.intervalCounts);
+        state.intervalCountHistory.push_back(state.ledger.intervals());
         state.eventWallSeconds.push_back(wallSeconds);
         state.eventRegionSumSeconds.push_back(regionSum);
         state.eventUnaccountedSeconds.push_back(wallSeconds - regionSum);
-        state.eventBirthFallbacks.push_back(
-            state.birthFallbackCount - m_eventBeginFallbackBaseline);
+        state.eventBirthFallbacks.push_back(state.ledger.unstamped_tracks());
       }
     };
 
@@ -1198,13 +1013,13 @@ namespace dd4hep
           << std::fixed << std::setprecision(2)
           << (state.perStepOverheadSeconds * 1e9) << ",\n";
       out << "  \"per_step_timer_overhead_note\": \"Cost of two timer "
-          << "reads plus a map increment, measured at startup. Does NOT "
-          << "include the per-step touchable walk or hash lookup costs "
-          << "for detector attribution; those are typically 50-100 ns "
-          << "additional but vary with placement depth.\",\n";
+          << "reads plus a map increment, measured at startup. This and the "
+          << "rest of the plugin's work per step (the touchable walk and "
+          << "the map lookups) are in event_unaccounted_seconds, not in a "
+          << "detector's time.\",\n";
       out << "  \"interval_counts_note\": \"Counts of timer intervals "
-          << "attributed to each detector, not strict step counts. Off "
-          << "by one from 'steps in detector' at event boundaries.\",\n";
+          << "attributed to each detector: its steps, except that the first "
+          << "step of an event is not timed.\",\n";
       // Deduplicate detector names from topLogVols (which has one entry
       // per indexed G4LogicalVolume, so assemblies contribute multiple
       // entries pointing to the same name) and emit both:
@@ -1262,10 +1077,9 @@ namespace dd4hep
       printout(
           INFO,
           "k4BenchRegionTimingAction",
-          "Per-detector metrics written to %s (%zu events, %llu total birth fallbacks)",
+          "Per-detector metrics written to %s (%zu events)",
           state.outputFile.c_str(),
-          state.atLocationHistory.size(),
-          static_cast<unsigned long long>(state.birthFallbackCount));
+          state.atLocationHistory.size());
 
       state.finalized = true;
     }
