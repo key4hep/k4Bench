@@ -154,6 +154,20 @@ def test_input_sources_are_part_of_workload_parity_even_with_same_tmp_name():
     assert facts.parity_diffs == ("input_files",)
 
 
+def test_no_local_input_path_is_compared_as_an_argument():
+    before, after = (
+        _info(
+            date, run,
+            input_files=[f"root://x.example/{name}.hepmc" for name in ("first", second)],
+            ddsim_args=f"--inputFiles /tmp/first.hepmc /tmp/{second}.hepmc --random.seed 42",
+        )
+        for date, run, second in (("2026-08-27", "1", "old"), ("2026-08-28", "2", "new"))
+    )
+    facts = facts_from(_row(), before, after)
+    assert facts is not None
+    assert facts.parity_diffs == ("input_files",)
+
+
 def test_release_specific_steering_paths_are_compared_logically():
     before = _info(
         "2026-08-27", "1",

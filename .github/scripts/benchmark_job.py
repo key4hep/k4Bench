@@ -168,10 +168,12 @@ def resolve(record: dict[str, str], env: dict[str, str]) -> Job:
     if record["input_files"]:
         # HepMC inputs can't be streamed over xrootd (ROOT mis-parses the text
         # as a ROOT file and crashes), so each is fetched to a local path.
-        local_inputs = []
-        for source in record["input_files"].split():
-            local_inputs.append(f"/tmp/{os.path.basename(source)}")
-            subprocess.run(["xrdcp", "--force", source, local_inputs[-1]], check=True)
+        sources = record["input_files"].split()
+        local_inputs = [f"/tmp/{os.path.basename(source)}" for source in sources]
+        if len(local_inputs) != len(set(local_inputs)):
+            raise JobError(f"input files share a file name: {' '.join(sources)}")
+        for source, local in zip(sources, local_inputs):
+            subprocess.run(["xrdcp", "--force", source, local], check=True)
         ddsim_args = f"--inputFiles {' '.join(local_inputs)} {ddsim_args}"
 
     job = Job(record, xml_path, detector_xml, steering_path, ddsim_args, pythonpath)

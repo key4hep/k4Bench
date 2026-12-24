@@ -109,19 +109,15 @@ def _option_value(tokens: tuple[str, ...], option: str) -> str:
 
 
 def _workload_args(tokens: tuple[str, ...]) -> tuple[str, ...]:
-    """Drop transport paths that are compared from their source metadata."""
+    """Drop transport paths that are compared from their source metadata: the
+    options naming them, with every value up to the next option."""
     result = []
-    skip = False
+    dropped = False
     for token in tokens:
-        if skip:
-            skip = False
-            continue
-        if token in ("--inputFiles", "--steeringFile"):
-            skip = True
-            continue
-        if token.startswith("--inputFiles=") or token.startswith("--steeringFile="):
-            continue
-        result.append(token)
+        if token.startswith("-"):
+            dropped = token.partition("=")[0] in ("--inputFiles", "--steeringFile")
+        if not dropped:
+            result.append(token)
     return tuple(result)
 
 

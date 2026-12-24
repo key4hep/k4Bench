@@ -188,6 +188,15 @@ def test_every_input_of_a_ddsim_job_is_fetched(job_module, k4geo, monkeypatch):
     assert job.ddsim_args.split() == ["--inputFiles", "/tmp/a.hepmc", "/tmp/b.hepmc"]
 
 
+def test_ddsim_inputs_sharing_a_file_name_are_refused(job_module, k4geo, monkeypatch):
+    processes = Processes()
+    monkeypatch.setattr(job_module.subprocess, "run", processes)
+    record = _record(input_files="root://eos/1/events.hepmc root://eos/2/events.hepmc")
+    with pytest.raises(job_module.JobError, match="share a file name"):
+        job_module.resolve(record, dict(os.environ))
+    assert not processes.calls
+
+
 # ---------------------------------------------------------------------------
 # k4bench command
 # ---------------------------------------------------------------------------
