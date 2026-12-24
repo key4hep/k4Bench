@@ -222,7 +222,7 @@ def _read_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
         return None
 
 
-@st.cache_resource(show_spinner=False, ttl=3600)
+@st.cache_resource(show_spinner=False, ttl=3600, max_entries=64)
 def _fetch_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
     """:func:`_read_report`, kept.
 
@@ -230,6 +230,10 @@ def _fetch_report(base_url: str, suite: str, date: str) -> NightlyReport | None:
     so the parsed object itself is cached, once per night, and shared by every
     session and every window that includes the night. Shared, not copied:
     callers must not modify it.
+
+    A parsed report takes about 10 MB. The bound is far above the nights one
+    view reads (those of one release, or a chat table's 14) and keeps the
+    nights of a long session from filling the pod's memory.
     """
     return _read_report(base_url, suite, date)
 
