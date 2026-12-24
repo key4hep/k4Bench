@@ -29,7 +29,7 @@ Baseline
 
 `by_birth` { #by_birth }
 :   A region-timing attribution view: stepping time charged to the detector where
-    the track was **created**. Secondaries inherit their parent's birth detector.
+    the track was **created**, for a secondary the one its parent was in then.
     The gap from [`at_location`](#at_location) separates intrinsic from imported
     cost.
 
