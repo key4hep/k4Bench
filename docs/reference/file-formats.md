@@ -884,9 +884,13 @@ that `run_info.json` and lists each configured label as
 
 ### Triples a report could not read (`report.json`)
 
-The report reads each triple's trailing run window from WebEOS strictly: a
-stack listing or a run download the server does not answer — a cold listing
-that times out with a `504`, a dropped connection — is retried with backoff
+A triple is judged from its last 42 runs (`FETCH_WINDOW_RUNS` in
+`k4bench/regression/report_builder.py`). While it has fewer, the runs of the
+platform or detector config it replaced that came just before its first one fill
+the rest; once it has 42, those are not read.
+
+The report reads this window from WebEOS strictly: a stack listing or a run
+download the server does not answer — a cold listing that times out with a `504`, a dropped connection — is retried with backoff
 (`READ_BACKOFF_S` in `k4bench/regression/report_builder.py`, bounded per report
 by `READ_BACKOFF_BUDGET_S`). One that still fails does not shorten the triple's
 history, since a window short of a night is a different baseline: the triple,

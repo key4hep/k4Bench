@@ -83,10 +83,14 @@ from k4bench.results.reliability_evidence import run_reliability_map
 
 _log = logging.getLogger(__name__)
 
-#: Trailing run dates fetched per triple. Twice the baseline window so the
-#: detector still has a full window of *reliable* baseline runs even when a
-#: stretch of nights was contaminated or failed.
-FETCH_WINDOW_RUNS = 2 * BASELINE_WINDOW_RUNS
+#: Trailing runs a triple is judged from: its own, and while it has fewer, the
+#: ones of the platform or detector config it continues that came just before.
+#: Three times the baseline window, so that the detector still has a full window
+#: of *reliable* baseline runs when a stretch of nights was contaminated or
+#: failed, and tonight's verdict hardly depends on where the window starts: the
+#: first nights of a window warm up, and a change confirmed near its start
+#: re-anchors the baseline.
+FETCH_WINDOW_RUNS = 3 * BASELINE_WINDOW_RUNS
 
 #: Date-only fallback for :func:`_same_batch`: a triple whose newest run is this
 #: many days behind the report night is taken to belong to the same nightly
@@ -947,6 +951,20 @@ def _fetch_run_dirs(
     return tuple(r["run_dir"] for r in sorted(runs, key=lambda r: (r["date"], r["stack"])))
 
 
+def _continued_window(
+    run_dirs: tuple[str, ...], fetch_window_runs: int,
+) -> tuple[int, str] | None:
+    """How many runs of the series *run_dirs* continue are still missing from a
+    window of *fetch_window_runs*, and the last date one can have: the day before
+    the first of *run_dirs*. ``None`` once *run_dirs* fill the window: runs from
+    before it would leave a gap in the history the engine walks."""
+    missing = fetch_window_runs - len(run_dirs)
+    if missing <= 0 or not run_dirs:
+        return None
+    first = pd.Timestamp(min(Path(d).name for d in run_dirs))
+    return missing, (first - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+
 def _fetch_predecessor(
     data_url: str,
     suite: str,
@@ -1016,13 +1034,16 @@ def build_group_report(
     )
     if not run_dirs:
         return None
+    predecessor = None
     candidates = predecessor_series(detector, platform, suite)
-    return group_report_from_run_dirs(
-        suite, detector, platform, sample, run_dirs,
-        predecessor=partial(
+    if candidates and (before := _continued_window(run_dirs, fetch_window_runs)):
+        missing, until = before
+        predecessor = partial(
             _fetch_predecessor, data_url, suite, cache_dir, candidates, sample,
-            fetch_window_runs=fetch_window_runs, as_of=as_of, reads=reads,
-        ) if candidates else None,
+            fetch_window_runs=missing, as_of=until, reads=reads,
+        )
+    return group_report_from_run_dirs(
+        suite, detector, platform, sample, run_dirs, predecessor=predecessor,
     )
 
 
@@ -1436,8 +1457,9 @@ def group_report_from_run_dirs(
 
     *predecessor* loads the platform or detector config this one replaced,
     whose series this group's continue; it never contributes a verdict, a
-    release, a failure or a timing. It is loaded for every replay, because a series' detection
-    state can depend on the nights it continues however long ago they were.
+    release, a failure or a timing. A caller gives it while *run_dirs* do not
+    fill the window themselves (:data:`FETCH_WINDOW_RUNS`), counting its
+    unreliable nights as well.
     """
     if not run_dirs:
         return None
@@ -1656,12 +1678,14 @@ def build_nightly_report_local(
     root = Path(data_dir)
     groups: list[RunGroupReport] = []
 
-    def _window(run_paths: list[Path]) -> tuple[str, ...]:
+    def _window(
+        run_paths: list[Path], runs: int = fetch_window_runs, until: str | None = as_of,
+    ) -> tuple[str, ...]:
         # Ordered by date, then release directory, as the remote window is.
         return tuple(
             str(p) for p in sorted(run_paths, key=lambda p: (p.name, p.parent.parent.name))
-            if as_of is None or p.name <= as_of
-        )[-fetch_window_runs:]
+            if until is None or p.name <= until
+        )[-runs:]
 
     # Every series first: a successor continues its predecessor's runs, which
     # can live under another platform or another detector config.
@@ -1671,19 +1695,24 @@ def build_nightly_report_local(
         per_sample = per_series.setdefault((run.detector, run.platform), {})
         per_sample.setdefault(run.sample, []).append(run.path)
 
-    def _predecessor(detector: str, platform: str, sample: str) -> PredecessorRuns | None:
-        for candidate in predecessor_series(detector, platform, suite):
-            run_dirs = _window(per_series.get(candidate, {}).get(sample, []))
+    def _predecessor(
+        candidates: tuple[tuple[str, str], ...], sample: str, missing: int, until: str,
+    ) -> PredecessorRuns | None:
+        for candidate in candidates:
+            run_dirs = _window(per_series.get(candidate, {}).get(sample, []), missing, until)
             if (runs := predecessor_runs(suite, *candidate, run_dirs)) is not None:
                 return runs
         return None
 
     for (detector, platform), per_sample in per_series.items():
+        candidates = predecessor_series(detector, platform, suite)
         for sample, run_paths in sorted(per_sample.items()):
+            run_dirs = _window(run_paths)
+            before = _continued_window(run_dirs, fetch_window_runs) if candidates else None
             group = group_report_from_run_dirs(
-                suite, detector, platform, sample, _window(run_paths),
-                predecessor=partial(_predecessor, detector, platform, sample)
-                if predecessor_series(detector, platform, suite) else None,
+                suite, detector, platform, sample, run_dirs,
+                predecessor=partial(_predecessor, candidates, sample, *before)
+                if before else None,
             )
             if group is not None:
                 groups.append(group)
