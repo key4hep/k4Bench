@@ -70,23 +70,24 @@ def _epilogue(original: Path, label: str, present_detectors: set[str]) -> str:
 
 
 def _find_steering(args: list[str]) -> tuple[int, str, str] | None:
-    """Locate the steering file in *args*.
+    """Locate the steering file ddsim uses: the last one in *args*.
 
     Returns ``(index, prefix, path)``, where replacing ``args[index]`` with
     ``prefix + new_path`` preserves the spelling the caller used, or None when
     *args* carries no steering file.
     """
+    found = None
     for i, arg in enumerate(args):
         if arg in _STEERING_FLAGS:
             # Path is the next argument; a trailing flag with no value is left
             # alone so ddsim reports it, rather than duplicating its message.
             if i + 1 < len(args):
-                return i + 1, "", args[i + 1]
-            return None
+                found = i + 1, "", args[i + 1]
+            continue
         for prefix in _STEERING_PREFIXES:
             if arg.startswith(prefix) and len(arg) > len(prefix):
-                return i, prefix, arg[len(prefix):]
-    return None
+                found = i, prefix, arg[len(prefix):]
+    return found
 
 
 def reconcile_steering_file(

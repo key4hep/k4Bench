@@ -366,25 +366,31 @@ class MetricHistory:
     def persistence(self) -> str:
         """What the releases after onset did with the new level.
 
-        ``"persisted"`` — they stayed at it; ``"returned"`` — they came back to
-        the baseline, which is what a fluke looks like once the noise passes;
+        ``"persisted"`` — they stayed at it; ``"returned"`` — most came back to
+        the baseline, or went past it by no more than the step itself, which is
+        what a fluke looks like once the noise passes; ``"moved_on"`` — neither:
+        they went well beyond the onset's level or far to the other side of the
+        baseline, so the step can be a small part of a later change or of noise;
         ``"unknown"`` — the step is too fresh to say, the ordinary case on the
-        night a regression is first confirmed, and never to be read as either
-        of the other two.
+        night a regression is first confirmed, and never to be read as any of
+        the others.
         """
         onset = self.onset_point
         after = [p for p in self.after_onset if p.judged and p.value is not None]
         if onset is None or onset.value is None or not after:
             return "unknown"
-        step = onset.value - (self.baseline_median or 0.0)
-        if self.baseline_median is None or step == 0:
+        if self.baseline_median is None:
             return "unknown"
-        tolerance = abs(step) * _PERSISTENCE_TOLERANCE
-        held = [
-            p for p in after
-            if abs(p.value - onset.value) <= tolerance
-        ]
-        return "persisted" if len(held) * 2 >= len(after) else "returned"
+        step = onset.value - self.baseline_median
+        if step == 0 or not math.isfinite(step):
+            return "unknown"
+        # Each release's departure from the baseline, in units of the step.
+        departures = [(p.value - self.baseline_median) / step for p in after]
+        if 2 * sum(abs(d - 1) <= _PERSISTENCE_TOLERANCE for d in departures) >= len(after):
+            return "persisted"
+        if 2 * sum(-1 <= d < 1 - _PERSISTENCE_TOLERANCE for d in departures) > len(after):
+            return "returned"
+        return "moved_on"
 
     @property
     def _onset_and_previous(self) -> tuple[HistoryPoint, HistoryPoint] | None:

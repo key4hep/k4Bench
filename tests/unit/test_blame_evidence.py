@@ -25,7 +25,8 @@ from k4bench.blame.evidence import (
     outcomes_for_window,
     steps_in_window,
 )
-from k4bench.blame.prompt import history_block
+from k4bench.blame.prompt import history_block, history_clause
+from k4bench.blame.summary import history_summary
 from k4bench.regression.history import release_points
 from k4bench.regression.models import (
     Direction,
@@ -112,6 +113,80 @@ def test_a_level_that_held_reads_as_persisted():
         _point("2026-07-22", 14.6, severity="CONFIRMED"),
     ])
     assert history.persistence == "persisted"
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_level_that_moved_on_says_nothing_about_the_step(sign):
+    history = _history([
+        _point("2026-07-14", 100.0),
+        _point("2026-07-18", 100.0 + sign * 10, severity="CONFIRMED"),
+        _point("2026-07-22", 100.0 + sign * 16, severity="CONFIRMED"),
+    ], median=100.0)
+    assert history.persistence == "moved_on"
+    levels = f"(onset {sign * 10:+.1f}%, furthest {sign * 16:+.1f}%, latest {sign * 16:+.1f}%)"
+    phrase = f"later releases moved on to other levels {levels}"
+    block = "\n".join(history_block(history))
+    summary = "\n".join(history_summary(history, "mean_time_s"))
+    for text in (block, summary, history_clause(history)):
+        assert phrase in text
+        assert "returned" not in text and "came back" not in text and "held" not in text
+    assert "neither confirms nor refutes the step" in block
+    assert "neither confirms nor refutes the step" in summary
+
+
+@pytest.mark.parametrize("onset, later", [
+    # A series swinging to both sides of its baseline.
+    (110.0, (131.0, 85.0, 128.0)),
+    # An onset that is a small part of what follows.
+    (92.0, (32.0,)),
+])
+def test_noise_beyond_the_onset_level_is_never_called_persisted(onset, later):
+    history = _history([
+        _point("2026-07-14", 100.0),
+        _point("2026-07-18", onset, severity="CONFIRMED"),
+        *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate(later)),
+    ], median=100.0)
+    assert history.persistence == "moved_on"
+
+
+def test_moving_on_names_the_furthest_level_when_the_latest_swung_back():
+    history = _history([
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate((131.0, 128.0, 85.0))),
+    ], median=100.0)
+    assert "(onset +10.0%, furthest +31.0%, latest -15.0%)" in history_clause(history)
+
+
+def test_moving_on_from_a_zero_baseline_is_stated_without_percentages():
+    history = _history([
+        _point("2026-07-18", 1.0, severity="CONFIRMED"), _point("2026-07-22", 3.0),
+    ], median=0.0)
+    assert history_clause(history) == "later releases moved on to other levels"
+
+
+@pytest.mark.parametrize("later, persistence", [
+    (100.0, "returned"),
+    (92.0, "returned"),
+    # Further past the baseline than the step was above it.
+    (70.0, "moved_on"),
+])
+def test_only_a_level_near_the_baseline_reads_as_returned(later, persistence):
+    history = _history([
+        _point("2026-07-14", 100.0),
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        _point("2026-07-22", later),
+    ], median=100.0)
+    assert history.persistence == persistence
+    argues_for_noise = "argues against any code change" in "\n".join(history_block(history))
+    assert argues_for_noise is (persistence == "returned")
+
+
+def test_persistence_against_a_baseline_that_is_no_number_is_unknown():
+    history = _history([
+        _point("2026-07-18", 110.0, severity="CONFIRMED"),
+        _point("2026-07-22", 110.0),
+    ], median=float("nan"))
+    assert history.persistence == "unknown"
 
 
 def test_a_level_that_fell_back_reads_as_returned():

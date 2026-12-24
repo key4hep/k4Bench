@@ -85,13 +85,12 @@ def _window(
         "platform": str(getattr(verdict, "platform", "")),
         "sample": str(getattr(verdict, "sample", "")),
     }
-    # A window opened on a replaced platform has its base (or onset) run there.
-    platforms = (
-        str(getattr(verdict, "last_accepted_platform", None) or expected["platform"]),
-        str(getattr(verdict, "onset_platform", None) or expected["platform"]),
-    )
-    for info, platform in zip((base_info, onset_info), platforms):
-        wanted = {**expected, "platform": platform}
+    # A window opened on a replaced platform or detector config has its base (or
+    # onset) run there.
+    for info, end in ((base_info, "last_accepted"), (onset_info, "onset")):
+        wanted = dict(expected)
+        for key in ("detector", "platform"):
+            wanted[key] = str(getattr(verdict, f"{end}_{key}", None) or expected[key])
         if any(str(info.get(key, "")) != value for key, value in wanted.items()):
             return None
 

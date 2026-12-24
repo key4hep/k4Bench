@@ -84,11 +84,17 @@ jobs:
               fi
           done
 
+      # In the environment, the secrets stay out of the step's script file, and the
+      # umask keeps the files private from the moment they exist.
       - name: Set up EOS service certificate
+        env:
+          EOS_CERT: ${{ secrets.EOS_SERVICE_CERT_BASE64 }}
+          EOS_KEY:  ${{ secrets.EOS_SERVICE_KEY_BASE64 }}
         run: |
+          umask 077
           mkdir -p "$RUNNER_TEMP/eos-auth"
-          echo "${{ secrets.EOS_SERVICE_CERT_BASE64 }}" | base64 -d > "$RUNNER_TEMP/eos-auth/usercert.pem"
-          echo "${{ secrets.EOS_SERVICE_KEY_BASE64 }}"  | base64 -d > "$RUNNER_TEMP/eos-auth/userkey.pem"
+          base64 -d <<< "$EOS_CERT" > "$RUNNER_TEMP/eos-auth/usercert.pem"
+          base64 -d <<< "$EOS_KEY"  > "$RUNNER_TEMP/eos-auth/userkey.pem"
           chmod 400 "$RUNNER_TEMP/eos-auth/userkey.pem"
 
       - name: Benchmark ${{ matrix.sample }}
@@ -136,6 +142,7 @@ jobs:
             -e RUNNER_CPU_SET \
             -e K4BENCH_HOST_NODE="$(hostname -f 2>/dev/null || hostname)" \
             -e GITHUB_RUN_ID="${{ github.run_id }}" \
+            -e GITHUB_RUN_ATTEMPT="${{ github.run_attempt }}" \
             -e GITHUB_SHA="${{ github.sha }}" \
             -e GITHUB_REPOSITORY="${{ github.repository }}" \
             -e GITHUB_SERVER_URL="${{ github.server_url }}" \

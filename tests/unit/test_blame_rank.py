@@ -782,10 +782,20 @@ def test_the_cap_never_claims_the_omitted_histories_are_similar():
 
 def test_the_prompt_states_how_much_of_the_stack_stood_still():
     prompt = rank_mod._build_user_prompt(
-        dataclasses.replace(_request(), n_unchanged=19)
+        dataclasses.replace(
+            _request(), n_moved=3, moved_without_pr=("k4Reco",), n_unchanged=19,
+        )
     )
-    # Two candidates in the fixture, from two packages.
-    assert "2 of 21 tracked package(s) moved across this window" in prompt
+    assert "3 of 22 tracked package(s) moved across this window" in prompt
+    assert "A moved package these runs did not load is not counted" in prompt
+    # The one without a candidate is named, or nothing would say it moved.
+    assert "Moved with no pull request to judge" in prompt
+    assert "not on GitHub): k4Reco." in prompt
+
+
+def test_a_window_whose_every_package_has_a_candidate_names_none_without():
+    prompt = rank_mod._build_user_prompt(dataclasses.replace(_request(), n_moved=2))
+    assert "no pull request to judge" not in prompt
 
 
 def test_a_candidate_carries_its_size_and_its_own_description():
@@ -912,7 +922,7 @@ def test_the_harness_group_is_explained_and_kept_out_of_the_stack_count():
         RankCandidate(repo="key4hep/k4Bench", number=134, title="fix the patcher"),
     )
     request = dataclasses.replace(
-        _request(candidates=candidates), harness_repo="key4hep/k4Bench"
+        _request(candidates=candidates), harness_repo="key4hep/k4Bench", n_moved=1,
     )
     prompt = _build_user_prompt(request)
     # The harness's candidate group carries the note that it is not simulation

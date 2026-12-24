@@ -391,18 +391,21 @@ def render_metric_trend(
     if judgeable_df.empty and failed_df.empty:
         return
     df = pd.concat([judgeable_df, failed_df]).sort_values("x_date")
-    x = df["x_date"]
-    y = df[verdict.metric]
+    # The line joins the judgeable runs, a release's repeats in the order they
+    # ran; a failed run has only its marker.
+    line = judgeable_df.sort_values(["x_date", "run_id"])
 
     fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=x, y=y, mode="lines+markers", name=metric_name(verdict),
-        line=dict(color=PALETTE[0], width=2),
-        marker=dict(
-            size=7, color=to_rgba(PALETTE[0], 0.55),
-            line=dict(color=PALETTE[0], width=1.5),
-        ),
-    ))
+    if not line.empty:
+        fig.add_trace(go.Scatter(
+            x=line["x_date"], y=line[verdict.metric], mode="lines+markers",
+            name=metric_name(verdict),
+            line=dict(color=PALETTE[0], width=2),
+            marker=dict(
+                size=7, color=to_rgba(PALETTE[0], 0.55),
+                line=dict(color=PALETTE[0], width=1.5),
+            ),
+        ))
     failed_points = failed_df.loc[failed_df[verdict.metric].notna()]
     if not failed_points.empty:
         add_severity_markers(
@@ -460,7 +463,7 @@ def render_metric_trend(
             severity=verdict.severity.value, hover_y="%{y:.4g}",
         )
 
-    unique_dates = sorted(pd.to_datetime(pd.Series(x)).dropna().unique())
+    unique_dates = sorted(pd.to_datetime(df["x_date"]).dropna().unique())
     fig.update_xaxes(
         type="date", tickmode="array", tickvals=unique_dates,
         ticktext=[pd.Timestamp(d).strftime("%Y-%m-%d") for d in unique_dates],

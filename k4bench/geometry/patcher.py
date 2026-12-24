@@ -161,7 +161,9 @@ def _write_patch_attempt(
     """Write one patch attempt for the current reachable plugin targets."""
     targets = detector_targets | plugin_targets
     replaced = index.ancestors(targets) - {index.top}
-    directory = Path(tempfile.mkdtemp(prefix=_PATCH_DIR_PREFIX))
+    # Resolved like every path in an index, which the generated files are
+    # compared with.
+    directory = Path(tempfile.mkdtemp(prefix=_PATCH_DIR_PREFIX)).resolve()
     top_path = directory / f"top_{index.top.name}"
     removed_plugins: list[RemovedPlugin] = []
 

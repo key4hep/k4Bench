@@ -65,9 +65,13 @@ echo "✅ Key4hep stack: ${KEY4HEP_STACK%/setup.sh}"
 mkdir -p ~/.local/bin
 export PATH=~/.local/bin:"${PATH}"
 
-# Download cvmfs-venv script if not already present
-if [ ! -f ~/.local/bin/cvmfs-venv ]; then
-    curl -sL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv
+# Download cvmfs-venv script if not already present. Only a complete download is
+# made executable, so a failed one is tried again next time
+if [ ! -x ~/.local/bin/cvmfs-venv ]; then
+    if ! curl -fsSL --retry 3 https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv; then
+        echo "❌ Downloading cvmfs-venv failed."
+        return 1
+    fi
     chmod +x ~/.local/bin/cvmfs-venv
 fi
 
@@ -135,7 +139,7 @@ unset _hook_env
 
 # Capture all environment variables for the current session
 # This allows us to use jupyter notebooks in the key4hep environment
-ENV_FILE=".env"
+ENV_FILE="${K4BENCH_REPO}/.env"
 echo "🔄 Saving all environment variables to .env file..."
 
 # Use printenv to retrieve all environment variables and format them for a .env file.
@@ -145,17 +149,24 @@ echo "🔄 Saving all environment variables to .env file..."
 #    - There is nothing special about PKG_CONFIG_PATH, but it is long and unnecessary.
 # 2) Exclude all SINGULARITY and APPTAINER-related variables.
 #    - This helps avoid potential conflicts or issues with Singularity/Apptainer.
+# 3) Exclude exported bash functions.
+#    - They span lines, and VS Code reads the file line by line.
 
 EXCLUDE_PATTERNS=(
     PKG_CONFIG_PATH
-    ".*SINGULARITY.*"
-    ".*APPTAINER.*"
+    "[^=]*SINGULARITY[^=]*"
+    "[^=]*APPTAINER[^=]*"
     ALRB_CONT_IMAGE
+    "BASH_FUNC_[^=]*"
 )
 # Convert patterns into a grep-compatible regex
 EXCLUDE_REGEX="$(printf "|%s" "${EXCLUDE_PATTERNS[@]}" | cut -c2-)"
 
-printenv | grep -vE "^(${EXCLUDE_REGEX})=" \
-    | awk -F= '{print $1"=\"" $2 "\""}' > "$ENV_FILE"
+# Variables are kept apart by NUL characters, as a value may span lines. A value
+# with a double quote or backslash goes in single quotes (\x27), where the readers
+# of the file take both literally: VS Code undoes no escapes in double quotes.
+printenv -0 | grep -zvE "^(${EXCLUDE_REGEX})=" \
+    | sed -z '/["\\]/ { s/\x27/\\&/g; s/=/=\x27/; s/$/\x27/; b }; s/=/="/; s/$/"/' \
+    | tr '\0' '\n' > "$ENV_FILE"
 
 echo "✅ .env file created successfully."

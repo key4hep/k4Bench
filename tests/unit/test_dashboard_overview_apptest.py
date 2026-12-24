@@ -730,6 +730,31 @@ def test_status_view_previews_the_worst_flags_trend():
     assert len(at.get("plotly_chart")) == 1
 
 
+def test_a_failure_verdicts_trend_shows_its_own_run_under_reliable_only():
+    # CLD's newest run failed; IDEA alone ran on an unreliable host.
+    reports = {n: _report(n) for n in DATES}
+    for group in reports["2026-07-11"]["groups"]:
+        if group["detector"] == "CLD_o2_v08":
+            for v in group["verdicts"]:
+                v["severity"] = "FAILURE"
+    for group in reports["2026-07-10"]["groups"]:
+        group["reliable"] = group["detector"] != "IDEA_o1_v03"
+    at = AppTest.from_function(
+        _app, args=(str(_DASHBOARD_DIR), DATES, reports, _WINDOW), default_timeout=30,
+    ).run()
+    at = _status_view(at)
+    assert not at.exception, at.exception
+
+    verdict = at.selectbox(key="det_ov_flag_trend").value
+    assert (verdict.detector, verdict.severity.value) == ("CLD_o2_v08", "FAILURE")
+    spec = json.loads(at.get("plotly_chart")[0].proto.spec)
+    nights = [{str(x)[:10] for x in trace["x"]} for trace in spec["data"]]
+    assert nights[0] == {"2026-07-09", "2026-07-10"}
+    assert {"2026-07-11"} in nights[1:]
+    # Nothing is hidden from this chart, so there is no choice to offer.
+    assert not [c for c in at.segmented_control if c.key == "det_ov_exclude_unreliable"]
+
+
 def test_status_preview_redefaults_when_the_worst_flag_context_changes():
     first = dict(REPORTS)
     first["2026-07-11"] = _with_confirmed_flag(first["2026-07-11"])

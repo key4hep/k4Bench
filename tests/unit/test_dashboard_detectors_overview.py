@@ -520,7 +520,10 @@ def _flag_trend_series(
         container = staticmethod(lambda *a, **kw: _Container())
 
     monkeypatch.setattr(status, "st", _St)
-    status._render_flag_trend(groups, nights, "PLAT", "single_e", pd.DataFrame())
+    status._render_flag_trend(
+        groups, nights, "PLAT", "single_e",
+        pd.DataFrame(columns=["night", "run_night", "detector", "reliable"]),
+    )
     return captured["series"]
 
 

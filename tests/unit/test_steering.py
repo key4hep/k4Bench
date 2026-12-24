@@ -77,6 +77,26 @@ def test_path_attached_to_the_flag_is_rewritten_in_place(tmp_path, spelling):
     assert dest.exists()
 
 
+@pytest.mark.parametrize("last", [["--steeringFile", "{path}"], ["-S{path}"]])
+def test_the_last_steering_file_is_reconciled(tmp_path, last):
+    """ddsim uses the last one, so a sample's own overrides the detector's."""
+    detector = tmp_path / "detector.py"
+    detector.write_text("SIM = 'detector'\n")
+    sample = tmp_path / "sample.py"
+    sample.write_text("SIM = 'sample'\n")
+    dest = tmp_path / "no_B_steering.py"
+
+    patched = reconcile_steering_file(
+        extra_args=["--steeringFile", str(detector), *(a.format(path=sample) for a in last)],
+        present_detectors={"A"},
+        log_dir=tmp_path,
+        label="no_B",
+    )
+
+    assert patched == ["--steeringFile", str(detector), *(a.format(path=dest) for a in last)]
+    assert dest.read_text().startswith("SIM = 'sample'\n")
+
+
 def test_trailing_flag_without_a_path_is_left_to_ddsim(tmp_path):
     args = ["--enableGun", "--steeringFile"]
     assert (

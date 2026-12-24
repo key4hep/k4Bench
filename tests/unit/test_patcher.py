@@ -102,7 +102,7 @@ class TestBuildPatch:
     def test_tmp_files_in_system_tmp_directory(self):
         result = self._build("InnerTracker")
         try:
-            tmp_dir = Path(tempfile.gettempdir())
+            tmp_dir = Path(tempfile.gettempdir()).resolve()
             assert result.top_path.parent.parent == tmp_dir
             assert result.directory.name.startswith(_PATCH_DIR_PREFIX)
             assert all(
@@ -111,6 +111,17 @@ class TestBuildPatch:
             )
         finally:
             result.cleanup()
+
+    def test_temp_directory_behind_a_symlink(self, tmp_path, isolated_tmpdir, monkeypatch):
+        """The generated files are found under their resolved paths, whatever
+        path $TMPDIR spells."""
+        link = tmp_path / "link"
+        link.symlink_to(isolated_tmpdir)
+        monkeypatch.setattr(tempfile, "tempdir", str(link))
+
+        result = self._build("InnerTracker")
+        assert result.subfile_map
+        assert result.directory.parent == isolated_tmpdir.resolve()
 
     def test_tmp_files_have_expected_prefix(self):
         result = self._build("InnerTracker")

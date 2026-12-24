@@ -16,6 +16,8 @@ comes from a model anyone can talk to, so it may only read:
 * no string or blob it builds exceeds :data:`MAX_VALUE_BYTES`, and SQLite as a
   whole never holds more than :data:`HEAP_LIMIT_BYTES` (process-wide, so the
   chat can never take the dashboard's memory);
+* no table or result has more than :data:`MAX_COLUMNS` columns, since a result's
+  row is built whole, outside that limit, before any of it can be cut;
 * a question's tables hold at most :data:`MAX_CELLS` values between them.
 """
 
@@ -35,6 +37,11 @@ import pandas as pd
 QUERY_SECONDS = 5.0
 MAX_SQL_CHARS = 8000
 MAX_VALUE_BYTES = 1_000_000
+#: Above the widest files of the store: a run's ``run_info.json`` has a column
+#: per package of its stack, about 200. With :data:`MAX_VALUE_BYTES`, a limit on
+#: UTF-8 bytes, a result's row holds at most 300 MB of text, which Python can
+#: need up to 1.2 GB for: one emoji makes it store every character in 4 bytes.
+MAX_COLUMNS = 300
 #: SQLite's own memory, every connection of the process together: the tables
 #: of the questions being answered and the scratch space of their queries.
 HEAP_LIMIT_BYTES = 256 * 1024 * 1024
@@ -60,6 +67,10 @@ _ALLOWED = frozenset({
 })
 
 
+#: Why SQLite ran out of :data:`HEAP_LIMIT_BYTES`, which every question shares.
+_MEMORY_FULL = "the memory for SQL is full: work on fewer rows or columns, or try again in a moment"
+
+
 class QueryError(Exception):
     """A load or query that could not be done; the message says why."""
 
@@ -79,6 +90,7 @@ class QueryDB:
     def __init__(self) -> None:
         self._db = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
         self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+        self._db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, MAX_COLUMNS)
         self._db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_CHARS * 4)
         self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         self._db.execute(f"PRAGMA hard_heap_limit = {HEAP_LIMIT_BYTES}")
@@ -106,6 +118,9 @@ class QueryDB:
         if not columns:
             raise QueryError(f"{source} has no columns: nothing to load")
         width = len(columns)
+        if width > MAX_COLUMNS:
+            raise QueryError(f"{source} has {width:,} columns and a table holds at most {MAX_COLUMNS}: "
+                             "load a smaller part of it (json_path selects one of a JSON file)")
         budget = [self.room(name)]
         kinds = [""] * width
         count = [0]
@@ -146,10 +161,14 @@ class QueryDB:
             self._db.execute(f'INSERT INTO "{name}" SELECT * FROM "{_STAGING}"')
             self._db.execute(f'DROP TABLE "{_STAGING}"')
         except BaseException as exc:
-            self._db.execute("ROLLBACK TO load")
-            self._db.execute("RELEASE load")
+            # Out of memory, SQLite may have rolled the load back by itself.
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK TO load")
+                self._db.execute("RELEASE load")
             if isinstance(exc, QueryError):
                 raise
+            if isinstance(exc, MemoryError):
+                raise QueryError(f"could not load {name}: {_MEMORY_FULL}") from exc
             if isinstance(exc, (sqlite3.Error, OverflowError, ValueError, TypeError)):
                 raise QueryError(f"could not load {name}: {exc}") from exc
             raise
@@ -196,6 +215,8 @@ class QueryDB:
             raise QueryError(self._explain(exc)) from exc
         except (sqlite3.DatabaseError, sqlite3.Warning, sqlite3.ProgrammingError) as exc:
             raise QueryError(self._explain(exc)) from exc
+        except MemoryError as exc:
+            raise QueryError(_MEMORY_FULL) from exc
         finally:
             self._db.set_progress_handler(None, 0)
             self._db.set_authorizer(None)
@@ -209,6 +230,8 @@ class QueryDB:
         text = str(exc)
         if "user-defined aggregate" in text:
             return f"{text}: a query's aggregates take at most {MAX_AGGREGATE_VALUES:,} values; aggregate fewer rows"
+        if "too many columns" in text:
+            return f"{text}: name the columns you need, at most {MAX_COLUMNS}"
         if "no such" in text or "not authorized" in text:
             known = "; ".join(
                 f"{t.name}({', '.join(c for c, _ in t.columns)})" for t in self.tables.values()

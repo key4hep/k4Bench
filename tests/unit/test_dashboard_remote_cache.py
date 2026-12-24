@@ -17,16 +17,20 @@ import pytest
 
 pytest.importorskip("streamlit")
 
+import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from k4bench import remote  # noqa: E402
+from k4bench.analysis import trend  # noqa: E402
 from k4bench.layout import SIM  # noqa: E402
 
 _DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 if str(_DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(_DASHBOARD_DIR))
 
+import data  # noqa: E402
 import remote_cache  # noqa: E402
+from tabs import logs  # noqa: E402
 
 BASE = "https://eos.example/data"
 
@@ -47,6 +51,64 @@ def _timeout(what: str) -> remote.IncompleteFetch:
 def _nights(reports) -> dict[str, str]:
     """The fetched reports as ``{date: the night each parsed report names}``."""
     return {date: report.night for date, report in reports.items()}
+
+
+def test_the_reports_kept_are_bounded(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        remote_cache, "_read_report", lambda base, suite, date: calls.append(date) or date,
+    )
+    nights = [f"night-{i}" for i in range(64)]
+    for _ in range(2):
+        for night in nights:
+            remote_cache._fetch_report(BASE, SIM, night)
+    assert calls == nights  # as many as fit are read once
+
+    remote_cache._fetch_report(BASE, SIM, "one more")
+    remote_cache._fetch_report(BASE, SIM, nights[0])
+    assert calls == [*nights, "one more", nights[0]]
+
+
+@pytest.mark.parametrize(("loader", "module", "read"), [
+    ("cached_load_results", data, "load_results"),
+    ("cached_load_event_timing", data, "load_event_timing"),
+    ("cached_load_region_timing", data, "load_region_timing"),
+    ("cached_load_trend_results", trend, "build_results_trend"),
+    ("cached_load_trend_region_timing", trend, "build_region_timing_trend"),
+    ("cached_load_trend_phases", trend, "build_phase_trend"),
+    ("cached_load_trend_algorithm_timing", trend, "build_algorithm_timing_trend"),
+    ("cached_load_trend_component_summary", trend, "build_component_summary_trend"),
+    ("cached_load_trend_component_cost", trend, "build_component_cost_trend"),
+    ("cached_load_trend_heap", trend, "build_heap_trend"),
+    ("cached_load_trend_event_size", trend, "build_event_size_trend"),
+    ("cached_load_trend_event_size_metrics", trend, "build_event_size_metrics_trend"),
+    ("cached_load_trend_event_timing", trend, "build_event_timing_trend"),
+    ("cached_load_trend_machine_info", trend, "build_machine_info_trend"),
+])
+def test_the_run_data_kept_is_bounded(monkeypatch, loader, module, read):
+    calls: list = []
+    loaded = pd.DataFrame({"x": [1]}) if "results" in loader or module is trend else {"x": 1}
+    monkeypatch.setattr(module, read, lambda runs: calls.append(runs) or loaded)
+    load = getattr(data, loader)
+    keys = [f"/run-{i}" if module is data else (f"/run-{i}",) for i in range(17)]
+    for _ in range(2):
+        for key in keys[:16]:
+            load(key)
+    assert calls == keys[:16]  # as many as fit are read once
+
+    load(keys[16])
+    load(keys[0])
+    assert calls == [*keys, keys[0]]
+
+
+def test_the_logs_kept_are_bounded(tmp_path):
+    path = tmp_path / "run.log"
+    path.write_text("first")
+    for i in range(17):
+        logs._load_log(str(path), float(i), 5)
+    path.write_text("again")
+    assert logs._load_log(str(path), 16.0, 5)[1] == ["first"]
+    assert logs._load_log(str(path), 0.0, 5)[1] == ["again"]
 
 
 def test_report_window_with_a_stalled_night_is_read_again(monkeypatch):

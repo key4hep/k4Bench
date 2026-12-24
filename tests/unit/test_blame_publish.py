@@ -1430,6 +1430,25 @@ def _load_comment_cli():
     return module
 
 
+def test_a_recipe_appears_only_once_complete(monkeypatch):
+    from types import SimpleNamespace
+
+    import k4bench.blame.reproduce as reproduce
+
+    cli = _load_comment_cli()
+    monkeypatch.setattr(reproduce, "render_text", lambda facts: "recipe")
+    monkeypatch.setattr(reproduce, "artifact_name", lambda facts: "recipe.txt")
+    commands = []
+    monkeypatch.setattr(cli, "_run", lambda command: commands.append(command) or True)
+    publish = cli.reproducer_publisher(
+        eos_dir="root://eos.example//eos/reproducers/sim", data_url="https://data.example",
+        suite="sim", dry_run=False,
+    )
+    assert publish(SimpleNamespace(label="row")).endswith("/reproducers/sim/recipe.txt")
+    assert commands[-1][0] == "xrdcp"
+    assert commands[-1][-1] == "root://eos.example//eos/reproducers/sim/recipe.txt?eos.atomic=1"
+
+
 def test_the_cli_checks_the_threads_the_previous_report_attributed(monkeypatch, capsys):
     import argparse
 
@@ -1465,3 +1484,27 @@ def test_the_cli_checks_the_threads_the_previous_report_attributed(monkeypatch, 
     # The sidecars of the nights before tonight's, never tonight's own, bounded.
     assert fetched == ["2026-07-05", *earlier[:6]]
     assert "superseded claims for 2026-07-06: 1 comment(s) planned" in capsys.readouterr().out
+
+
+def test_an_unreadable_sidecar_costs_only_its_own_night(monkeypatch, capsys):
+    import argparse
+
+    import k4bench.remote as remote
+
+    cli = _load_comment_cli()
+    before_move = _night(
+        [_verdict(metric="wall_time_s", onset="2026-07-04", pct=0.2)],
+        {"wall_time_s": 91.0}, night="2026-07-05",
+    )[1]
+    tonight = _night(
+        [_verdict(metric="wall_time_s", onset="2026-06-30", pct=0.2, base="2026-06-29")],
+        {"wall_time_s": 91.0}, night="2026-07-07", number=8,
+    )
+    sidecars = {"2026-07-06": {"entries": [{}]}, "2026-07-05": before_move.to_json()}
+    monkeypatch.setattr(remote, "list_report_dates", lambda url, suite: list(sidecars))
+    monkeypatch.setattr(remote, "fetch_blame", lambda url, suite, date: sidecars[date])
+    policy = CommentPolicy.from_config({"repos": {"sim": ["key4hep/k4geo"]}}, "sim")
+    args = argparse.Namespace(data_url="https://data.example", token=None)
+
+    assert cli.supersede_moved_claims(args, *tonight, policy, dry_run=True) == 0
+    assert "superseded claims for 2026-07-07: 1 comment(s) planned" in capsys.readouterr().out

@@ -282,27 +282,26 @@ def _render_flag_trend(
     if v is None:
         return
     rows = history_rows(status_frames, platform, sample, v.label)
-    failed_rows = rows[rows["severity"] == Severity.FAILURE.value]
+    rows = rows[(rows["detector"] == v.detector) & (rows["metric"] == v.metric)]
+    failed = rows["severity"] == Severity.FAILURE.value
+    failures = rows[failed]
+    # Reliable only hides failed configs' markers, except the flagged run's
+    # own: a failure verdict's chart exists to show that run.
+    flagged_run = failures["run_night"] == v.run_id
     unreliable_pairs, exclude_unreliable = render_run_reliability_filter(
-        status_rel_hist, key=f"{key_prefix}det_ov_exclude_unreliable",
-        slot=reliability_slot,
-        failed=failed_rows[
-            (failed_rows["detector"] == v.detector)
-            & (failed_rows["metric"] == v.metric)
+        # The runs this chart can draw, not every detector's.
+        status_rel_hist[
+            (status_rel_hist["detector"] == v.detector)
+            & status_rel_hist["run_night"].isin(rows["run_night"])
         ],
+        key=f"{key_prefix}det_ov_exclude_unreliable",
+        slot=reliability_slot,
+        failed=failures[~flagged_run],
     )
     if exclude_unreliable:
-        failed_rows = failed_rows.iloc[0:0]
-        rows = drop_unreliable_runs(
-            rows[rows["severity"] != Severity.FAILURE.value],
-            unreliable_pairs,
-        )
-    hist = collapse_history(rows)
-    series = hist[(hist["detector"] == v.detector) & (hist["metric"] == v.metric)]
-    failures = failed_rows[
-        (failed_rows["detector"] == v.detector)
-        & (failed_rows["metric"] == v.metric)
-    ]
+        failures = failures[flagged_run]
+        rows = drop_unreliable_runs(rows[~failed], unreliable_pairs)
+    series = collapse_history(rows)
     if series.empty and failures.empty:
         st.info("No history for this metric in the current trend window.")
         return

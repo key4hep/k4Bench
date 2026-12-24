@@ -114,7 +114,7 @@ mkdir -p ~/.local/bin
 export PATH=~/.local/bin:"${PATH}"
 
 if [ ! -f ~/.local/bin/cvmfs-venv ]; then
-    curl -sL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh \
+    curl -fsSL --retry 3 --retry-delay 10 https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh \
         -o ~/.local/bin/cvmfs-venv
     chmod +x ~/.local/bin/cvmfs-venv
 fi

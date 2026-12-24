@@ -884,9 +884,13 @@ that `run_info.json` and lists each configured label as
 
 ### Triples a report could not read (`report.json`)
 
-The report reads each triple's trailing run window from WebEOS strictly: a
-stack listing or a run download the server does not answer — a cold listing
-that times out with a `504`, a dropped connection — is retried with backoff
+A triple is judged from its last 42 runs (`FETCH_WINDOW_RUNS` in
+`k4bench/regression/report_builder.py`). While it has fewer, the runs of the
+platform or detector config it replaced that came just before its first one fill
+the rest; once it has 42, those are not read.
+
+The report reads this window from WebEOS strictly: a stack listing or a run
+download the server does not answer — a cold listing that times out with a `504`, a dropped connection — is retried with backoff
 (`READ_BACKOFF_S` in `k4bench/regression/report_builder.py`, bounded per report
 by `READ_BACKOFF_BUDGET_S`). One that still fails does not shorten the triple's
 history, since a window short of a night is a different baseline: the triple,
@@ -1032,6 +1036,11 @@ window recorded no region file — with only one side measured there is no
 comparison, and treating the missing side as zero would report the whole detector
 as newly appearing. A region present on one end only keeps `null` on the other:
 it genuinely appeared or disappeared.
+
+Each end is every night its release was measured, except those the step was not
+judged on: a failed config's, or a run on an unreliable host. The same nights
+make up `event_profile` and `component_deltas` below. A window inside one
+release has one run at each end.
 
 Region times are per-event *medians*: they describe the typical event, and they
 cannot see a step carried by a handful of long events. `event_profile`, read from
@@ -1221,7 +1230,7 @@ Each entry's first seven fields are a `report.json` verdict's identity; the
 dashboard joins an entry back to the confirmed regression it explains by that
 identity **and** the `base_release`/`onset_release` window, so a sidecar left
 over from an earlier build of the same night (the CI job also deletes the
-remote sidecar on a rerun that produces none) can never attach to a regression
+remote sidecar before it replaces the report) can never attach to a regression
 whose window it did not examine. The pipeline collects every PR in each
 changed repo's commit range;
 a separate **ranking stage** then scores each candidate *for that group* —
@@ -1233,8 +1242,8 @@ every benchmark-config label, e.g. a removal sweep's `baseline` vs.
 applied to all of them). A *different* detector or sample sharing the same
 release dates never shares a ranking. `commits_unavailable` marks a repo whose
 range could not be enumerated at all, or was not because the build had no
-GitHub access; `truncated` marks a candidate list known
-to be incomplete (compare/PR caps, or a PR that failed to fetch) — a regression
+GitHub access; `truncated` marks a candidate list known to be incomplete
+(compare/PR caps, or a PR or a commit's PR lookup that failed) — a regression
 touching either is left **unranked**, since "most likely" over a partial
 candidate set would overclaim. `ruled_out_by`, present only when it applies,
 lists the scopes (`detector · sample · platform`) that took the same step
@@ -1308,7 +1317,8 @@ on every ranking that used none.
 The retrieval is a two-stage protocol, not a browsing tool:
 
 1. The ranker's prompt carries a lightweight **index** of the older boundaries
-   in the metric's own history tail — package names, repository slugs,
+   in the metric's own history tail, those that end at or before the window's
+   base release — package names, repository slugs,
    add/change/remove status — under application-generated opaque ids (`h1`,
    `h2`, …). Building it costs no GitHub call. Boundaries whose release diff
    could not be read are listed as unreadable rather than omitted, because a gap

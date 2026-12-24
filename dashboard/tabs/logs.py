@@ -139,7 +139,7 @@ GAUDI = LogFormat(
 )
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _load_log(path: str, mtime: float, size: int) -> tuple[bytes, list[str]]:
     """Read a log once and return ``(raw_bytes, decoded_lines)``.
 

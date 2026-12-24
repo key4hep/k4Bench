@@ -352,6 +352,7 @@ def build_index(
     tails: list[tuple],
     *,
     changed_packages,
+    before: str | None = None,
     exclude: set[tuple] = frozenset(),
 ) -> HistoricalIndex:
     """Describe the older release boundaries in *tails*, newest last.
@@ -360,13 +361,14 @@ def build_index(
     entry, oldest release first, as the verdicts carry them — optionally with a
     third element listing, per release, the platform that measured it (``None``
     for *platform*), for a series continuing a replaced platform's history.
-    Adjacent releases form a boundary; *exclude* holds ``(platform, base,
+    Adjacent releases form a boundary. *before* is the base release of the
+    **current** regression window, and only boundaries that end at or before it
+    are offered: the prompt states that a historical pull request shipped before
+    the window opened. A boundary inside the window, which a release that could
+    not be judged leaves in the tail, holds the scored candidates themselves, and
+    one after the onset is not history. *exclude* holds ``(platform, base,
     onset)`` triples, or ``(base platform, base, onset platform, onset)`` for a
-    boundary across platforms, that must not be offered, which is how the
-    **current** regression window is kept out:
-    its packages are already in the prompt as scored candidates, and offering
-    them again as "history" would invite the model to reason about the same pull
-    requests twice under two different rules.
+    boundary across platforms, that must not be offered either.
 
     *changed_packages* is ``(platform, base, onset) -> list[PackageChange] | None``
     — the builder's already-memoized release diff — called with a
@@ -395,6 +397,8 @@ def build_index(
             base_platform, onset_platform = measured_on[i], measured_on[i + 1]
             key = (base_platform, base, onset_platform, onset)
             if not base or not onset or base >= onset:
+                continue
+            if before is not None and onset > before:
                 continue
             if key in excluded or key in seen:
                 continue

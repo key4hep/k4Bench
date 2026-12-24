@@ -5,9 +5,12 @@ needing the pulls fallback — and the one it must raise on: a rate limit."""
 
 from __future__ import annotations
 
-import pytest
-
+import http.server
 import random
+import threading
+
+import pytest
+import requests
 
 from k4bench.blame import github as gh_mod
 from k4bench.blame.github import (
@@ -212,6 +215,37 @@ def test_exhausted_fallback_lookups_mark_truncated(monkeypatch):
     assert res.truncation_reasons == {"commit_lookup_cap"}
 
 
+@pytest.mark.parametrize("answer", [_Resp(502, {"message": "Bad Gateway"}), _Resp(200)])
+def test_a_commit_whose_pull_requests_cannot_be_read_marks_truncated(answer):
+    routes = {
+        "/compare/": _Resp(200, {
+            "total_commits": 2,
+            "commits": [
+                _commit("aaa1", "A rebased commit"), _commit("aaa2", "Fix (#55)"),
+            ],
+        }),
+        "/commits/aaa1/pulls": answer,
+        "/pulls/55/files": _Resp(200, [{"filename": "x"}]),
+        "/pulls/55": _Resp(200, _pr_body(55)),
+    }
+    res = resolve_repo_prs(_client(routes), "key4hep/k4geo", "a" * 40, "c" * 40)
+    assert [c.number for c in res.candidates] == [55]
+    assert res.truncated is True
+    assert res.truncation_reasons == {"commit_lookup_failed"}
+
+
+def test_a_commit_pushed_without_a_pull_request_leaves_the_list_complete():
+    routes = {
+        "/compare/": _Resp(200, {
+            "total_commits": 1, "commits": [_commit("aaa1", "Release Notes for v1")],
+        }),
+        "/commits/aaa1/pulls": _Resp(200, []),
+    }
+    res = resolve_repo_prs(_client(routes), "key4hep/k4geo", "a" * 40, "c" * 40)
+    assert res.candidates == []
+    assert res.truncated is False
+
+
 def test_failed_pr_fetch_marks_truncated():
     # A PR known to be in the range but unreadable right now leaves a hole in
     # the candidate list — flagged, not silently smaller.
@@ -381,6 +415,13 @@ def test_list_issue_comments_captures_the_lowercased_author():
     routes = {"/issues/7/comments": _Resp(200, body)}
     got = gh_mod.list_issue_comments(_client(routes), "key4hep/k4geo", 7)
     assert got[0].author == "k4bench-bot"
+
+
+def test_a_comment_saved_in_the_web_editor_keeps_its_marker_line():
+    marker = "<!-- k4bench-blame-comment:v1 window=2026-07-03..2026-07-04 -->"
+    routes = {"/issues/7/comments": _Resp(200, [_comment(1, f"{marker}\r\ntext\r\n")])}
+    got = gh_mod.list_issue_comments(_client(routes), "key4hep/k4geo", 7)
+    assert got[0].body == f"{marker}\ntext\n"
 
 
 def test_list_issue_comments_captures_when_each_comment_was_last_updated():
@@ -722,3 +763,89 @@ def test_a_small_own_directory_leaves_the_rest_of_the_share_to_the_others():
     assert sample.count("#") == gh_mod._MAX_OWN_DIR_PATCH_CHARS_PER_FILE
     # What the own directories leave of the per-PR cap goes to the tree.
     assert sample.count("~") == gh_mod._MAX_PATCH_CHARS_PER_PR - 1500 - 10000
+
+
+# ── Retrying a failed read ────────────────────────────────────────────────────
+
+@pytest.fixture
+def github_server(monkeypatch):
+    """``start(*answers) -> (client, requests seen)``: a real client on a local
+    server that gives *answers* in turn, repeating the last. An answer is a
+    ``(status, body, headers)``, or ``None`` to drop the connection."""
+    # The waits between two attempts, which are urllib3's own.
+    monkeypatch.setattr("urllib3.util.retry.time.sleep", lambda _seconds: None)
+    servers = []
+
+    def start(*answers):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                answer = answers[min(len(seen), len(answers) - 1)]
+                seen.append(self.command)
+                if answer is None:
+                    self.close_connection = True
+                    return
+                status, body, headers = answer
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = do_PATCH = _answer
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return GitHubClient(api_url=f"http://127.0.0.1:{server.server_port}"), seen
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+_BAD_GATEWAY = (502, b"{}", {})
+
+
+@pytest.mark.parametrize("failure", [_BAD_GATEWAY, None])
+def test_a_read_that_fails_once_is_asked_again(github_server, failure):
+    client, seen = github_server(failure, (200, b'[{"number": 55}]', {}))
+    assert gh_mod._pr_for_commit(client, "o/r", "a" * 40) == 55
+    assert seen == ["GET", "GET"]
+
+
+def test_a_read_that_keeps_failing_is_given_up_after_three_attempts(github_server):
+    client, seen = github_server(_BAD_GATEWAY)
+    assert client.get("/x").status_code == 502
+    assert seen == ["GET"] * 3
+
+    client, seen = github_server(None)
+    with pytest.raises(requests.ConnectionError):
+        client.get("/x")
+    assert seen == ["GET"] * 3
+
+
+@pytest.mark.parametrize("method", ["post", "patch"])
+def test_a_write_is_never_sent_twice(github_server, method):
+    client, seen = github_server(_BAD_GATEWAY)
+    assert getattr(client, method)("/x", {}).status_code == 502
+    assert seen == [method.upper()]
+
+    client, seen = github_server(None)
+    with pytest.raises(requests.ConnectionError):
+        getattr(client, method)("/x", {})
+    assert seen == [method.upper()]
+
+
+def test_a_rate_limit_is_raised_without_another_attempt(github_server):
+    client, seen = github_server((429, b"{}", {"Retry-After": "60"}))
+    with pytest.raises(RateLimitError):
+        client.get("/x")
+    assert seen == ["GET"]

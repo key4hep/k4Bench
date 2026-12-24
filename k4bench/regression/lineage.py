@@ -15,6 +15,10 @@ the engine walks, as ordinary baseline points, so a shift caused by the switch
 is judged like any other step — watch, then regression, with a window bounded
 by the predecessor's last night — and the baseline re-anchors onto the new
 level. The successor keeps its own directory, metadata, provenance and report.
+The predecessor's nights are read only while the successor has too few of its
+own to fill the window a report is judged from, and only as many as are missing
+(:data:`~k4bench.regression.report_builder.FETCH_WINDOW_RUNS`), so the history
+walked never has a gap between the two.
 
 A replaced platform or detector is not expected to run once its successor has:
 its absence from a report is silence rather than a missing-run failure, and it

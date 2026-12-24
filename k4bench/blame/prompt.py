@@ -730,9 +730,15 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
             f"    The new level held across {after} later release(s) — the step "
             f"looks like a real change of level, not a one-off."
         )
+    elif persistence == "moved_on":
+        lines.append(
+            f"    Across {after} later release(s): {moved_on_phrase(history)}. "
+            f"Those moves arrived after this window, so this neither "
+            f"confirms nor refutes the step."
+        )
     elif persistence == "returned":
         lines.append(
-            f"    Across {after} later release(s) the metric came back towards "
+            f"    Across {after} later release(s) the metric came back to "
             f"its old level — that is what a noise excursion looks like once it "
             f"passes, and it argues against any code change causing it."
         )
@@ -748,6 +754,22 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
             f"either way."
         )
     return lines
+
+
+def moved_on_phrase(history: MetricHistory) -> str:
+    """What a ``"moved_on"`` :attr:`MetricHistory.persistence` says, with
+    the onset's level, the later one furthest from the baseline, and the latest."""
+    onset = history.onset_point.value
+    later = [p.value for p in history.after_onset if p.judged and p.value is not None]
+    furthest = max(later, key=lambda value: abs(value - history.baseline_median))
+    moves = [history.pct_of_baseline(v) for v in (onset, furthest, later[-1])]
+    phrase = "later releases moved on to other levels"
+    if None in moves:
+        return phrase
+    return (
+        f"{phrase} (onset {pct_phrase(moves[0])}, "
+        f"furthest {pct_phrase(moves[1])}, latest {pct_phrase(moves[2])})"
+    )
 
 
 def host_sentences(history: MetricHistory | None) -> list[str]:
@@ -909,11 +931,12 @@ def history_clause(history: MetricHistory | None) -> str:
     if before:
         bits.append(f"{history.prior_flags}/{len(before)} earlier releases flagged")
     persistence = history.persistence
-    if persistence != "unknown":
-        bits.append(
-            "step persisted" if persistence == "persisted"
-            else "level returned to baseline"
-        )
+    if persistence == "persisted":
+        bits.append("step persisted")
+    elif persistence == "moved_on":
+        bits.append(moved_on_phrase(history))
+    elif persistence == "returned":
+        bits.append("level returned to baseline")
     if history.host_change_at_onset is not None:
         bits.append("benchmark host changed at onset")
         if history.new_host_seen_at_old_level is not None:

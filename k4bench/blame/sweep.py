@@ -314,7 +314,8 @@ class FamilyReading:
     typical_step: float | None
     #: Judged, not stepped, and moved less than a third of the typical step.
     absent: tuple[str, ...]
-    #: Judged, not stepped, but moved as much as a stepped configuration would.
+    #: Judged, not stepped, but moved as much as a stepped configuration would,
+    #: and not against the direction most of those took (:attr:`against`).
     unconfirmed: tuple[str, ...]
     #: The lead metric could not be judged here, with the causes.
     unjudged: tuple[tuple[str, str], ...]
@@ -336,6 +337,9 @@ class FamilyReading:
     #: ``(metric, labels)`` for each other metric of the family that stepped
     #: on configurations where the lead did not, largest move first.
     also: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Judged, not stepped, and moved that much against the direction most
+    #: stepped configurations took. Empty when neither direction is a majority.
+    against: tuple[str, ...] = ()
 
     @property
     def tail(self) -> tuple[str, ...]:
@@ -442,11 +446,13 @@ class ScopeSweep:
             ((r, c) for r, c in judged if c.status != STEPPED),
             key=lambda rc: (-move(rc[1]), rc[0].label),
         )
-        absent, unconfirmed = [], []
+        absent, unconfirmed, against = [], [], []
         if typical_step:
             for r, c in quiet:
                 if move(c) < typical_step * _ABSENT_FRACTION:
                     absent.append(r.label)
+                elif c.pct * (up - down) < 0:
+                    against.append(r.label)
                 else:
                     unconfirmed.append(r.label)
 
@@ -509,7 +515,7 @@ class ScopeSweep:
             typical_step=typical_step, absent=tuple(absent), unconfirmed=tuple(unconfirmed),
             unjudged=unjudged, excluded=excluded, isolated=isolated,
             smaller=tuple(smaller), larger=tuple(larger), shapes=shapes,
-            also=tuple(also),
+            also=tuple(also), against=tuple(against),
         )
 
 

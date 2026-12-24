@@ -128,6 +128,24 @@ def test_missing_record_or_identity_mismatch_returns_none():
     )
 
 
+def test_a_window_across_a_detector_switch_reruns_each_half_on_its_own_geometry():
+    v01 = "FCCee/ILD_FCCee/compact/ILD_FCCee_v01/ILD_FCCee_v01.xml"
+    v02 = "FCCee/ILD_FCCee/compact/ILD_FCCee_v02/ILD_FCCee_v02.xml"
+    row = _row(detector="ILD_FCCee_v02", last_accepted_detector="ILD_FCCee_v01")
+    before = _info("2026-08-27", "1", xml_path=v01, configured_xml_path=v01)
+    after = _info(
+        "2026-08-28", "2", detector="ILD_FCCee_v02", xml_path=v02, configured_xml_path=v02,
+    )
+    facts = facts_from(row, before, after)
+    assert facts.parity_diffs == ("xml_path",)
+    first, second = _halves(render_text(facts))
+    assert v01 in first and v02 not in first
+    assert v02 in second and v01 not in second
+
+    # The base run must still be the one of the version the window names.
+    assert facts_from(row, {**before, "detector": "ILD_FCCee_v02"}, after) is None
+
+
 def test_parity_differences_are_named_instead_of_suppressing_recipe():
     facts = _facts(n_events=100, random_seed=7, commit_sha="d" * 40)
     assert facts is not None
@@ -152,6 +170,31 @@ def test_input_sources_are_part_of_workload_parity_even_with_same_tmp_name():
     facts = facts_from(_row(), before, after)
     assert facts is not None
     assert facts.parity_diffs == ("input_files",)
+
+
+def test_no_local_input_path_is_compared_as_an_argument():
+    before, after = (
+        _info(
+            date, run,
+            input_files=[f"root://x.example/{name}.hepmc" for name in ("first", second)],
+            ddsim_args=f"--inputFiles /tmp/first.hepmc /tmp/{second}.hepmc --random.seed 42",
+        )
+        for date, run, second in (("2026-08-27", "1", "old"), ("2026-08-28", "2", "new"))
+    )
+    facts = facts_from(_row(), before, after)
+    assert facts is not None
+    assert facts.parity_diffs == ("input_files",)
+
+
+@pytest.mark.parametrize("option", ["--inputFiles", "--steeringFile"])
+def test_a_file_named_only_in_the_arguments_is_compared_there(option):
+    before, after = (
+        _info(date, run, input_files=[], ddsim_args=f"{option} {path} --random.seed 42")
+        for date, run, path in (("2026-08-27", "1", "/data/a"), ("2026-08-28", "2", "/data/b"))
+    )
+    facts = facts_from(_row(), before, after)
+    assert facts is not None
+    assert facts.parity_diffs == ("ddsim_args",)
 
 
 def test_release_specific_steering_paths_are_compared_logically():
