@@ -97,7 +97,8 @@ def _facts_payload(
     number that moves on its own every night must be out.
 
     **In**: the window; every regression row's identity — platform included —
-    how far it moved, and its own change window (the Change window column and
+    how far it moved, which competing pull requests are ruled out of it, and its
+    own change window (the Change window column and
     each row's deep link route through it, and a row's window can move while
     the plan's outer window stands still); what the first pass knew about this pull request
     in each of those scopes; the clean and watch outcomes with their watched
@@ -168,6 +169,11 @@ def _facts_payload(
                 # metric's last accepted release does, which the comment's
                 # window marker cannot see.
                 "base": row.verdict.last_accepted_run_date or "",
+                # What the claim against the closest rival rests on, row by row:
+                # a rival ruled out here can still be in the field elsewhere,
+                # which ``competitors`` alone cannot tell apart.
+                **({"rivals_ruled_out": list(row.rivals_ruled_out)}
+                   if row.rivals_ruled_out else {}),
             }
             for row in sorted(plan.rows, key=_row_identity)
         ],
