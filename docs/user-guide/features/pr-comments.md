@@ -453,8 +453,8 @@ sources the dated nightly stack directly, and then runs that checkout's
 recorded directory is restored in `PYTHONPATH`, including CLD configurations
 whose steering file imports a sibling module. LCG reuses weekday slots after
 roughly a week; each recipe verifies the setup's generated date and stops
-instead of silently reproducing with a newer stack after its slot rotates.
-Legacy Spack nightlies have their longer dated-release retention.
+instead of silently reproducing with a newer stack after its slot rotates. A run
+that recorded no LCG view has no recipe.
 
 A reconstruction row's recipe reruns `k4bench k4run` instead: the job's
 options files, resolved stage directory, event count and recorded

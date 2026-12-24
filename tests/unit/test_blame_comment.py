@@ -454,6 +454,7 @@ def _run_info_for(*, args="--random.seed 42 --enableGun", missing=False):
             "platform": platform,
             "sample": sample,
             "k4h_release": stack,
+            "k4h_stack_setup": f"/cvmfs/views/{stack}/setup.sh",
             "xml_path": f"FCCee/{detector}/compact/{detector}.xml",
             "github_run_url": f"https://github.test/actions/runs/{run_id}",
             "commit_sha": "c" * 40,

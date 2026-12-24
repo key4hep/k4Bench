@@ -46,22 +46,14 @@ def facts_from(
     return None
 
 
-def _availability(facts: RecipeFacts) -> str:
-    """How long the window can be re-run, as its stacks allow. A recorded LCG
-    view is a weekday slot, reused after about a week, and the recipe checks
-    it still holds its release (:func:`~k4bench.blame.reproduce.shell._stack_source`);
-    a run that recorded none sourced a dated legacy Spack release, which is
-    kept longer."""
-    if facts.base_stack_setup or facts.onset_stack_setup:
-        return (
-            "LCG reuses each weekday's nightly view after about a week; once a "
-            "half's view no longer holds its release, that half stops rather "
-            "than run a newer stack, and this window cannot be re-run."
-        )
-    return (
-        "Key4hep nightlies are kept on CVMFS for about three weeks; past that "
-        "this window cannot be re-run."
-    )
+#: How long a window can be re-run: a recorded LCG view is a weekday slot, and
+#: the recipe checks it still holds its release
+#: (:func:`~k4bench.blame.reproduce.shell._stack_source`).
+_AVAILABILITY = (
+    "LCG reuses each weekday's nightly view after about a week; once a "
+    "half's view no longer holds its release, that half stops rather "
+    "than run a newer stack, and this window cannot be re-run."
+)
 
 
 def artifact_name(facts: RecipeFacts) -> str:
@@ -209,8 +201,8 @@ def render_text(facts: RecipeFacts) -> str:
         _rule("harness (one clone, one worktree per half)"),
         "git clone https://github.com/key4hep/k4Bench",
         "cd k4Bench",
-        # Detached, and per half: setup.sh reuses an existing py-venv and
-        # plugin/build.sh an up-to-date .so, so sharing one working copy would
+        # Detached, and per half: the setup.sh of an older commit reuses any
+        # existing py-venv and plugin build, so sharing one working copy would
         # run the second release against the first release's build.
         f"git worktree add --detach {before_tree} {_safe(facts.base_commit)}",
         f"git worktree add --detach {after_tree} {_safe(facts.onset_commit)}",
@@ -233,7 +225,7 @@ def render_text(facts: RecipeFacts) -> str:
             "reproduces the direction, not the percentage."
         ),
         "#",
-        _note(_availability(facts)),
+        _note(_AVAILABILITY),
         "#",
         "# Nightly runs this recipe was derived from:",
         f"#   {facts.base_run_id}  {facts.base_actions_url}",

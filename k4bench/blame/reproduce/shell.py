@@ -14,8 +14,6 @@ import textwrap
 
 from k4bench.staging import ARCHIVE_SUFFIXES, LOCAL_DATA_DIR, data_key, download_argv
 
-_NIGHTLY_REPO = "/cvmfs/sw-nightlies.hsf.org"
-
 
 def _safe(value: object) -> str:
     """Shell-quote untrusted text: every value below reaches the reader as part
@@ -24,11 +22,7 @@ def _safe(value: object) -> str:
 
 
 def _stack_source(release: str, setup: str) -> list[str]:
-    """Source a recorded LCG view, or the dated legacy Spack release."""
-    if not setup:
-        return [
-            f"source {_safe(_NIGHTLY_REPO + '/key4hep/setup.sh')} --spack -r {_safe(release)}"
-        ]
+    """Source a recorded LCG view, provided it still holds *release*."""
     return [
         f"stack_setup={_safe(setup)}",
         'stack_generated="$(sed -n \'s/^# *Generated: *//p\' "$stack_setup" | head -1)"',
@@ -67,8 +61,8 @@ def _half_setup(worktree: str, release: str, stack_setup: str) -> list[str]:
     in a single paste.
 
     The worktree is what keeps the *filesystem* apart, and it is not optional:
-    ``setup.sh`` reuses an existing ``py-venv`` and ``plugin/build.sh`` reuses an
-    up-to-date ``.so``, so one shared checkout would hand the second half a
+    the ``setup.sh`` of an older commit reuses any existing ``py-venv`` and
+    plugin build, so one shared checkout would hand the second half a
     virtual environment and a timing plugin built against the first half's
     release — measuring the two stacks with one stack's binaries, which is
     precisely the difference the recipe exists to show. Both worktrees are
