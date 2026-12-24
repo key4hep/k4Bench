@@ -91,9 +91,11 @@ fi
 echo "🔄 Building k4Bench plugins..."
 
 # build_project <source dir> <build dir>: configure, build and install one
-# CMake project into the shared install prefix.
+# CMake project into the shared install prefix. Configured afresh: the cache of an
+# earlier build, a failed one included, names the libraries of its environment.
 build_project() {
-  cmake -S "$1" \
+  cmake --fresh \
+        -S "$1" \
         -B "$2" \
         -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}" \
         -DCMAKE_BUILD_TYPE=Release \

@@ -31,24 +31,21 @@ suite and the dashboard.
 git clone https://github.com/key4hep/k4Bench.git
 cd k4Bench
 
-# setup.sh sources Key4hep, makes a CVMFS-aware venv, installs deps,
-# builds the timing plugins, and installs pre-commit hooks.
+# setup.sh sources Key4hep, makes a CVMFS-aware venv, installs deps and the
+# k4bench command, builds the timing plugins, and installs pre-commit hooks.
 source setup.sh
-
-# Install the k4bench command (editable)
-pip install --no-build-isolation -e ".[test]"
 ```
 
 What [`setup.sh`](../developer-guide/development-setup.md) does, step by step:
 
 1. Exports `K4BENCH_REPO` and prepends the plugin build/install dirs to
    `LD_LIBRARY_PATH` so DDG4 can find the timing libraries.
-2. Sources the Key4hep stack (the stable release or dated nightly
-   `KEY4HEP_VERSION` names, default the latest nightly) unless one is already
-   active.
+2. Sources the Key4hep stack (the latest nightly) unless one is already active.
 3. Creates a [`cvmfs-venv`](https://github.com/jbeirer/cvmfs-venv) named
-   `py-venv` and activates it.
-4. Installs the dev tooling from `requirements.txt` (`codespell`, `pre-commit`).
+   `py-venv` and activates it. One made for another path or Key4hep build is
+   made again, and so are the plugins.
+4. Installs or updates the development, dashboard and docs dependencies, and
+   installs `k4bench` itself (editable).
 5. Builds the timing plugins via `plugin/build.sh` (idempotent).
 6. Installs the `pre-commit` hooks.
 7. Captures the full environment into a `.env` file so Jupyter kernels can

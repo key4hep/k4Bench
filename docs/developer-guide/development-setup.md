@@ -9,7 +9,6 @@ does so you can fix it when something goes sideways.
 git clone https://github.com/key4hep/k4Bench.git
 cd k4Bench
 source setup.sh
-pip install --no-build-isolation -e ".[test]"   # editable install + test deps
 ```
 
 `source` (not `bash`) matters: `setup.sh` exports variables and activates a venv
@@ -22,34 +21,33 @@ Reading it top to bottom, it is idempotent and safe to re-source:
 1. **Exports `K4BENCH_REPO`** to the repo root and prepends the plugin
    build/install dirs to `LD_LIBRARY_PATH`, so DDG4 can find the timing
    libraries at run time.
-2. **Sources the Key4hep stack** `KEY4HEP_VERSION` names: a stable release
-   from `/cvmfs/sw.hsf.org`, or, for a date with no stable release, that day's
-   Spack nightly from `/cvmfs/sw-nightlies.hsf.org` (only the last few weeks
-   are kept). Unset, it is the latest nightly — on AlmaLinux 9 the LCG
-   `devkey-head` view the nightly benchmarks run on. Nothing is sourced when
-   `KEY4HEP_STACK` is already set. A nightly reproducer sources the dated nightly stack
-   directly before calling the historical `setup.sh`.
+2. **Sources the Key4hep stack**: the latest nightly, on AlmaLinux 9 the LCG
+   `devkey-head` view the nightly benchmarks run on. A stack that is already
+   active is kept, so to use another weekday's build, source it first, in a new
+   shell:
+   ```bash
+   source /cvmfs/sw-nightlies.hsf.org/key4hep/setup.sh -r Fri
+   source setup.sh
+   ```
 3. **Creates a `cvmfs-venv`** named `py-venv` (downloading the
    [`cvmfs-venv`](https://github.com/jbeirer/cvmfs-venv) helper to `~/.local/bin`
    if absent) and activates it. `cvmfs-venv` makes a venv that correctly inherits
-   the CVMFS-provided Python packages.
-4. **Installs dev tooling** from `requirements.txt` (`codespell`, `pre-commit`)
-   with `--no-dependencies`.
+   the CVMFS-provided Python packages. An existing `py-venv` is reused, but
+   **deleted and made again, together with the plugins**, when the checkout's
+   path (say, inside a container) or the Key4hep build is not the one it was made
+   for. Packages you installed into it yourself are gone then.
+4. **Updates the Python dependencies** in `requirements.txt`,
+   `dashboard/requirements.txt` and `docs/requirements.txt` with
+   `pip install --upgrade`, so re-sourcing after a `git pull` picks up changed
+   versions. Packages the stack provides are kept unless a requirement rules
+   them out. It also installs `k4bench` itself, editable and with its test
+   dependencies, again whenever `pyproject.toml` changes.
 5. **Builds the timing plugins** via `plugin/build.sh` (idempotent — only
    recompiles changed sources).
 6. **Installs `pre-commit` hooks**.
 7. **Captures the environment to `.env`** so Jupyter kernels can reproduce the
    Key4hep environment (it excludes a few huge/unsafe vars like `PKG_CONFIG_PATH`
    and Singularity/Apptainer ones).
-
-!!! note "`setup.sh` doesn't install `k4bench` itself"
-    It installs the dev *tooling*, builds the plugins, and sets up the venv — but
-    not the `k4bench` package. Run the editable install separately:
-    ```bash
-    pip install --no-build-isolation -e ".[test]"
-    ```
-    `--no-build-isolation` reuses the Key4hep-provided build backend instead of
-    fetching one from PyPI.
 
 ## Dependency model
 
@@ -58,10 +56,10 @@ k4Bench has an unusual dependency story because it lives inside Key4hep:
 | File | Holds | Installed how |
 | --- | --- | --- |
 | `pyproject.toml` `dependencies` | `pandas`, `plotly` | provided by Key4hep; `pip install --no-deps` avoids shadowing them |
-| `pyproject.toml` `[test]` extra | `pytest-cov` | `pip install ".[test]"` |
-| `requirements.txt` (root) | `codespell`, `pre-commit` | dev tooling only |
-| `docs/requirements.txt` | MkDocs Material, mkdocstrings, … | docs build only |
-| `dashboard/requirements.txt` | `streamlit`, `requests`, `matplotlib` | dashboard container |
+| `pyproject.toml` `[test]` extra | `pytest-cov` | `setup.sh` |
+| `requirements.txt` (root) | `codespell`, `pre-commit` | `setup.sh` |
+| `docs/requirements.txt` | MkDocs Material, mkdocstrings, … | `setup.sh`; docs workflow |
+| `dashboard/requirements.txt` | `streamlit`, `requests`, `matplotlib`, `authlib`, … | `setup.sh`; dashboard container |
 
 The runtime deps are intentionally unpinned (`pyproject.toml` says so): inside
 Key4hep the versions are fixed by the stack, so adding constraints would only
