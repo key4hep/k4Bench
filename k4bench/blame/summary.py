@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 
 from k4bench.blame.evidence import MetricHistory
 from k4bench.blame.geometry import DetectorTouch, FileChange, geometry_tree
-from k4bench.blame.prompt import further_move_phrase, host_sentences, pct_phrase
+from k4bench.blame.prompt import host_sentences, moved_on_phrase, pct_phrase
 from k4bench.blame.sweep import (
     ELSEWHERE,
     FAILED,
@@ -786,13 +786,13 @@ def history_summary(
     after = len(history.after_onset)
     if persistence == "persisted":
         bits.append(f"the new level held across {after} later release(s)")
-    elif persistence == "moved_further":
+    elif persistence == "moved_on":
         bits.append(
-            f"{further_move_phrase(history)}, which neither confirms nor refutes "
-            f"the step, since the part beyond the onset arrived after this window"
+            f"{moved_on_phrase(history)}, which neither confirms nor refutes "
+            f"the step, since those moves arrived after this window"
         )
     elif persistence == "returned":
-        bits.append("later releases went back to the old level or past it")
+        bits.append("later releases came back to the old level")
     elif not history.measured_after_onset:
         bits.append("no release after the onset has been measured yet")
     else:

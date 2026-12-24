@@ -730,16 +730,16 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
             f"    The new level held across {after} later release(s) — the step "
             f"looks like a real change of level, not a one-off."
         )
-    elif persistence == "moved_further":
+    elif persistence == "moved_on":
         lines.append(
-            f"    Across {after} later release(s): {further_move_phrase(history)}. "
-            f"The part beyond the onset's level arrived after this window, so "
-            f"this neither confirms nor refutes the step."
+            f"    Across {after} later release(s): {moved_on_phrase(history)}. "
+            f"Those moves arrived after this window, so this neither "
+            f"confirms nor refutes the step."
         )
     elif persistence == "returned":
         lines.append(
-            f"    Across {after} later release(s) the metric went back to its "
-            f"old level or past it — that is what a noise excursion looks like once it "
+            f"    Across {after} later release(s) the metric came back to "
+            f"its old level — that is what a noise excursion looks like once it "
             f"passes, and it argues against any code change causing it."
         )
     elif not history.measured_after_onset:
@@ -756,15 +756,14 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
     return lines
 
 
-def further_move_phrase(history: MetricHistory) -> str:
-    """What a ``"moved_further"`` :attr:`MetricHistory.persistence` says, with
-    the onset's level, the furthest later one and the latest, which need not be
-    beyond the onset."""
+def moved_on_phrase(history: MetricHistory) -> str:
+    """What a ``"moved_on"`` :attr:`MetricHistory.persistence` says, with
+    the onset's level, the later one furthest from the baseline, and the latest."""
     onset = history.onset_point.value
     later = [p.value for p in history.after_onset if p.judged and p.value is not None]
-    furthest = max(later) if onset > history.baseline_median else min(later)
+    furthest = max(later, key=lambda value: abs(value - history.baseline_median))
     moves = [history.pct_of_baseline(v) for v in (onset, furthest, later[-1])]
-    phrase = "later releases moved further the same way"
+    phrase = "later releases moved on to other levels"
     if None in moves:
         return phrase
     return (
@@ -934,10 +933,10 @@ def history_clause(history: MetricHistory | None) -> str:
     persistence = history.persistence
     if persistence == "persisted":
         bits.append("step persisted")
-    elif persistence == "moved_further":
-        bits.append(further_move_phrase(history))
+    elif persistence == "moved_on":
+        bits.append(moved_on_phrase(history))
     elif persistence == "returned":
-        bits.append("level returned to baseline or past it")
+        bits.append("level returned to baseline")
     if history.host_change_at_onset is not None:
         bits.append("benchmark host changed at onset")
         if history.new_host_seen_at_old_level is not None:

@@ -116,15 +116,15 @@ def test_a_level_that_held_reads_as_persisted():
 
 
 @pytest.mark.parametrize("sign", [1, -1])
-def test_a_level_that_moved_further_the_same_way_says_nothing_about_the_step(sign):
+def test_a_level_that_moved_on_says_nothing_about_the_step(sign):
     history = _history([
         _point("2026-07-14", 100.0),
         _point("2026-07-18", 100.0 + sign * 10, severity="CONFIRMED"),
         _point("2026-07-22", 100.0 + sign * 16, severity="CONFIRMED"),
     ], median=100.0)
-    assert history.persistence == "moved_further"
+    assert history.persistence == "moved_on"
     levels = f"(onset {sign * 10:+.1f}%, furthest {sign * 16:+.1f}%, latest {sign * 16:+.1f}%)"
-    phrase = f"later releases moved further the same way {levels}"
+    phrase = f"later releases moved on to other levels {levels}"
     block = "\n".join(history_block(history))
     summary = "\n".join(history_summary(history, "mean_time_s"))
     for text in (block, summary, history_clause(history)):
@@ -146,10 +146,10 @@ def test_noise_beyond_the_onset_level_is_never_called_persisted(onset, later):
         _point("2026-07-18", onset, severity="CONFIRMED"),
         *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate(later)),
     ], median=100.0)
-    assert history.persistence == "moved_further"
+    assert history.persistence == "moved_on"
 
 
-def test_a_further_move_names_its_furthest_level_when_the_latest_swung_back():
+def test_moving_on_names_the_furthest_level_when_the_latest_swung_back():
     history = _history([
         _point("2026-07-18", 110.0, severity="CONFIRMED"),
         *(_point(f"2026-07-{22 + i}", value) for i, value in enumerate((131.0, 128.0, 85.0))),
@@ -157,20 +157,28 @@ def test_a_further_move_names_its_furthest_level_when_the_latest_swung_back():
     assert "(onset +10.0%, furthest +31.0%, latest -15.0%)" in history_clause(history)
 
 
-def test_a_further_move_from_a_zero_baseline_is_stated_without_percentages():
+def test_moving_on_from_a_zero_baseline_is_stated_without_percentages():
     history = _history([
         _point("2026-07-18", 1.0, severity="CONFIRMED"), _point("2026-07-22", 3.0),
     ], median=0.0)
-    assert history_clause(history) == "later releases moved further the same way"
+    assert history_clause(history) == "later releases moved on to other levels"
 
 
-def test_a_level_that_overshot_the_baseline_reads_as_returned():
+@pytest.mark.parametrize("later, persistence", [
+    (100.0, "returned"),
+    (92.0, "returned"),
+    # Further past the baseline than the step was above it.
+    (70.0, "moved_on"),
+])
+def test_only_a_level_near_the_baseline_reads_as_returned(later, persistence):
     history = _history([
         _point("2026-07-14", 100.0),
         _point("2026-07-18", 110.0, severity="CONFIRMED"),
-        _point("2026-07-22", 84.0),
+        _point("2026-07-22", later),
     ], median=100.0)
-    assert history.persistence == "returned"
+    assert history.persistence == persistence
+    argues_for_noise = "argues against any code change" in "\n".join(history_block(history))
+    assert argues_for_noise is (persistence == "returned")
 
 
 def test_persistence_against_a_baseline_that_is_no_number_is_unknown():

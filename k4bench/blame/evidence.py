@@ -366,11 +366,11 @@ class MetricHistory:
     def persistence(self) -> str:
         """What the releases after onset did with the new level.
 
-        ``"persisted"`` — they stayed at it; ``"moved_further"`` — most are at
-        least half the step from the baseline in its direction, but not near the
-        onset's level, so some went well beyond it and the step can be a smaller
-        part of a later change or of noise; ``"returned"`` — they came back to
-        the baseline or went past it, which is what a fluke looks like once the noise passes;
+        ``"persisted"`` — they stayed at it; ``"returned"`` — most came back to
+        the baseline, or went past it by no more than the step itself, which is
+        what a fluke looks like once the noise passes; ``"moved_on"`` — neither:
+        they went well beyond the onset's level or far to the other side of the
+        baseline, so the step can be a small part of a later change or of noise;
         ``"unknown"`` — the step is too fresh to say, the ordinary case on the
         night a regression is first confirmed, and never to be read as any of
         the others.
@@ -388,9 +388,9 @@ class MetricHistory:
         departures = [(p.value - self.baseline_median) / step for p in after]
         if 2 * sum(abs(d - 1) <= _PERSISTENCE_TOLERANCE for d in departures) >= len(after):
             return "persisted"
-        if 2 * sum(d >= 1 - _PERSISTENCE_TOLERANCE for d in departures) >= len(after):
-            return "moved_further"
-        return "returned"
+        if 2 * sum(-1 <= d < 1 - _PERSISTENCE_TOLERANCE for d in departures) > len(after):
+            return "returned"
+        return "moved_on"
 
     @property
     def _onset_and_previous(self) -> tuple[HistoryPoint, HistoryPoint] | None:
