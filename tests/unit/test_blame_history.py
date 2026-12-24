@@ -182,13 +182,16 @@ class TestBuildIndex:
         assert len(index.boundaries) == 1
         assert seen == [(PLATFORM, "2026-06-01", "2026-06-10")]
 
-    def test_the_current_window_is_never_offered(self):
-        # Its packages are already in the prompt as scored candidates; offering
-        # them again as "history" would invite two readings of one diff.
+    def test_only_boundaries_before_the_current_window_are_offered(self):
+        # The window is 07-03 to 07-06, over a release that was not judged
+        # (07-05), and one release was measured after its onset. The candidates
+        # shipped inside it, so nothing from there on may be called history.
         index = build_index(
-            [(PLATFORM, ["2026-06-10", "2026-07-03", "2026-07-04"])],
+            [(PLATFORM, [
+                "2026-06-10", "2026-07-03", "2026-07-05", "2026-07-06", "2026-07-08",
+            ])],
             changed_packages=lambda *_a: [_change("k4geo")],
-            exclude={(PLATFORM, "2026-07-03", "2026-07-04")},
+            before="2026-07-03",
         )
         assert [(b.base_release, b.onset_release) for b in index.boundaries] == [
             ("2026-06-10", "2026-07-03"),

@@ -371,6 +371,7 @@ def _rank_request(
         for pr in repo.candidates
     )
     scope = (v.detector, v.platform, v.sample)
+    moved = [repo for repo in repos if repo.package != HARNESS_PACKAGE]
     return RankRequest(
         metrics=metrics,
         suite=suite,
@@ -384,6 +385,8 @@ def _rank_request(
         candidates=candidates,
         outcomes=outcomes,
         n_unchanged=n_unchanged,
+        n_moved=len(moved),
+        moved_without_pr=tuple(repo.package for repo in moved if not repo.candidates),
         geometry_tree=geometry_path,
         harness_repo=next(
             (r.repo or "" for r in repos if r.package == HARNESS_PACKAGE), ""

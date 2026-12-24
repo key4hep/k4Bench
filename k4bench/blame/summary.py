@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 
 from k4bench.blame.evidence import MetricHistory
 from k4bench.blame.geometry import DetectorTouch, FileChange, geometry_tree
-from k4bench.blame.prompt import host_sentences, pct_phrase
+from k4bench.blame.prompt import host_sentences, moved_on_phrase, pct_phrase
 from k4bench.blame.sweep import (
     ELSEWHERE,
     FAILED,
@@ -487,6 +487,11 @@ def family_reading_lines(
             f"{bullet}Moved as far as a stepped configuration in {name} without "
             f"confirming: {_named(reading.unconfirmed)}."
         )
+    if reading.against:
+        lines.append(
+            f"{bullet}Moved as far in {name} in the opposite direction, without "
+            f"confirming: {_named(reading.against)}."
+        )
     lines += _relative_lines(sweep, reading, bullet)
     if family == "time":
         # The clause names one configuration of each shape and counts the rest;
@@ -781,8 +786,13 @@ def history_summary(
     after = len(history.after_onset)
     if persistence == "persisted":
         bits.append(f"the new level held across {after} later release(s)")
+    elif persistence == "moved_on":
+        bits.append(
+            f"{moved_on_phrase(history)}, which neither confirms nor refutes "
+            f"the step, since those moves arrived after this window"
+        )
     elif persistence == "returned":
-        bits.append("later releases came back towards the old level")
+        bits.append("later releases came back to the old level")
     elif not history.measured_after_onset:
         bits.append("no release after the onset has been measured yet")
     else:

@@ -1308,7 +1308,8 @@ on every ranking that used none.
 The retrieval is a two-stage protocol, not a browsing tool:
 
 1. The ranker's prompt carries a lightweight **index** of the older boundaries
-   in the metric's own history tail — package names, repository slugs,
+   in the metric's own history tail, those that end at or before the window's
+   base release — package names, repository slugs,
    add/change/remove status — under application-generated opaque ids (`h1`,
    `h2`, …). Building it costs no GitHub call. Boundaries whose release diff
    could not be read are listed as unreadable rather than omitted, because a gap

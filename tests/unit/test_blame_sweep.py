@@ -26,6 +26,7 @@ from k4bench.blame.sweep import (
     time_shape,
     window_sweeps,
 )
+from k4bench.blame.summary import family_reading_lines
 from k4bench.regression.models import (
     AcceptedStep,
     Direction,
@@ -154,6 +155,21 @@ def test_a_baseline_that_moved_without_confirming_is_not_a_flat_one():
     assert reading.isolated is False
     assert reading.baseline.status == WATCH
     assert set(reading.unconfirmed) == {"baseline", "no_Vertex"}
+
+
+def test_a_move_against_the_steps_is_not_counted_as_unconfirmed_agreement():
+    sweep = scope_sweep(_group([
+        _v("no_ECAL", "wall_time_s", +0.09, Severity.CONFIRMED),
+        _v("no_HCAL", "wall_time_s", +0.08, Severity.CONFIRMED),
+        _v("no_Vertex", "wall_time_s", +0.04),
+        _v("baseline", "wall_time_s", -0.045),
+    ]), base_release=_WINDOW[0], onset_release=_WINDOW[1])
+    reading = sweep.reading("time")
+    assert reading.unconfirmed == ("no_Vertex",)
+    assert reading.against == ("baseline",)
+    assert reading.absent == ()
+    text = "\n".join(family_reading_lines(sweep, "time"))
+    assert "in the opposite direction, without confirming: baseline." in text
 
 
 def test_a_memory_step_localised_by_its_size_against_the_baseline():
