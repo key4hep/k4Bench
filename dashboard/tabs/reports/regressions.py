@@ -108,31 +108,33 @@ def render(
     nights, is_release, stacks_dates = _candidate_nights(
         data_url, suite, detector, platform, sample, stack, dates,
     )
-    if nights is None:
-        st.info(
-            f"No nightly report covers release **{_release(stack)}**'s runs — "
-            f"reports begin on {min(dates)}. Pick a newer release in the sidebar."
-        )
-        return None
-    reports, unavailable = _load_reports(data_url, suite, nights)
-    if not reports:
-        st.warning(
-            f"Could not load release **{_release(stack)}**'s report(s) from EOS."
-        )
-        return None
-    default_night = _pick_night(reports, detector, platform, sample)
-    # Offered beside the release's own nights, but never opened by default: a
-    # missed night is a failure, and would hide what the release measured.
     missed_nights = [
         n for n in _nights_without_run(stacks_dates, stack, dates) if n not in nights
     ]
-    if missed_nights:
-        missed, unread = _load_reports(data_url, suite, missed_nights)
-        reports = reports | {
-            n: report for n, report in missed.items()
-            if (g := _night_group(report, detector, platform, sample)) and g.k4h_release == stack
-        }
-        unavailable = unavailable + unread
+    reports, unavailable = _load_reports(data_url, suite, nights + missed_nights)
+    reports = {
+        n: report for n, report in reports.items()
+        if n in nights or (
+            (g := _night_group(report, detector, platform, sample)) and g.k4h_release == stack
+        )
+    }
+    if not reports:
+        if unavailable:
+            st.warning(
+                f"Could not load release **{_release(stack)}**'s report(s) from EOS."
+            )
+        else:
+            st.info(
+                f"No nightly report covers release **{_release(stack)}**'s runs — "
+                f"reports begin on {min(dates)}. Pick a newer release in the sidebar."
+            )
+        return None
+    # A missed night opens by default only when there is no other: it is a
+    # failure, and would hide what the release measured.
+    default_night = _pick_night(
+        {n: r for n, r in reports.items() if n in nights} or reports,
+        detector, platform, sample,
+    )
     # A ?report= deep link pointing at a night that could not be loaded must say
     # so, rather than silently defaulting to another night and rewriting the URL
     # under the reader (who followed a link to a specific report).
@@ -246,7 +248,7 @@ def _load_reports(
 def _candidate_nights(
     data_url: str, suite: str, detector: str, platform: str, sample: str, stack: str,
     dates: list[str],
-) -> tuple[list[str] | None, bool, dict[str, list[str]] | None]:
+) -> tuple[list[str], bool, dict[str, list[str]] | None]:
     """Report nights on offer for the sidebar's release, newest first.
 
     Returned with a flag for whether those nights are known to *be* the
@@ -270,7 +272,7 @@ def _candidate_nights(
     than the release's last run, the night whose "no run uploaded" failure must
     stay visible.
 
-    ``None`` nights when the release's runs all predate the first report;
+    No nights when none of the release's run dates has a report;
     ``[max(dates)]`` (the latest report) on a run-history listing failure or an
     empty listing — the only sensible fallback left.
     """
@@ -304,8 +306,6 @@ def _candidate_nights(
         # benchmarked nothing for this release (a missing-run failure) stays
         # visible even though it isn't one of the release's own run dates.
         nights.add(latest)
-    if not nights:
-        return None, True, stacks_dates
     return sorted(nights, reverse=True), True, stacks_dates
 
 

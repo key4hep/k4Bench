@@ -569,9 +569,9 @@ per night to step through the rest when it was benchmarked several times. The
 newest release (the sidebar default) still surfaces the latest report even
 when it is newer than the release's last run, so a "no run uploaded" failure
 stays visible. The nights the release was due to run but has no run are on offer
-too, so a link to an earlier missing-run failure opens it; the tab never opens on
-one by default. The banner, flagged metrics, and trend preview follow the
-selected night's historical evidence. Package and pull-request attribution is
+too, so a link to an earlier missing-run failure opens it; the tab opens on
+one by default only when the release has no other. The banner, flagged metrics,
+and trend preview follow the selected night's historical evidence. Package and pull-request attribution is
 instead **release-level**: it is fixed from the first report night that
 confirmed a change window for the release and reused on every rerun, because
 no upstream package changes between repeat measurements of the same binary.

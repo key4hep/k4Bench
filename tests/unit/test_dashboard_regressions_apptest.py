@@ -349,6 +349,24 @@ def test_a_missed_night_alone_with_quiet_ones_is_not_the_default():
     assert _night_picker(_run(**{**_MISSED_NIGHT, "reports_map": quiet})).value == "2026-07-12"
 
 
+def test_a_release_with_only_a_missed_night_opens_it():
+    # Its one run has no report; the next release starts right after.
+    only_missed = dict(
+        dates=("2026-07-12", _MISSED),
+        stacks_dates={STACK: [NIGHT], "key4hep-2026-07-12": ["2026-07-12"]},
+    )
+    at = _run(**only_missed, reports_map=_MISSED_NIGHT["reports_map"] | {
+        "2026-07-12": _MISSED_NIGHT["reports_map"]["2026-07-13"],
+    })
+    assert list(_night_picker(at).options) == [f"❌ {_MISSED}"]
+    assert _night_picker(at).value == _MISSED
+
+    # Nothing on the release in those reports either.
+    other = _MISSED_NIGHT["reports_map"]["2026-07-13"]
+    at = _run(**only_missed, reports_map={_MISSED: other, "2026-07-12": other})
+    assert any("No nightly report covers" in i.value for i in at.info)
+
+
 def test_a_link_to_a_missed_night_opens_its_failure():
     at = _run(**_MISSED_NIGHT, query_params={"report": _MISSED})
 
