@@ -155,23 +155,22 @@ read -r REPORT_DIR REPRODUCER_DIR <<< "${LAYOUT_DIRS}"
     || { echo "ERROR: could not resolve the report and reproducer directories" >&2; exit 1; }
 EOS_REPORT_DIR="${EOS_ROOT}/${REPORT_DIR}"
 xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_REPORT_DIR}"
-# What describes a report this one replaces, its summary and its blame sidecar,
-# goes first, so that neither ever stands beside another report than its own.
-# Neither is needed: the dashboard then summarizes the report itself, and shows
-# no attribution. One that could not be removed would be trusted beside the new
-# report, so the report is not replaced: EOS answers a missing file with error
-# 3011, and anything else leaves it unknown.
-remove_old() {
-    local path="${EOS_REPORT_DIR}/$1" rm_error stat_error
-    if rm_error="$(xrdfs "${EOS_FQDN}" rm "${path}" 2>&1)"; then return; fi
-    if stat_error="$(xrdfs "${EOS_FQDN}" stat "${path}" 2>&1)" \
-        || [[ "${stat_error}" != *"[3011]"* ]]; then
-        echo "ERROR: could not remove ${path}, so the report is not replaced: ${rm_error} / ${stat_error}" >&2
+# The summary of a report this one replaces goes first, so that no summary ever
+# describes another report than the one beside it. None is safe: the dashboard
+# then summarizes the report itself. One that could not be removed would be
+# trusted beside the new report, so the report is not replaced: EOS answers a
+# missing file with error 3011, and anything else leaves it unknown.
+if ! RM_ERROR="$(xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json" 2>&1)"; then
+    if STAT_ERROR="$(xrdfs "${EOS_FQDN}" stat "${EOS_REPORT_DIR}/summary.json" 2>&1)" \
+        || [[ "${STAT_ERROR}" != *"[3011]"* ]]; then
+        echo "ERROR: could not remove ${EOS_REPORT_DIR}/summary.json, so the report is not replaced: ${RM_ERROR} / ${STAT_ERROR}" >&2
         exit 1
     fi
-}
-remove_old summary.json
-remove_old blame.json
+fi
+# The blame sidecar an earlier run of this night left goes too, before step 5b
+# has a new one. Best-effort: readers join a sidecar to a regression only by the
+# change window it examined (BlameReport.entry_for), one left behind included.
+xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/blame.json" 2>/dev/null || true
 # eos.atomic makes a file's name appear, or its content change, only once all of
 # it is written, so that no reader finds part of a report.
 xrdcp --force report/report.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/report.json?eos.atomic=1"
@@ -196,7 +195,7 @@ echo "::endgroup::"
 # is `{ ...; } || echo`, so any failure — build or upload — degrades to a log
 # line instead of tripping `set -e`. When no blame.json is produced (most
 # nights: nothing to attribute; otherwise incomplete ranking, timeout, or
-# another best-effort failure), the night has no sidecar: step 5 removed any an
+# another best-effort failure), the night has none: step 5 removed what an
 # earlier run left. Reuses the report build's run cache for provenance (no
 # re-download); GITHUB_TOKEN enables PR resolution, and K4BENCH_LLM_* (if set)
 # ranks the candidates via an *off-box* hosted endpoint — never local inference

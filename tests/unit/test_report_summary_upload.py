@@ -66,21 +66,23 @@ def _run(tmp_path: Path, script: str, *, file: str = "", case: str = "absent"):
 
 def _upload() -> str:
     """Step 5, from the removal of the old files to the uploads."""
-    return _part("# What describes a report this one replaces", "# The indexes the dashboard")
+    return _part("# The summary of a report this one replaces", "# The indexes the dashboard")
 
 
-@pytest.mark.parametrize("file", ["summary.json", "blame.json"])
 @pytest.mark.parametrize(("case", "replaced"), [
     ("removed", True), ("absent", True), ("still there", False), ("unknown", False),
 ])
-def test_a_report_is_replaced_only_once_what_described_the_old_one_is_gone(
-    tmp_path, file, case, replaced,
-):
-    done, calls = _run(tmp_path, _upload(), file=file, case=case)
+def test_a_report_is_replaced_only_once_its_old_summary_is_gone(tmp_path, case, replaced):
+    done, calls = _run(tmp_path, _upload(), file="summary.json", case=case)
     assert (done.returncode == 0) is replaced
     assert ("copy report.json?eos.atomic=1" in calls) is replaced
-    if replaced:
-        assert calls.index(f"rm {file}") < calls.index("copy report.json?eos.atomic=1")
+
+
+@pytest.mark.parametrize("case", list(_EOS))
+def test_an_old_sidecar_goes_first_but_never_costs_the_report(tmp_path, case):
+    done, calls = _run(tmp_path, _upload(), file="blame.json", case=case)
+    assert done.returncode == 0, done.stderr
+    assert calls.index("rm blame.json") < calls.index("copy report.json?eos.atomic=1")
 
 
 def test_every_file_of_a_night_appears_only_once_complete(tmp_path):

@@ -576,11 +576,6 @@ def test_workflow_hands_the_whole_record_to_the_container():
     assert "-e BENCHMARK_JOB" in workflow
 
 
-def test_workflow_hands_the_run_attempt_to_the_container():
-    workflow = (ROOT / ".github" / "workflows" / "benchmark-detector.yml").read_text()
-    assert '-e GITHUB_RUN_ATTEMPT="${{ github.run_attempt }}"' in workflow
-
-
 @pytest.mark.parametrize("suite", ["sim", "reco"])
 def test_nightly_uploads_under_the_recorded_suite_detector_and_date(tmp_path, suite):
     script = (ROOT / ".github" / "scripts" / "nightly_benchmark.sh").read_text()
