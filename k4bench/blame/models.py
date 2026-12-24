@@ -479,15 +479,14 @@ class BlameEntry:
 
     def ruled_out_by(self, candidate: CandidatePR) -> tuple[str, ...]:
         """The scopes that rule *candidate* out as this regression's cause
-        (:attr:`RepoBlame.ruled_out_by`), or ``()`` when nothing does. One that
-        ships in several packages is ruled out only when each of them is."""
+        (:attr:`RepoBlame.ruled_out_by`), or ``()`` when nothing does. For one
+        that ships in several packages, those are the scopes that loaded none of
+        them: a scope that loaded any can have been moved by it."""
         carriers = [
-            r for r in self.repos
+            set(r.ruled_out_by) for r in self.repos
             if any((c.repo, c.number) == (candidate.repo, candidate.number) for c in r.candidates)
         ]
-        if not all(r.ruled_out_by for r in carriers):
-            return ()
-        return tuple(sorted({scope for r in carriers for scope in r.ruled_out_by}))
+        return tuple(sorted(set.intersection(*carriers))) if carriers else ()
 
     @property
     def likely_external(self) -> bool:

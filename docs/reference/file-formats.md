@@ -350,7 +350,7 @@ candidates. A k4run capture records an empty list. When either run has no
 changed package stays a candidate.
 
 What *other* scopes loaded limits them too. When a scope on the same platform
-took the same step in the same window, and its runs recorded that they never
+took the same step between the same two releases, and its runs recorded that they never
 loaded a changed package, that package is not what the two share:
 its `repos` entry in `blame.json` names those scopes in `ruled_out_by`, and none
 of its pull requests is held responsible for the step.

@@ -150,7 +150,7 @@ class RetainedRow:
 
     ``state`` is the pull request's scope standing on that night
     (:data:`~k4bench.blame.attribute.ScopeCandidateState`), kept so a
-    row the pull request is known not to have caused can never be resurrected
+    row the pull request is not held responsible for can never be resurrected
     wearing a percentage. The
     window, ``stack``, ``onset`` and the two run ids are exactly the fields a
     dashboard deep link needs, so no URL is ever stored — ``base_run`` and

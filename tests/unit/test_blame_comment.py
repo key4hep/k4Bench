@@ -2957,7 +2957,7 @@ def test_every_prior_state_has_its_own_wording():
         "unranked": "was a candidate for this regression but the first pass "
                     "returned no score",
         "not_candidate": "NOT among the candidates for this regression",
-        "ruled_out": "CANNOT have caused this regression",
+        "ruled_out": "not held responsible for this regression",
         "discovery_incomplete": (
             "candidate discovery or changed-file evidence for this regression "
             "was incomplete"
@@ -5738,7 +5738,7 @@ def test_a_ruled_out_row_reaches_the_review_as_a_fact_and_never_the_table(trunca
     assert (fact.scope_state, fact.scope_score) == ("ruled_out", None)
     assert fact.ruled_out_by == (_WITNESS,)
     prompt = build_user_prompt(request)
-    assert "CANNOT have caused this regression" in prompt
+    assert "not held responsible for this regression" in prompt
     assert f"{_WITNESS} took the same step" in prompt
     # The reviewer's 95 for it counts for nothing.
     (row,) = _table_rows(comment.body)
@@ -5760,3 +5760,19 @@ def test_a_ruled_out_pull_request_is_not_offered_as_the_other_explanation():
     entry = replace(subject, repos=subject.repos + (replace(rival.repos[0], package="DD4hep"),))
     (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
     assert plan.others == {}
+
+
+def test_rows_ruled_out_by_different_scopes_each_name_their_own():
+    from k4bench.blame.attribute import _prior_summary
+
+    report, blame = _one_row_ruled_out()
+    (plan,) = _plans(report, blame)
+    request = build_mod._attribution_request(plan, lambda r, n: "", lambda r, n: "")
+    fact = next(f for f in request.regressions if f.scope_state == "ruled_out")
+    lines = _prior_summary([
+        replace(fact, id="r1", ruled_out_by=("SiD",)),
+        replace(fact, id="r2", ruled_out_by=("CLD",)),
+    ])
+    assert len(lines) == 2
+    assert "(r1)" in lines[0] and "SiD took the same step" in lines[0]
+    assert "(r2)" in lines[1] and "CLD took the same step" in lines[1]

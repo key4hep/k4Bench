@@ -2035,9 +2035,36 @@ def test_the_harness_is_never_ruled_out(monkeypatch):
     assert by_package == {"k4geo": (_SID,), "k4bench": ()}
 
 
-def test_a_pull_request_in_two_packages_is_ruled_out_only_when_both_are(monkeypatch):
+def test_a_pull_request_in_two_packages_is_ruled_out_by_a_scope_that_loaded_neither(monkeypatch):
     entry = _shared_step(monkeypatch, sid_loaded={"ROOT"})
     (out,) = entry.repos
-    candidate = out.candidates[0]
-    other = dataclasses.replace(out, package="k4geo-data", ruled_out_by=())
-    assert dataclasses.replace(entry, repos=(out, other)).ruled_out_by(candidate) == ()
+
+    def ruled_out(first, second):
+        return dataclasses.replace(entry, repos=(
+            dataclasses.replace(out, ruled_out_by=first),
+            dataclasses.replace(out, package="k4geo-data", ruled_out_by=second),
+        )).ruled_out_by(out.candidates[0])
+
+    assert ruled_out(("SiD",), ()) == ()
+    # SiD loaded the second package and CLD the first: it can have moved both.
+    assert ruled_out(("SiD",), ("CLD",)) == ()
+    assert ruled_out(("CLD", "SiD"), ("SiD",)) == ("SiD",)
+
+
+def test_a_step_across_another_change_rules_nothing_out(monkeypatch):
+    def ruled_out(**over):
+        sid = dataclasses.replace(_verdict(detector="SiD_o2_v04"), **over)
+        return _shared_step(monkeypatch, sid_loaded={"ROOT"}, sid_verdict=sid).repos[0].ruled_out_by
+
+    assert ruled_out() == (_SID,)
+    # Between two runs of the release ALLEGRO's step arrived with: the release
+    # change had already left this scope flat.
+    assert ruled_out(last_accepted_run_date="2026-07-04", onset_run_id="2026-07-05") == ()
+    # Overlapping, but this one can have entered a release earlier.
+    assert ruled_out(last_accepted_run_date="2026-07-02") == ()
+    # Measured on a replaced platform, at both ends or at one.
+    old = "x86_64-almalinux9-gcc13-opt"
+    assert ruled_out(last_accepted_platform=old, onset_platform=old) == ()
+    assert ruled_out(last_accepted_platform=old) == ()
+    # Across a geometry version switch, which explains the step alone.
+    assert ruled_out(last_accepted_detector="SiD_o1_v03") == ()
