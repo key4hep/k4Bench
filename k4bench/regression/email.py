@@ -33,12 +33,13 @@ fetched itself.
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from k4bench.blame.models import (
+    LIKELY_EXTERNAL,
     RANKING_DISCLOSURE,
     BlameEntry,
     BlameReport,
@@ -625,6 +626,9 @@ _MAX_CARD_CANDIDATES = 3
 #: turning a compact email card into the full Stack Changes ledger.
 _MAX_CARD_COMPARE_LINKS = 3
 
+#: External changes named on a card that reads as likely external.
+_MAX_CARD_EXTERNAL_CHANGES = 4
+
 
 @dataclass
 class RankingCard:
@@ -658,6 +662,9 @@ class RankingCard:
     #: a ranked list of pull requests needs to know when the model that produced
     #: it also thought the step was probably noise.
     assessment: StepAssessment | None = None
+    #: The recorded external changes, when every entry behind the card reads as
+    #: :attr:`~k4bench.blame.models.BlameEntry.likely_external`; else empty.
+    likely_external: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
@@ -739,6 +746,16 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
                 ),
                 None,
             ),
+            likely_external=(
+                list(dict.fromkeys(
+                    f"{c.name} {c.before} → {c.after}"
+                    for _v, entry, _reused in items for c in entry.external_changes
+                ))
+                if all(
+                    entry.likely_external and not v.spans_detector_switch
+                    for v, entry, _reused in items
+                ) else []
+            ),
         ))
     # New confirmations are the night's decision; reused attribution is
     # supporting context and follows it even when it covers many more rows.
@@ -810,6 +827,17 @@ def _detector_switch_note(switch: tuple[str, str]) -> str:
     )
 
 
+def _likely_external_note(changes: list[str]) -> str:
+    """What the email says in place of a ranking none of whose pull requests is
+    a plausible cause."""
+    shown = "; ".join(changes[:_MAX_CARD_EXTERNAL_CHANGES])
+    more = len(changes) - _MAX_CARD_EXTERNAL_CHANGES
+    return (
+        f"{LIKELY_EXTERNAL} Recorded external changes: {shown}"
+        + (f" and {more} more" if more > 0 else "") + "."
+    )
+
+
 def _window_sections(group: RunGroupReport, index: _BlameIndex) -> list[WindowSection]:
     """*group*'s confirmed regressions split by the window their change entered
     in, worst first (windows carrying tonight's new confirmations lead).
@@ -876,6 +904,8 @@ def _section_scope(section: WindowSection) -> tuple[str, str]:
         status = "CONFIRMED"
 
     card = section.card
+    if card is not None and card.likely_external:
+        return status, f"{_plural(n_metrics, 'metric')} · likely external"
     if card is None or not card.complete:
         return status, f"{_plural(n_metrics, 'metric')} · no PR ranking"
     verb = "ranking reused" if card.reused_from else "ranking"
@@ -968,8 +998,8 @@ class _SectionView:
     review: _Link | None
     compares: list[_Link]
     more_compares: int
-    #: Why no ranking is shown, set exactly when there is none to show; the
-    #: generic case is followed by *absence_link*.
+    #: Why no ranking is shown, set exactly when none is; followed by
+    #: *absence_link* when the package changes are worth a look.
     absence: str
     absence_link: _Link | None
     candidates: list[CandidatePR]
@@ -999,7 +1029,10 @@ def _section_view(
 
     absence = ""
     absence_link = None
-    if card is None or not card.complete:
+    if card is not None and card.likely_external:
+        absence = _likely_external_note(card.likely_external)
+        absence_link = _Link("Review the package changes in the dashboard", stack_url)
+    elif card is None or not card.complete:
         if (switch := section.detector_switch) is not None:
             absence = _detector_switch_note(switch)
             compares, more_compares = [], 0

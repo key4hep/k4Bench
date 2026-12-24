@@ -166,6 +166,10 @@ def blame_window(key, window: dict) -> dict:
             "package": r.package, "status": r.status, "compare": r.compare_url,
             "n_candidates": len(r.candidates),
         }) for r in first.repos[:15]],
+        "likely_external": (
+            all(e.likely_external for e in entries)
+            and not any(v.spans_detector_switch for v in verdicts)
+        ) or None,
         "external_changes": [
             {"name": x.name, "kind": x.kind, "before": x.before, "after": x.after}
             for x in first.external_changes[:15]
@@ -180,7 +184,9 @@ BLAME = Tool(
     "Blame attribution for one detector's confirmed regressions on a night, one entry "
     "per change window: whether the change looks real or like noise, the pull requests "
     "most likely to have caused it (scored 0-100, or unranked when the candidate set "
-    "is incomplete), the repositories that moved and the recorded external changes.",
+    "is incomplete), the repositories that moved and the recorded external changes. `likely_external` "
+    "marks a window none of whose pull requests is a plausible cause while an external "
+    "change (ROOT, Geant4, …) was recorded.",
     obj({"suite": SUITE, "night": NIGHT, "detector": DETECTOR, "sample": SAMPLE,
           "platform": PLATFORM}, ["suite", "detector"]),
     lambda a: f"Checking blame for {a.get('detector', '')}",

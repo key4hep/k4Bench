@@ -655,6 +655,15 @@ top candidates under each regression. Most nights carry no `blame.json` at all,
 and a night whose candidates are not yet ranked says that no AI ranking is
 stored rather than leaving an ambiguous blank below the package diff.
 
+A regression is marked **likely external** when something outside the tracked
+repositories, such as a new ROOT or Geant4 version, is the likeliest cause: the
+step reads as a real change, at least one external change was recorded across
+the window, and every pull request in it was judged and is ruled out or scored
+below 41%, where the ranker's "plausible mechanism" band starts. It is a
+conclusion by elimination: the recorded changes are listed beside it, but which
+of them is the cause is not claimed. The nightly email says the same in place of
+the candidate pull requests.
+
 ### Stack Changes tab
 
 Answers "what came in last night?" — and, when a metric has stepped, "what

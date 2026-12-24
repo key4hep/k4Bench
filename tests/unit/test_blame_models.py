@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from k4bench.blame.evidence import ExternalChange
 from k4bench.blame.models import (
+    PLAUSIBLE_SCORE,
     BlameEntry,
     BlameReport,
     BlameSchemaError,
@@ -519,3 +521,40 @@ def test_rank_group_key_adds_the_runs_to_a_same_release_window():
     key = rank_group_key(_window_verdict("2026-07-03", "2026-07-03"))
 
     assert key.window == ("2026-07-03", "2026-07-03", "2026-07-03", "2026-07-05")
+
+
+# ── Likely external ───────────────────────────────────────────────────────────
+
+_ROOT = ExternalChange("SiD", "ROOT", "6.42.00", "559b66d6", "pin")
+
+
+def _with_candidates(*candidates, **repo_kw) -> tuple[RepoBlame, ...]:
+    return (dataclasses.replace(_entry().repos[0], candidates=candidates, **repo_kw),)
+
+
+def _external_entry(**over) -> BlameEntry:
+    return _entry(**{
+        "external_changes": (_ROOT,), "assessment": StepAssessment("real_change", "held"), **over,
+    })
+
+
+def test_a_real_step_no_pull_request_explains_is_likely_external():
+    assert _external_entry().likely_external
+    # A window in which no tracked repository moved has nobody to eliminate.
+    assert _external_entry(repos=()).likely_external
+    # Ruled out counts as eliminated, whatever it scored.
+    repos = _with_candidates(_pr(1, score=75.0), ruled_out_by=("SiD · single_e · x",))
+    assert _external_entry(repos=repos).likely_external
+
+
+@pytest.mark.parametrize("over", [
+    {"external_changes": ()},
+    {"assessment": None},
+    {"assessment": StepAssessment("likely_noise", "wobbles")},
+    {"repos": _with_candidates(_pr(1, score=PLAUSIBLE_SCORE))},
+    {"repos": _with_candidates(_pr(1, score=3.0), _pr(2, ranked=False))},
+    {"repos": _with_candidates(_pr(1, score=3.0), truncated=True)},
+], ids=["nothing-external", "unassessed", "noise", "plausible-pull-request",
+        "unjudged-pull-request", "incomplete-search"])
+def test_nothing_is_likely_external_without_the_whole_elimination(over):
+    assert not _external_entry(**over).likely_external

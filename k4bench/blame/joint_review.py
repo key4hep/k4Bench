@@ -81,6 +81,7 @@ from k4bench.blame.attribute import (
 )
 from k4bench.blame.evidence import ExternalChange
 from k4bench.blame.llm import MAX_OUTPUT_TOKENS, ChatClient, extract_json, one_line
+from k4bench.blame.models import PLAUSIBLE_SCORE
 from k4bench.blame.prompt import (
     StepAssessment,
     allocate_diff_budget,
@@ -556,10 +557,10 @@ class _Gaps:
 
 #: The lowest likelihood at which a pull request counts as *likely* for a
 #: scope when deciding whether its relation to the others must be stated: the
-#: score bands' "plausible mechanism" band starts here. A scope where two or
-#: more reach it is where "competing" and "independent" are different claims,
-#: and a reply that says neither has not answered it.
-_RELATION_FLOOR = 41.0
+#: score bands' "plausible mechanism" band. A scope where two or more
+#: reach it is where "competing" and "independent" are different claims, and a
+#: reply that says neither has not answered it.
+_RELATION_FLOOR = PLAUSIBLE_SCORE
 
 
 def _parse_round(

@@ -8,6 +8,9 @@ network — historical sidecars are passed in directly.
 
 from __future__ import annotations
 
+import dataclasses
+
+from k4bench.blame.evidence import ExternalChange
 from k4bench.blame.models import (
     BlameEntry,
     BlameReport,
@@ -136,7 +139,6 @@ def test_another_suites_mail_names_it_and_links_to_its_page():
     # Sim's subject and title read as they did before there were suites, so
     # existing mail filters keep matching; any other suite says which it is,
     # and every dashboard link lands on that suite's page.
-    import dataclasses
     import re
 
     v = _windowed(first_confirmed_run_id="2026-06-27")
@@ -994,6 +996,48 @@ def test_an_ordinary_step_carries_no_caveat_line():
     html = to_html(_report(_group(v)), blame=blame)
     assert "likely measurement noise" not in html
     assert "too little history" not in html
+
+
+def _external(blame, *moves):
+    return dataclasses.replace(blame, entries=tuple(
+        dataclasses.replace(e, external_changes=tuple(
+            ExternalChange("scope", name, before, after, "pin") for name, before, after in moves
+        )) for e in blame.entries
+    ))
+
+
+def test_a_likely_external_step_names_the_changes_and_no_pull_request():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 18.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    for body in (to_html(_report(_group(v)), blame=blame),
+                 to_markdown(_report(_group(v)), blame=blame)):
+        assert "Likely external" in body
+        assert "ROOT 6.42.00 → 559b66d6" in body
+        assert "Likely contributing pull requests" not in body
+
+
+def test_a_plausible_pull_request_keeps_its_ranking_beside_an_external_change():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 88.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    html = to_html(_report(_group(v)), blame=blame)
+    assert "Likely external" not in html
+    assert "Likely contributing pull requests" in html
+
+
+def test_a_long_list_of_external_changes_is_cut_short():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(assessment=StepAssessment("real_change", "held")),
+        *((f"lib{i}", "1", "2") for i in range(6)),
+    )
+    text = to_markdown(_report(_group(v)), blame=blame)
+    assert "lib3 1 → 2 and 2 more." in text and "lib4" not in text
 
 
 def test_an_unassessed_ranking_renders_exactly_as_before():

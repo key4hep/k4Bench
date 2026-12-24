@@ -21,7 +21,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from k4bench.blame.models import RANKING_DISCLOSURE, BlameReport, CandidatePR
+from k4bench.blame.models import LIKELY_EXTERNAL, RANKING_DISCLOSURE, BlameReport, CandidatePR
 from k4bench.regression.models import Direction, MetricVerdict, Severity
 from k4bench.labels import compact_sample
 from k4bench.metrics import pretty_metric as _pretty_metric
@@ -494,6 +494,8 @@ def render_candidate_ranking(
     state. Returns whether a ranking was rendered.
     """
     entry = blame.entry_for(verdict) if blame is not None else None
+    if entry is not None and entry.likely_external and not verdict.spans_detector_switch:
+        st.caption(f"🧩 **{LIKELY_EXTERNAL}**")
     if entry is not None and entry.external_changes:
         st.caption("Recorded external changes: " + "; ".join(
             f"{c.name} {c.before} → {c.after}" for c in entry.external_changes

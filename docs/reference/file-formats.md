@@ -336,6 +336,9 @@ The existing `real_change` assessment can name one as the explanation, including
 a fixed-seed sample's re-rolled long events. No new assessment value is introduced.
 With no external changes the field and prompt block are omitted, and the comment
 facts digest and rendered comments are unchanged.
+The dashboard and the email mark an entry **likely external** from these fields
+([how it is decided](../user-guide/features/dashboard.md#regressions-tab)); the
+file stores no such flag.
 
 The same two runs limit the candidates: a changed HEAD package that neither run
 loaded is dropped before PR discovery, so its pull requests are never ranked,

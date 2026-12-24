@@ -1420,6 +1420,32 @@ def test_an_ordinary_step_adds_no_caption_at_all(monkeypatch):
     assert captions == []
 
 
+def test_a_likely_external_step_says_so_above_the_recorded_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    from dashboard.tabs import _regression_flags as flags
+    from k4bench.blame.evidence import ExternalChange
+    from k4bench.blame.models import BlameEntry, StepAssessment
+
+    captions: list[str] = []
+    monkeypatch.setattr(flags.st, "caption", captions.append)
+    entry = BlameEntry(
+        detector="SiD_o2_v04", platform="x86_64-el9-gcc16-opt",
+        sample="single_e", label="baseline", metric="peak_vmem_mb",
+        sub_detector=None, base_release="2026-12-11", onset_release="2026-12-12",
+        assessment=StepAssessment("real_change", "every detector dropped"),
+        external_changes=(ExternalChange("s", "ROOT", "6.42.00", "559b66d6", "pin"),),
+    )
+    blame = SimpleNamespace(entry_for=lambda verdict: entry)
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=False), blame)
+    assert "Likely external" in captions[0]
+    assert captions[1] == "Recorded external changes: ROOT 6.42.00 → 559b66d6"
+    # A replaced geometry version explains the step better than ROOT does.
+    captions.clear()
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=True), blame)
+    assert not any("Likely external" in c for c in captions)
+
+
 def test_metric_option_reads_the_same_in_every_picker():
     # Three views label their flags with this one helper, so the wording — the
     # badge, the size of the step, and what a metric with no relative change

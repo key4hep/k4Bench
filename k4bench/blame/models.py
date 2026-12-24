@@ -37,6 +37,13 @@ from k4bench.blame.evidence import ExternalChange
 #: pull-request comments) states the same thing in the same words.
 RANKING_DISCLOSURE = "AI-generated PR ranking — candidates for review, not confirmed causes."
 
+#: The lowest score that names a plausible cause: the ranker's "plausible
+#: mechanism" band starts here (:data:`~k4bench.blame.prompt.SCORE_BAND_RULE`).
+PLAUSIBLE_SCORE = 41.0
+
+#: What every surface says of a :attr:`BlameEntry.likely_external` step.
+LIKELY_EXTERNAL = "Likely external — no pull request in this window is a plausible cause."
+
 
 def _opt_str(value: object) -> str | None:
     """*value* as text, preserving ``None`` — for the nullable string fields."""
@@ -481,6 +488,26 @@ class BlameEntry:
         if not all(r.ruled_out_by for r in carriers):
             return ()
         return tuple(sorted({scope for r in carriers for scope in r.ruled_out_by}))
+
+    @property
+    def likely_external(self) -> bool:
+        """Whether something outside the tracked repositories (ROOT, Geant4, the
+        OS, …) is the likeliest cause, by elimination: the step is read as real,
+        an external change was recorded across the window, and every pull request
+        in it was judged and is ruled out or scored below
+        :data:`PLAUSIBLE_SCORE`.
+
+        An incomplete or unjudged candidate set eliminates nothing. Which
+        external change it was is not claimed."""
+        return (
+            bool(self.external_changes)
+            and self.assessment is not None and self.assessment.verdict == "real_change"
+            and not self.discovery_incomplete
+            and all(
+                c.ranked and (c.score < PLAUSIBLE_SCORE or self.ruled_out_by(c))
+                for c in self.candidates
+            )
+        )
 
     @property
     def candidates(self) -> list[CandidatePR]:
