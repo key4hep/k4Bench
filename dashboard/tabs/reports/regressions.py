@@ -150,11 +150,11 @@ def render(
             "report)."
         )
     if (
-        pinned in dates and pinned not in reports and pinned not in unavailable
+        is_release and pinned in dates and pinned not in reports and pinned not in unavailable
         and _NIGHT_KEY not in st.session_state
     ):
         st.caption(
-            f"⚠️ The **{pinned}** report has nothing on release **{_release(stack)}** "
+            f"⚠️ The **{pinned}** report is not among release **{_release(stack)}**'s nights "
             "for this detector and sample — showing another night."
         )
     night = render_night_picker(
@@ -315,7 +315,10 @@ def _nights_without_run(
     """The report nights on which *stack* was the release being benchmarked
     but has no run: from its first run to the next release's, or for as long as
     a report names a missing run. Such a night's report holds the missing-run
-    failure, or a run that started before midnight and carries the date before."""
+    failure, or a run that started before midnight and carries the date before.
+    The date of the next release's first run is included, since the report of
+    that date can still be about *stack*; the caller checks each report's
+    release."""
     run_dates = (stacks_dates or {}).get(stack)
     if not run_dates:
         return []
@@ -324,7 +327,7 @@ def _nights_without_run(
     grace = date.fromisoformat(max(run_dates)) + timedelta(days=MISSING_RUN_GRACE_DAYS)
     return [
         d for d in dates
-        if first < d <= grace.isoformat() and d not in run_dates and all(d < n for n in later)
+        if first < d <= grace.isoformat() and d not in run_dates and all(d <= n for n in later)
     ]
 
 

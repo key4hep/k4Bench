@@ -356,10 +356,33 @@ def test_a_link_to_a_missed_night_opens_its_failure():
     assert {m.label: m.value for m in at.metric}["❌ Failures"] == "1"
 
 
+def test_a_missed_night_on_the_date_of_the_next_releases_first_run_is_on_offer():
+    same_date = {**_MISSED_NIGHT, "stacks_dates": {
+        STACK: [NIGHT], "key4hep-2026-07-13": [_MISSED, "2026-07-13"],
+    }}
+    at = _run(**same_date, query_params={"report": _MISSED})
+
+    assert list(_night_picker(at).options) == [f"❌ {_MISSED}", f"✅ {NIGHT}"]
+    assert _night_picker(at).value == _MISSED
+    # That date's report on the next release is not this one's night.
+    reports = {**_MISSED_NIGHT["reports_map"],
+               _MISSED: _MISSED_NIGHT["reports_map"]["2026-07-13"]}
+    assert list(_night_picker(_run(**{**same_date, "reports_map": reports})).options) == [
+        f"✅ {NIGHT}"]
+
+
+@pytest.mark.parametrize("stacks_dates", [{}, {"key4hep-2026-07-13": ["2026-07-13"]}])
+def test_a_linked_night_is_not_judged_without_the_releases_run_dates(stacks_dates):
+    at = _run(**{**_MISSED_NIGHT, "stacks_dates": stacks_dates}, query_params={"report": NIGHT})
+
+    assert _night_picker(at).value == "2026-07-13"
+    assert not any("showing another night" in c.value for c in at.caption)
+
+
 def test_a_link_to_another_releases_night_says_it_is_not_shown():
     at = _run(**_MISSED_NIGHT, query_params={"report": "2026-07-13"})
 
-    said = "The **2026-07-13** report has nothing on release"
+    said = "The **2026-07-13** report is not among release"
     assert _night_picker(at).value == "2026-07-12"
     assert any(said in c.value for c in at.caption)
     # Said once: the picker, and the URL with it, is on another night now.
