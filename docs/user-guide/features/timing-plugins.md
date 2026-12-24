@@ -165,9 +165,11 @@ On x86_64 the plugin uses `rdtscp` (built with `-DK4BENCH_X86_64=1`, set in
 `CMakeLists.txt`); elsewhere it falls back to `steady_clock`. It measures and
 reports its own per-step timer overhead (`per_step_timer_overhead_ns`).
 
-The timer is stopped while the plugin works out which detector to charge, so
-that cost is in `event_unaccounted_seconds` and in no detector's time. The first
-step of each event is not timed.
+The timer is stopped while the plugin works out which detector to charge for a
+step, so that cost is in `event_unaccounted_seconds` and in no detector's time.
+It runs on between tracks: the time to end one track and start the next, with
+the plugin's lookup of the new track's birth detector, is charged with the new
+track's first step. The first step of each event is not timed.
 
 ### Output → `<label>_regions.json`
 A richer schema (`schema_version: 1`) with per-event arrays

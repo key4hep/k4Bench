@@ -46,6 +46,8 @@
 // - A step costs two timer reads, a walk up its placement hierarchy and a
 //   few map lookups. The clock is stopped meanwhile (k4BenchStepLedger.h),
 //   so that work is in the event's unaccounted time, not in a detector's.
+// - A track costs one more walk and a map insert when it starts. That is
+//   charged with its first step, like Geant4's own work between tracks.
 //
 // Multithreading:
 // - This plugin assumes single-threaded simulation. At first event begin

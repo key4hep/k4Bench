@@ -18,7 +18,9 @@ namespace k4bench
   // Geant4 calls the stepping action after a step is done, so the time since
   // the previous call belongs to the step just finished. The clock restarts
   // when the action returns (resume), which leaves the action's own work out
-  // of every detector's time.
+  // of every detector's time. It runs on between tracks: ending one and starting
+  // the next, track_started and its caller included, is charged with the next
+  // track's first step.
   class StepLedger
   {
   public:
