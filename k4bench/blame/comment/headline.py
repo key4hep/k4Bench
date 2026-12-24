@@ -18,14 +18,12 @@ from k4bench.blame.comment.markdown import (
     _sentences,
 )
 from k4bench.blame.comment.plan import (
+    _leading_standings,
     CommentPlan,
     RegressionRow,
 )
 from k4bench.blame.comment.table import (
     _likelihood,
-)
-from k4bench.blame.models import (
-    rank_group_key,
 )
 from k4bench.layout import SIM
 from k4bench.regression.render import (
@@ -268,12 +266,11 @@ def _assessment(
         return None
     # Only judged candidates can be outranked: an unscored one is not behind
     # this pull request, it is simply unknown, so it cannot support a claim to
-    # first place either. Outranked within the lead row's own ranking call —
-    # the only field its score was compared against.
-    standing = plan.standings.get(rank_group_key(lead.verdict))
-    outranks_all = standing is not None and not standing.unranked_rivals and (
-        standing.rival is None or standing.rival.score < lead.scope_score
-    )
+    # first place either. Each score is compared within its own ranking call,
+    # and the claim covers every regression carrying the leading score, so one
+    # where a rival did as well withdraws it.
+    leading = _leading_standings(plan)
+    outranks_all = bool(leading) and all(s.outranks_all for s in leading)
     claim = "the most likely" if outranks_all else "a likely"
     return (
         f"\n> 🤖 **The AI ranker judged this PR {claim} cause of the "

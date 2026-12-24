@@ -5776,3 +5776,31 @@ def test_rows_ruled_out_by_different_scopes_each_name_their_own():
     assert len(lines) == 2
     assert "(r1)" in lines[0] and "SiD took the same step" in lines[0]
     assert "(r2)" in lines[1] and "CLD took the same step" in lines[1]
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_the_claim_against_a_rival_does_not_depend_on_the_order_of_the_rows(reviewed):
+    # One ranking call scored k4geo 92 and DD4hep 98. DD4hep is ruled out of the
+    # memory drop, where k4geo then leads, and still ahead on the wall time.
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    rival = _candidate(number=77, repo="key4hep/DD4hep", score=98.0)
+
+    def entry(verdict, ruled_out_by):
+        subject = _blame([verdict], [_candidate(score=92.0)]).entries[0]
+        other = replace(
+            subject.repos[0], package="DD4hep", candidates=(rival,), ruled_out_by=ruled_out_by,
+        )
+        return replace(subject, repos=(*subject.repos, other))
+
+    entries = {wall: entry(wall, ()), memory: entry(memory, (_WITNESS,))}
+
+    def body(*order):
+        blame = BlameReport("x", "2026-07-05", entries=tuple(entries[v] for v in order))
+        attributor = _FakeAttributor({"r1": 92.0, "r2": 92.0}) if reviewed else None
+        (comment,) = _comments(_report(*order), blame, attributor=attributor)
+        return comment.body
+
+    text = body(memory, wall)
+    assert text == body(wall, memory)
+    assert "6 points **higher** than this PR" in text
+    assert "the most likely cause" not in text

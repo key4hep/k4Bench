@@ -39,7 +39,6 @@ from k4bench.blame.models import (
     BlameEntry,
     BlameReport,
     CandidatePR,
-    rank_group_key,
 )
 from k4bench.blame.sweep import window_sweeps
 from k4bench.layout import SUITES
@@ -527,7 +526,7 @@ def _collect_window(confirmed: list[_Confirmed], plan: CommentPlan) -> None:
                 _record_historical(plan, entry)
             _record_others(plan, entry, ident)
             if state == "ranked":
-                _record_standing(plan, verdict, entry, candidate, ident)
+                _record_standing(plan, entry, candidate, ident)
         plan.rows.append(RegressionRow(
             verdict=verdict, stack=stack, scope_state=state,
             scope_score=candidate.score if candidate is not None else None,
@@ -618,24 +617,19 @@ def _record_others(plan: CommentPlan, entry: BlameEntry, ident: tuple[str, int])
 
 def _record_standing(
     plan: CommentPlan,
-    verdict: MetricVerdict,
     entry: BlameEntry,
     candidate: CandidatePR,
     ident: tuple[str, int],
 ) -> None:
-    """Record the subject's first-pass score in *verdict*'s rank group and the
-    strongest other candidate that same ranking call scored. Every entry of one
-    group carries the same ranking, so a repeat changes nothing."""
-    key = rank_group_key(verdict)
-    if key in plan.standings:
-        return
+    """Record the subject's first-pass score on *entry*'s regression and the
+    strongest other candidate that same ranking call scored for it."""
     others = _rivals(entry, ident)
     ranked = [other for other in others if other.ranked]
-    plan.standings[key] = ScopeStanding(
+    plan.standings.append(ScopeStanding(
         score=candidate.score,
         rival=max(ranked, key=lambda other: other.score, default=None),
         unranked_rivals=len(ranked) < len(others),
-    )
+    ))
 
 
 def _record_historical(plan: CommentPlan, entry: BlameEntry) -> None:
