@@ -22,8 +22,8 @@
 # the geometry the inputs were simulated with; detector bumps cover the sim
 # suite only.
 #
-# The job is FCC-config's digitisation and reconstruction with every stage its
-# ctest_sim_digi_reco.sh switches on. run_digi_reco.py imports
+# The job is FCC-config's digitisation and reconstruction, with the stages of
+# its ctest_sim_digi_reco.sh. run_digi_reco.py imports
 # ../ALLEGRO_common, so the whole ALLEGRO directory is staged. It reads its
 # geometry from $K4GEO rather than an argument, so --GeoSvc.detectors pins it
 # to xml:. The calibration maps and ONNX models it reads from --dataFolder are
@@ -55,6 +55,9 @@ data_files:
   - https://fccsw.web.cern.ch/fccsw/filesForSimDigiReco/IDEA/IDEA_o1_v03/SimpleGatrIDEAv3o1.onnx
   - https://fccsw.web.cern.ch/fccsw/filesForSimDigiReco/IDEA/DataAlgFORGEANT.root
 
+# Tracking is the nominal GGTF finder and GenFit2 fitter. The ctest also runs
+# conformal tracking, a backup that ALLEGRO keeps for comparison, so it is left
+# out here.
 k4run_args: >-
   --GeoSvc.detectors=$DETECTOR_XML
   --IOSvc.Input $LOCAL_INPUT_FILES
@@ -70,7 +73,6 @@ k4run_args: >-
   --runTRAPPIST
   --runTrkFinder
   --runTrkFitter
-  --runConformalTracking
 
 # Each run is followed by an untimed memory pass over the same events, which
 # records the heap each algorithm holds into <label>_heap.json.
