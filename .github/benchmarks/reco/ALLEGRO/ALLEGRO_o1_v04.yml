@@ -22,19 +22,18 @@
 # the geometry the inputs were simulated with; detector bumps cover the sim
 # suite only.
 #
-# FCC-config has no ALLEGRO_o1_v04 reconstruction, and nothing upstream tests
-# one. This runs the ALLEGRO_o1_v03 job, which FCC-config's ctests run, on
-# ALLEGRO_o1_v04 through --GeoSvc.detectors: o1_v04 includes o1_v03's
-# subdetectors except the HCal, whose v04 keeps the v03 readouts and
-# segmentation, and the subdetector IDs the job reads from o1_v03's
-# DectDimensions.xml are the same in both. The stages, calibration maps and
-# ONNX models are those of o1_v03's ctest_sim_digi_reco.sh. run_digi_reco.py
-# imports ../ALLEGRO_common, so the whole ALLEGRO directory is staged.
+# The job is FCC-config's digitisation and reconstruction, with the stages of
+# its ctest_sim_digi_reco.sh. run_digi_reco.py imports
+# ../ALLEGRO_common, so the whole ALLEGRO directory is staged. It reads its
+# geometry from $K4GEO rather than an argument, so --GeoSvc.detectors pins it
+# to xml:. The calibration maps and ONNX models it reads from --dataFolder are
+# the ones the ctest downloads, made for ALLEGRO_o1_v03: o1_v04 differs only in
+# the HCal, which keeps the v03 readouts and numbers of layers.
 
-# options: https://github.com/HEP-FCC/FCC-config/blob/main/FCCee/FullSim/ALLEGRO/ALLEGRO_o1_v03/run_digi_reco.py
+# options: https://github.com/HEP-FCC/FCC-config/blob/main/FCCee/FullSim/ALLEGRO/ALLEGRO_o1_v04/run_digi_reco.py
 xml: FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml
 stage_dir: $FCCCONFIG/FullSim/ALLEGRO
-options: ALLEGRO_o1_v03/run_digi_reco.py
+options: ALLEGRO_o1_v04/run_digi_reco.py
 
 verbose: false
 
