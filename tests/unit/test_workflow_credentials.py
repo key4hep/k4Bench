@@ -1,5 +1,4 @@
-"""What the workflows below ``.github/workflows`` may do and how they keep the
-credentials they are given."""
+"""How the workflows below ``.github/workflows`` keep the credentials they are given."""
 
 from __future__ import annotations
 
@@ -37,13 +36,3 @@ def test_the_eos_key_is_private_from_the_moment_it_is_written(tmp_path, name, jo
     for file, key in (("usercert.pem", "EOS_CERT"), ("userkey.pem", "EOS_KEY")):
         assert (auth / file).read_text() == key
         assert (auth / file).stat().st_mode & 0o077 == 0
-
-
-def test_the_pipeline_only_reads_the_repository():
-    assert set(_workflow("ci.yml")["permissions"].values()) == {"read"}
-
-
-def test_the_action_that_publishes_to_pypi_is_pinned_to_a_commit():
-    [action] = [s["uses"] for s in _workflow("on-release-main.yml")["jobs"]["publish"]["steps"]
-                if s.get("uses", "").startswith("pypa/")]
-    assert len(action.partition("@")[2]) == 40

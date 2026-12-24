@@ -92,10 +92,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # A failed request must fail the step, not pass for a pull request
+          # without changed configs.
+          set -o pipefail
           K4BENCH_SMOKE_CONFIGS="$(
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
-              --jq '[.[][] | select(.status != "removed") | .filename | select(startswith(".github/benchmarks/") and endswith(".yml"))]' \
-              | jq -c .
+              | jq -c '[.[][] | select(.status != "removed") | .filename | select(startswith(".github/benchmarks/") and endswith(".yml"))]'
           )"
           export K4BENCH_SMOKE_CONFIGS
           if [[ "$K4BENCH_SMOKE_CONFIGS" == '[]' ]]; then
