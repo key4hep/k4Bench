@@ -2488,6 +2488,22 @@ def test_an_unreadable_error_body_still_fails_over():
     assert router.status()["best"].startswith("down for")
 
 
+@pytest.mark.parametrize("data", ["null", "[1]"])
+def test_a_reply_of_json_that_is_no_object_moves_to_the_next_model(data):
+    router, _ = _router({"best": [_Reply([f"data: {data}"])], "next": [_text("x")]})
+
+    assert _drain(router)[-1].model == "next"
+
+
+def test_a_model_listing_that_is_no_object_filters_nothing():
+    router, _ = _router({"best": [_text("x")]})
+    listing = _Listing([])
+    listing.json = lambda: [{"id": "other"}]
+    router.session.get = lambda *args, **kwargs: listing
+
+    assert _drain(router)[-1].model == "best"
+
+
 def test_a_budget_nearly_spent_cuts_to_the_allowance_exactly():
     assert chat_agent._clip("x" * 100, 10) == " …[cut: th"
     assert len(chat_agent._clip("x" * 100, 60)) == 60
@@ -2588,6 +2604,34 @@ def test_a_query_running_too_long_is_interrupted(monkeypatch):
 def test_a_query_cannot_build_a_huge_value():
     with pytest.raises(QueryError, match="too big"):
         _db().query("SELECT length(zeroblob(100000000))")
+
+
+def test_a_result_with_too_many_columns_is_refused_before_it_is_built():
+    wide = ", ".join(["x"] * (chat_query.MAX_COLUMNS + 1))
+
+    with pytest.raises(QueryError, match="name the columns you need, at most 200"):
+        _db().query(f"SELECT {wide} FROM t")
+
+
+def test_a_table_with_too_many_columns_says_how_to_load_less():
+    n = chat_query.MAX_COLUMNS + 1
+
+    with pytest.raises(QueryError, match=r"file big\.json has 201 columns .*json_path"):
+        QueryDB().load("t", [f"c{i}" for i in range(n)], [tuple(range(n))], "file big.json")
+
+
+def test_running_out_of_sql_memory_is_explained_and_keeps_the_table():
+    db = _db()
+    # Together more than SQLite's heap limit.
+    rows = (("x" * 900_000,) for _ in range(400))
+
+    with pytest.raises(QueryError, match="could not load t: the memory for SQL is full"):
+        db.load("t", ["s"], rows, "test")
+    with pytest.raises(QueryError, match="the memory for SQL is full"):
+        db.query("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 400), "
+                 "v AS MATERIALIZED (SELECT i, zeroblob(900000) b FROM r) SELECT count(b) FROM v")
+
+    assert db.query("SELECT count(*) FROM t")[1] == [(3,)]
 
 
 def test_a_query_naming_something_missing_is_told_what_is_loaded():

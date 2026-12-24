@@ -1271,11 +1271,12 @@ for only the rows that answer:
 The tables live in an in-memory SQLite database of the question's own, dropped
 once it is answered. The SQL comes from a model anyone can talk to, so it may
 only read: writes, `ATTACH` and `PRAGMA` are refused, one statement runs per
-call, a query is stopped after 5 s, no value it builds exceeds 1 MB, SQLite never
-holds more than 256 MB in the whole dashboard, and a question's tables hold at
-most 3 million values. What the process holds outside SQLite is bounded too:
-rows are converted one at a time and a load stops at that cap, a result is
-fetched row by row up to 200 rows and 200 kB with long values cut, and
+call, a query is stopped after 5 s, no value it builds exceeds 1 MB, no table or
+result has more than 200 columns, SQLite never holds more than 256 MB in the whole
+dashboard, and a question's tables hold at most 3 million values. What the
+process holds outside SQLite is bounded too: rows are converted one at a time and
+a load stops at that cap, a result is fetched row by row up to 200 rows and
+200 kB with long values cut, and
 `median`, `stdev` and `percentile` take at most a million values each. A run
 table spans at most 8 run groups and 24 group-releases, since each run is
 downloaded the first time it is read (one to three seconds); report tables read

@@ -190,7 +190,7 @@ class ModelRouter:
                 )
                 resp.raise_for_status()
                 listed = frozenset(m["id"] for m in resp.json().get("data", []) if "id" in m)
-        except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as exc:
             _log.warning("chat: model listing failed — %s", exc)
             return self._listed
         with self._lock:
@@ -355,6 +355,8 @@ class ModelRouter:
                     try:
                         chunk = json.loads(data)
                     except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
                         continue
                     if chunk.get("error"):
                         raise _CallFailed(str(chunk["error"])[:300], kind=_error_kind(chunk["error"]))
