@@ -218,7 +218,8 @@ class RankRequest:
     #: the first had not.
     n_unchanged: int = 0
     #: Tracked packages that did move, the harness aside, whether or not a pull
-    #: request was found for them.
+    #: request was found for them. One the runs are known not to have loaded is
+    #: left out.
     n_moved: int = 0
     #: Those of them with no pull request among :attr:`candidates`, by name.
     moved_without_pr: tuple[str, ...] = ()
@@ -951,7 +952,8 @@ def _build_user_prompt(
         # packages that moved, or in something k4Bench does not track.
         f"{request.n_moved} of {request.n_moved + request.n_unchanged} tracked "
         + ("git-built package(s) moved across this window; external changes are listed above."
-         if request.external_changes else "package(s) moved across this window; the rest stood still."),
+         if request.external_changes else "package(s) moved across this window; the rest stood still.")
+        + " A moved package these runs did not load is not counted: it cannot have moved these metrics.",
     ]
     if request.moved_without_pr:
         parts.append(

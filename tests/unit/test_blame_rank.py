@@ -787,6 +787,7 @@ def test_the_prompt_states_how_much_of_the_stack_stood_still():
         )
     )
     assert "3 of 22 tracked package(s) moved across this window" in prompt
+    assert "A moved package these runs did not load is not counted" in prompt
     # The one without a candidate is named, or nothing would say it moved.
     assert "Moved with no pull request to judge" in prompt
     assert "not on GitHub): k4Reco." in prompt

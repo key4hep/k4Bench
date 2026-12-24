@@ -105,6 +105,22 @@ def test_a_change_inside_a_comment_opened_on_a_context_line_is_not_geometry():
     assert not change.geometry_changed
 
 
+def test_commenting_unchanged_lines_out_or_back_in_is_a_geometry_change():
+    def hunk(sign):
+        return f"""@@ -1,2 +1,4 @@
+{sign}<!--
+ <constant name="r" value="1*m"/>
+ <detector id="7"/>
+{sign}-->"""
+
+    out = file_change(FilePatch(_ALLEGRO + "a.xml", hunk("+")))
+    assert out.constants_removed == (("r", "1*m"),) and out.constants_added == ()
+    assert out.other_elements == (("detector", 1),)
+    back = file_change(FilePatch(_ALLEGRO + "a.xml", hunk("-")))
+    assert back.constants_added == (("r", "1*m"),) and back.constants_removed == ()
+    assert back.geometry_changed
+
+
 def test_a_comment_left_open_at_the_end_of_a_hunk_does_not_reach_the_next():
     change = file_change(FilePatch(_ALLEGRO + "a.xml", """@@ -1,2 +1,2 @@
 -<!-- old

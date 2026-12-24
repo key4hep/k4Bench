@@ -134,6 +134,8 @@ def quoted(text: str, limit: int = _MAX_QUOTED_CHARS) -> str:
 def _code_lines(text: str) -> list[tuple[str, str]]:
     """``(sign, body)`` for every added or removed line of *text* with its XML
     comments stripped; lines that were only comment or whitespace are dropped.
+    An unchanged line that a comment holds in one file and not in the other
+    counts as removed or added: the change commented it out, or back in.
 
     A comment is followed across lines, separately in the old file (removed and
     context lines) and the new one (added and context lines), up to the end of
@@ -146,27 +148,26 @@ def _code_lines(text: str) -> list[tuple[str, str]]:
         if sign == "@":
             in_comment = {"+": False, "-": False}
         elif sign == " ":
-            for side, inside in in_comment.items():
-                _, in_comment[side] = _without_comments(line[1:], inside)
+            old, in_comment["-"] = _without_comments(line[1:], in_comment["-"])
+            new, in_comment["+"] = _without_comments(line[1:], in_comment["+"])
+            if old != new:
+                out += [(side, body) for side, body in (("-", old), ("+", new)) if body]
         elif sign in in_comment:
             body, in_comment[sign] = _without_comments(line[1:], in_comment[sign])
-            body = " ".join(body.split())
             if body:
                 out.append((sign, body))
     return out
 
 
 def _without_comments(line: str, inside: bool) -> tuple[str, bool]:
-    """*line* without its XML comments, and whether one is still open at its
-    end; *inside* says whether one was open at its start."""
+    """*line* without its XML comments and surplus whitespace, and whether a
+    comment is still open at its end; *inside* says whether one was open at its start."""
     if inside:
         if "-->" not in line:
             return "", True
         line = line.split("-->", 1)[1]
-    line = _COMMENT.sub("", line)
-    if "<!--" in line:
-        return line.split("<!--", 1)[0], True
-    return line, False
+    line, opened, _ = _COMMENT.sub("", line).partition("<!--")
+    return " ".join(line.split()), bool(opened)
 
 
 def file_change(patch: FilePatch) -> FileChange:
