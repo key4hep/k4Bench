@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from k4bench import staging
-from k4bench.blame import reproduce
 from k4bench.blame.reproduce import (
     K4runReproducerFacts,
     artifact_name,
@@ -286,8 +285,8 @@ def test_render_contains_two_full_commands_and_only_display_precision_pct():
 
 def test_one_clone_gives_each_half_its_own_worktree_at_its_own_commit():
     # One clone (a second would only abort with "destination path already
-    # exists"), but never one working copy: setup.sh reuses an existing py-venv
-    # and plugin/build.sh an up-to-date .so, so a shared checkout would run the
+    # exists"), but never one working copy: the setup.sh of an older commit
+    # reuses any existing py-venv and plugin build, so a shared checkout would run the
     # AFTER release against the BEFORE release's venv and timing plugin.
     facts = _facts()
     assert facts is not None

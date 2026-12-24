@@ -14,16 +14,31 @@ K4BENCH_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 export K4BENCH_REPO
 export LD_LIBRARY_PATH="${K4BENCH_REPO}/plugin/install/lib:${K4BENCH_REPO}/plugin/build:${LD_LIBRARY_PATH}"
 
-# Leave an active virtual environment before the stack is sourced: deactivating
-# it later would restore the PATH from before the stack. Leave conda's too, since
-# the plugin build would pick up its libraries instead of the stack's
-if declare -F deactivate > /dev/null; then
-    deactivate
+# Leave an active virtual environment. Deactivating restores the PATH and
+# PYTHONHOME from before its activation: a stack sourced since then is kept
+if [ -n "${VIRTUAL_ENV:-}" ]; then
+    _path=":${PATH}:"
+    _path="${_path//":${VIRTUAL_ENV}/bin:"/:}"
+    _path="${_path#:}"
+    _pythonhome="${PYTHONHOME:-}"
+    if declare -F deactivate > /dev/null; then
+        deactivate
+    fi
+    unset VIRTUAL_ENV
+    export PATH="${_path%:}"
+    [ -z "${_pythonhome}" ] || export PYTHONHOME="${_pythonhome}"
+    unset _path _pythonhome
 fi
-while [ -n "${CONDA_PREFIX:-}" ] && declare -F conda > /dev/null; do
-    # conda runs its own Python, which an active stack's variables would break
-    PYTHONHOME="" PYTHONPATH="" conda deactivate || break
-done
+
+# Leave conda's environments too: the plugin build would pick up their libraries
+# instead of the stack's. conda runs its own Python, which an active stack's
+# variables would break
+if declare -F conda > /dev/null; then
+    for ((_level = ${CONDA_SHLVL:-0}; _level > 0; _level--)); do
+        PYTHONHOME="" PYTHONPATH="" conda deactivate || break
+    done
+    unset _level
+fi
 
 # Setup Key4HEP environment only if not already set
 if [ -z "${KEY4HEP_STACK:-}" ]; then
@@ -39,7 +54,7 @@ fi
 # one that runs: not the system's or conda's
 _python_prefix="$(python3 -c 'import sys; print(sys.base_prefix)' || true)"
 if [ -z "${KEY4HEP_STACK:-}" ] || [[ "${_python_prefix}" != /cvmfs/* ]]; then
-    echo "❌ No working Key4hep stack: python3 is $(command -v python3), KEY4HEP_STACK '${KEY4HEP_STACK:-}'."
+    echo "❌ No working Key4hep stack: python3 is $(command -v python3 || echo 'not found'), KEY4HEP_STACK '${KEY4HEP_STACK:-}'."
     echo "   Source setup.sh in a new shell."
     unset _python_prefix
     return 1
@@ -87,26 +102,26 @@ echo "🔄 Updating Python dependencies..."
 pip install --quiet --upgrade \
     -r "${K4BENCH_REPO}/requirements.txt" \
     -r "${K4BENCH_REPO}/dashboard/requirements.txt" \
-    -r "${K4BENCH_REPO}/docs/requirements.txt"
+    -r "${K4BENCH_REPO}/docs/requirements.txt" || return 1
 
 # Install k4bench itself, used from the checkout: only its metadata, which
 # pyproject.toml holds, can be out of date. The stack's build backend warns about
 # its own deprecations at every build: errors still show without them
 if [ "${K4BENCH_REPO}/pyproject.toml" -nt "${VIRTUAL_ENV}/k4bench-installed" ]; then
     echo "🔄 Installing k4bench..."
-    PYTHONWARNINGS=ignore pip install --quiet --no-build-isolation -e "${K4BENCH_REPO}[test]" \
-        && touch "${VIRTUAL_ENV}/k4bench-installed"
+    PYTHONWARNINGS=ignore pip install --quiet --no-build-isolation -e "${K4BENCH_REPO}[test]" || return 1
+    touch "${VIRTUAL_ENV}/k4bench-installed"
 fi
 
 # Build the k4Bench timing plugin (idempotent)
-bash "${K4BENCH_REPO}/plugin/build.sh"
+bash "${K4BENCH_REPO}/plugin/build.sh" || return 1
 
-# Check if pre-commit is already installed
-if ! pre-commit --version &>/dev/null; then
-    echo "🔄 Installing pre-commit hooks..."
-    pre-commit install
+# Install the git hook on every run: it records the Python that installed it,
+# which another stack replaces
+if (cd "${K4BENCH_REPO}" && pre-commit install > /dev/null); then
+    echo "✅ Pre-commit hooks installed."
 else
-    echo "✅ Pre-commit hooks are already installed."
+    echo "⚠️  Could not install the pre-commit hooks."
 fi
 
 # Capture all environment variables for the current session
@@ -123,7 +138,7 @@ echo "🔄 Saving all environment variables to .env file..."
 #    - This helps avoid potential conflicts or issues with Singularity/Apptainer.
 
 EXCLUDE_PATTERNS=(
-    PKG_CONFIG_PATH 
+    PKG_CONFIG_PATH
     ".*SINGULARITY.*"
     ".*APPTAINER.*"
     ALRB_CONT_IMAGE

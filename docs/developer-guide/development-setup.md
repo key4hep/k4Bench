@@ -44,7 +44,8 @@ Reading it top to bottom, it is idempotent and safe to re-source:
    dependencies, again whenever `pyproject.toml` changes.
 5. **Builds the timing plugins** via `plugin/build.sh` (idempotent — only
    recompiles changed sources).
-6. **Installs `pre-commit` hooks**.
+6. **Installs the `pre-commit` hook**, again on every run, since it records the
+   Python that installed it.
 7. **Captures the environment to `.env`** so Jupyter kernels can reproduce the
    Key4hep environment (it excludes a few huge/unsafe vars like `PKG_CONFIG_PATH`
    and Singularity/Apptainer ones).
@@ -55,7 +56,7 @@ k4Bench has an unusual dependency story because it lives inside Key4hep:
 
 | File | Holds | Installed how |
 | --- | --- | --- |
-| `pyproject.toml` `dependencies` | `pandas`, `plotly` | provided by Key4hep; `pip install --no-deps` avoids shadowing them |
+| `pyproject.toml` `dependencies` | `pandas`, `plotly`, `requests` | provided by Key4hep; `pip install --no-deps` avoids shadowing them |
 | `pyproject.toml` `[test]` extra | `pytest-cov` | `setup.sh` |
 | `requirements.txt` (root) | `codespell`, `pre-commit` | `setup.sh` |
 | `docs/requirements.txt` | MkDocs Material, mkdocstrings, … | `setup.sh`; docs workflow |
@@ -95,9 +96,10 @@ pre-commit install           # done by setup.sh
 pre-commit run --all-files   # run all hooks manually
 ```
 
-Configured hooks (`.pre-commit-config.yaml`) include `ruff` (lint, line length
-100, target py313) and `codespell` (with `.codespellrc`). CI does not separately
-run lint, so pre-commit is your guard.
+The configured hooks (`.pre-commit-config.yaml`) are the `ruff` linter (target
+py313) and checks of file syntax and whitespace; they fix what they can. CI does
+not separately run lint, so pre-commit is your guard. `codespell` (with
+`.codespellrc`) is installed too, but run by hand.
 
 ## Editor / Jupyter
 
