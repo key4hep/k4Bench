@@ -1430,6 +1430,25 @@ def _load_comment_cli():
     return module
 
 
+def test_a_recipe_appears_only_once_complete(monkeypatch):
+    from types import SimpleNamespace
+
+    import k4bench.blame.reproduce as reproduce
+
+    cli = _load_comment_cli()
+    monkeypatch.setattr(reproduce, "render_text", lambda facts: "recipe")
+    monkeypatch.setattr(reproduce, "artifact_name", lambda facts: "recipe.txt")
+    commands = []
+    monkeypatch.setattr(cli, "_run", lambda command: commands.append(command) or True)
+    publish = cli.reproducer_publisher(
+        eos_dir="root://eos.example//eos/reproducers/sim", data_url="https://data.example",
+        suite="sim", dry_run=False,
+    )
+    assert publish(SimpleNamespace(label="row")).endswith("/reproducers/sim/recipe.txt")
+    assert commands[-1][0] == "xrdcp"
+    assert commands[-1][-1] == "root://eos.example//eos/reproducers/sim/recipe.txt?eos.atomic=1"
+
+
 def test_the_cli_checks_the_threads_the_previous_report_attributed(monkeypatch, capsys):
     import argparse
 

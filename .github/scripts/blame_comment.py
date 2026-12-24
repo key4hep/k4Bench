@@ -164,7 +164,7 @@ def reproducer_publisher(
             local = Path(scratch) / name
             local.write_text(text, encoding="utf-8")
             if not _run(
-                ["xrdcp", "--force", str(local), f"{eos_dir.rstrip('/')}/{name}"]
+                ["xrdcp", "--force", str(local), f"{eos_dir.rstrip('/')}/{name}?eos.atomic=1"]
             ):
                 return None
         return target

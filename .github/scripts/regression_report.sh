@@ -85,7 +85,7 @@ echo "::group::3. Install k4bench"
 mkdir -p ~/.local/bin
 export PATH=~/.local/bin:"${PATH}"
 if [ ! -f ~/.local/bin/cvmfs-venv ]; then
-    curl -sL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh \
+    curl -fsSL --retry 3 --retry-delay 10 https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh \
         -o ~/.local/bin/cvmfs-venv
     chmod +x ~/.local/bin/cvmfs-venv
 fi
@@ -155,22 +155,29 @@ read -r REPORT_DIR REPRODUCER_DIR <<< "${LAYOUT_DIRS}"
     || { echo "ERROR: could not resolve the report and reproducer directories" >&2; exit 1; }
 EOS_REPORT_DIR="${EOS_ROOT}/${REPORT_DIR}"
 xrdfs "root://${EOS_FQDN}" mkdir -p "${EOS_REPORT_DIR}"
-# The summary of a report this one replaces goes first, so that no summary ever
-# describes another report than the one beside it. None is safe: the dashboard
-# then summarizes the report itself. One that could not be removed would be
-# trusted beside the new report, so the report is not replaced: EOS answers a
-# missing file with error 3011, and anything else leaves it unknown.
-if ! RM_ERROR="$(xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/summary.json" 2>&1)"; then
-    if STAT_ERROR="$(xrdfs "${EOS_FQDN}" stat "${EOS_REPORT_DIR}/summary.json" 2>&1)" \
-        || [[ "${STAT_ERROR}" != *"[3011]"* ]]; then
-        echo "ERROR: could not remove ${EOS_REPORT_DIR}/summary.json, so the report is not replaced: ${RM_ERROR} / ${STAT_ERROR}" >&2
+# What describes a report this one replaces, its summary and its blame sidecar,
+# goes first, so that neither ever stands beside another report than its own.
+# Neither is needed: the dashboard then summarizes the report itself, and shows
+# no attribution. One that could not be removed would be trusted beside the new
+# report, so the report is not replaced: EOS answers a missing file with error
+# 3011, and anything else leaves it unknown.
+remove_old() {
+    local path="${EOS_REPORT_DIR}/$1" rm_error stat_error
+    if rm_error="$(xrdfs "${EOS_FQDN}" rm "${path}" 2>&1)"; then return; fi
+    if stat_error="$(xrdfs "${EOS_FQDN}" stat "${path}" 2>&1)" \
+        || [[ "${stat_error}" != *"[3011]"* ]]; then
+        echo "ERROR: could not remove ${path}, so the report is not replaced: ${rm_error} / ${stat_error}" >&2
         exit 1
     fi
-fi
-xrdcp --force report/report.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/report.json"
+}
+remove_old summary.json
+remove_old blame.json
+# eos.atomic makes a file's name appear, or its content change, only once all of
+# it is written, so that no reader finds part of a report.
+xrdcp --force report/report.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/report.json?eos.atomic=1"
 echo "Uploaded to: ${EOS_REPORT_DIR}/report.json"
 if [[ -f report/summary.json ]]; then
-    xrdcp --force report/summary.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/summary.json" \
+    xrdcp --force report/summary.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/summary.json?eos.atomic=1" \
         && echo "Uploaded to: ${EOS_REPORT_DIR}/summary.json" \
         || echo "::warning::The ${K4BENCH_SUITE} summary.json was not uploaded."
 fi
@@ -186,15 +193,14 @@ echo "::endgroup::"
 # ── 5b. Blame sidecar (best-effort; must never affect the report or the email) ─
 # Runs *after* the report is uploaded and is fully isolated: a GitHub outage, a
 # rate limit, or a force-pushed develop must not fail the job. The whole block
-# is `{ ...; } || echo`, so any failure — build, upload, remote cleanup —
-# degrades to a log line instead of tripping `set -e`. When no blame.json is
-# produced (most nights: nothing to attribute; otherwise incomplete ranking,
-# timeout, or another best-effort failure), any sidecar an earlier run of this
-# night left on EOS is removed — report.json was just replaced above, and a
-# stale sidecar must not be joined to a report it never examined. Reuses the
-# report build's run cache for provenance (no re-download); GITHUB_TOKEN
-# enables PR resolution, and K4BENCH_LLM_* (if set) ranks the candidates via an
-# *off-box* hosted endpoint — never local inference on this benchmark runner,
+# is `{ ...; } || echo`, so any failure — build or upload — degrades to a log
+# line instead of tripping `set -e`. When no blame.json is produced (most
+# nights: nothing to attribute; otherwise incomplete ranking, timeout, or
+# another best-effort failure), the night has no sidecar: step 5 removed any an
+# earlier run left. Reuses the report build's run cache for provenance (no
+# re-download); GITHUB_TOKEN enables PR resolution, and K4BENCH_LLM_* (if set)
+# ranks the candidates via an *off-box* hosted endpoint — never local inference
+# on this benchmark runner,
 # which would contend for CPU. blame_report.py reads all of these straight from
 # the environment. A hard wall-clock limit also covers a provider that accepts
 # connections but never makes useful progress.
@@ -208,16 +214,10 @@ echo "::group::5b. Blame sidecar"
         --data-url "${K4BENCH_DATA_URL}" \
       || echo "No blame sidecar this night (nothing to attribute, incomplete ranking, timeout, or another best-effort failure)." >&2
     if [[ -f report/blame.json ]]; then
-        # Remove the previous sidecar before uploading: if the upload then
-        # fails, the night is left with *no* sidecar — absence is the safe
-        # state, a stale sidecar joined to the fresh report above is not.
-        xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/blame.json" 2>/dev/null || true
-        xrdcp --force report/blame.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/blame.json" \
+        xrdcp --force report/blame.json "root://${EOS_FQDN}/${EOS_REPORT_DIR}/blame.json?eos.atomic=1" \
           && echo "Uploaded to: ${EOS_REPORT_DIR}/blame.json"
-    elif xrdfs "${EOS_FQDN}" rm "${EOS_REPORT_DIR}/blame.json" 2>/dev/null; then
-        echo "Removed a previous run's blame.json for this night."
     fi
-} || echo "Blame sidecar upload/cleanup failed (best-effort; the report and email are unaffected)." >&2
+} || echo "Blame sidecar upload failed (best-effort; the report and email are unaffected)." >&2
 echo "::endgroup::"
 
 # ── 5c. Pull-request comments (best-effort; the only step that writes off-repo) ─

@@ -174,6 +174,20 @@ def test_input_is_fetched_locally_and_read_from_there(job_module, k4geo, tmp_pat
     )
 
 
+def test_every_input_of_a_ddsim_job_is_fetched(job_module, k4geo, monkeypatch):
+    processes = Processes()
+    monkeypatch.setattr(job_module.subprocess, "run", processes)
+    job = job_module.resolve(
+        _record(input_files="root://eos/a.hepmc root://eos/b.hepmc", ddsim_args=""),
+        dict(os.environ),
+    )
+    assert [command for command, _ in processes.calls] == [
+        ["xrdcp", "--force", "root://eos/a.hepmc", "/tmp/a.hepmc"],
+        ["xrdcp", "--force", "root://eos/b.hepmc", "/tmp/b.hepmc"],
+    ]
+    assert job.ddsim_args.split() == ["--inputFiles", "/tmp/a.hepmc", "/tmp/b.hepmc"]
+
+
 # ---------------------------------------------------------------------------
 # k4bench command
 # ---------------------------------------------------------------------------
@@ -560,6 +574,11 @@ def test_workflow_hands_the_whole_record_to_the_container():
     workflow = (ROOT / ".github" / "workflows" / "benchmark-detector.yml").read_text()
     assert "BENCHMARK_JOB:    ${{ toJSON(matrix) }}" in workflow
     assert "-e BENCHMARK_JOB" in workflow
+
+
+def test_workflow_hands_the_run_attempt_to_the_container():
+    workflow = (ROOT / ".github" / "workflows" / "benchmark-detector.yml").read_text()
+    assert '-e GITHUB_RUN_ATTEMPT="${{ github.run_attempt }}"' in workflow
 
 
 @pytest.mark.parametrize("suite", ["sim", "reco"])
