@@ -662,7 +662,8 @@ class RankingCard:
     #: a ranked list of pull requests needs to know when the model that produced
     #: it also thought the step was probably noise.
     assessment: StepAssessment | None = None
-    #: The recorded external changes, when every entry behind the card reads as
+    #: The recorded external changes, when every confirmed metric of the window
+    #: has an entry and all read as
     #: :attr:`~k4bench.blame.models.BlameEntry.likely_external`; else empty.
     likely_external: list[str] = field(default_factory=list)
 
@@ -751,7 +752,7 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
                     f"{c.name} {c.before} → {c.after}"
                     for _v, entry, _reused in items for c in entry.external_changes
                 ))
-                if all(
+                if len(items) == len(window_verdicts) and all(
                     entry.likely_external and not v.spans_detector_switch
                     for v, entry, _reused in items
                 ) else []

@@ -911,6 +911,27 @@ def test_an_unranked_candidate_shows_no_likelihood_rather_than_zero():
     assert list(frame["Why"])[1] == "Not scored by the ranker"
 
 
+def test_a_ruled_out_candidate_shows_why_and_no_likelihood(monkeypatch):
+    import pandas as pd
+
+    from dashboard.tabs import _regression_flags as flags
+    from k4bench.blame.models import CandidatePR
+
+    k4geo, other = (CandidatePR(
+        repo="key4hep/k4geo", number=n, title="t", author="a", url="u",
+        score=score, description="fits", ranked=True,
+    ) for n, score in ((700, 75.0), (2, 10.0)))
+    captured = {}
+    monkeypatch.setattr(flags.st, "dataframe", lambda data, **kw: captured.update(frame=data))
+    flags._render_candidate_rows([k4geo, other], {("key4hep/k4geo", 700): ("SiD · Zbb",)})
+    frame = captured["frame"]
+    assert list(frame["Pull request"]) == ["key4hep/k4geo#2", "key4hep/k4geo#700"]
+    assert frame["Likelihood"][0] == 10.0 and pd.isna(frame["Likelihood"][1])
+    assert frame["Why"][1] == (
+        "Ruled out (scored 75%): SiD · Zbb took the same step without loading its package"
+    )
+
+
 def test_candidate_ranking_shows_every_candidate_in_one_table():
     from k4bench.blame.models import CandidatePR
     candidates = [

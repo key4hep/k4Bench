@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, NamedTuple
 
 from k4bench.blame.evidence import ExternalChange
+from k4bench.provenance.diff import CHANGED
 
 
 #: The mandatory qualifier on every rendered ranking — a lead to verify, never
@@ -208,6 +209,18 @@ class RepoBlame:
     #: of its pull requests is held responsible for the step. Empty when there
     #: is no such scope or the runs did not record what they loaded.
     ruled_out_by: tuple[str, ...] = ()
+
+    @property
+    def searched(self) -> bool:
+        """Whether every pull request behind this movement could be found: a
+        commit range on GitHub, read in full. A package that was added or
+        removed has no range, and another forge's pull requests are not read, so
+        no candidates there means nobody looked."""
+        return (
+            self.status == CHANGED and self.repo is not None
+            and bool(self.base_commit) and bool(self.head_commit)
+            and not (self.commits_unavailable or self.truncated or self.truncation_reasons)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -489,19 +502,28 @@ class BlameEntry:
         return tuple(sorted(set.intersection(*carriers))) if carriers else ()
 
     @property
+    def repos_accounted_for(self) -> bool:
+        """Whether every tracked repository that moved was either searched for
+        pull requests (:attr:`RepoBlame.searched`) or is itself ruled out. True
+        when none moved."""
+        return all(r.searched or r.ruled_out_by for r in self.repos)
+
+    @property
     def likely_external(self) -> bool:
         """Whether something outside the tracked repositories (ROOT, Geant4, the
         OS, …) is the likeliest cause, by elimination: the step is read as real,
-        an external change was recorded across the window, and every pull request
-        in it was judged and is ruled out or scored below
+        an external change was recorded across the window, every tracked
+        repository that moved is accounted for (:attr:`repos_accounted_for`), and
+        every pull request was judged and is ruled out or scored below
         :data:`PLAUSIBLE_SCORE`.
 
-        An incomplete or unjudged candidate set eliminates nothing. Which
-        external change it was is not claimed."""
+        An incomplete or unjudged candidate set eliminates nothing. Commits
+        pushed without a pull request are not judged, and which external change
+        it was is not claimed."""
         return (
             bool(self.external_changes)
             and self.assessment is not None and self.assessment.verdict == "real_change"
-            and not self.discovery_incomplete
+            and self.repos_accounted_for
             and all(
                 c.ranked and (c.score < PLAUSIBLE_SCORE or self.ruled_out_by(c))
                 for c in self.candidates

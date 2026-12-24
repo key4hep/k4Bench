@@ -661,8 +661,16 @@ step reads as a real change, at least one external change was recorded across
 the window, and every pull request in it was judged and is ruled out or scored
 below 41%, where the ranker's "plausible mechanism" band starts. It is a
 conclusion by elimination: the recorded changes are listed beside it, but which
-of them is the cause is not claimed. The nightly email says the same in place of
-the candidate pull requests.
+of them is the cause is not claimed. A window in which a tracked package was
+added, removed or moved on a forge other than GitHub never gets the label, since
+its pull requests cannot be searched, unless that package is itself ruled out.
+Commits pushed to a repository without a pull request are not judged. The
+nightly email says the same in place of the candidate pull requests, when it
+holds for every metric confirmed in the window.
+
+A pull request that is [ruled out](pr-comments.md#when-a-comment-is-posted) of a
+regression stays in the ranking, listed last, without a likelihood and with the
+scopes that rule it out.
 
 ### Stack Changes tab
 

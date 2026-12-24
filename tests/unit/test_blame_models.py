@@ -545,6 +545,9 @@ def test_a_real_step_no_pull_request_explains_is_likely_external():
     # Ruled out counts as eliminated, whatever it scored.
     repos = _with_candidates(_pr(1, score=75.0), ruled_out_by=("SiD · single_e · x",))
     assert _external_entry(repos=repos).likely_external
+    # So does a repository nobody could search, once it is ruled out itself.
+    repos = _with_candidates(repo=None, ruled_out_by=("SiD · single_e · x",))
+    assert _external_entry(repos=repos).likely_external
 
 
 @pytest.mark.parametrize("over", [
@@ -554,7 +557,11 @@ def test_a_real_step_no_pull_request_explains_is_likely_external():
     {"repos": _with_candidates(_pr(1, score=PLAUSIBLE_SCORE))},
     {"repos": _with_candidates(_pr(1, score=3.0), _pr(2, ranked=False))},
     {"repos": _with_candidates(_pr(1, score=3.0), truncated=True)},
+    {"repos": _with_candidates(repo=None)},
+    {"repos": _with_candidates(status="added", base_commit=None)},
+    {"repos": _with_candidates(status="removed", head_commit=None)},
 ], ids=["nothing-external", "unassessed", "noise", "plausible-pull-request",
-        "unjudged-pull-request", "incomplete-search"])
+        "unjudged-pull-request", "incomplete-search", "another-forge",
+        "added-package", "removed-package"])
 def test_nothing_is_likely_external_without_the_whole_elimination(over):
     assert not _external_entry(**over).likely_external

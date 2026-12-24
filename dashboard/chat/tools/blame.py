@@ -161,13 +161,14 @@ def blame_window(key, window: dict) -> dict:
             "pr": f"{c.repo}#{c.number}", "title": c.title, "url": c.url, "author": c.author,
             "merged_at": c.merged_at, "ranked": c.ranked, "score": c.score if c.ranked else None,
             "why": c.description[:300], "against": c.against[:300],
+            "ruled_out_by": list(first.ruled_out_by(c)),
         }) for c in first.candidates[:6]],
         "repos_changed": [clean({
             "package": r.package, "status": r.status, "compare": r.compare_url,
             "n_candidates": len(r.candidates),
         }) for r in first.repos[:15]],
         "likely_external": (
-            all(e.likely_external for e in entries)
+            len(entries) == len(verdicts) and all(e.likely_external for e in entries)
             and not any(v.spans_detector_switch for v in verdicts)
         ) or None,
         "external_changes": [
@@ -186,7 +187,8 @@ BLAME = Tool(
     "most likely to have caused it (scored 0-100, or unranked when the candidate set "
     "is incomplete), the repositories that moved and the recorded external changes. `likely_external` "
     "marks a window none of whose pull requests is a plausible cause while an external "
-    "change (ROOT, Geant4, …) was recorded.",
+    "change (ROOT, Geant4, …) was recorded. A candidate with `ruled_out_by` is not a "
+    "plausible cause whatever it scored: those scopes took the same step without its package.",
     obj({"suite": SUITE, "night": NIGHT, "detector": DETECTOR, "sample": SAMPLE,
           "platform": PLATFORM}, ["suite", "detector"]),
     lambda a: f"Checking blame for {a.get('detector', '')}",

@@ -1019,6 +1019,20 @@ def test_a_likely_external_step_names_the_changes_and_no_pull_request():
         assert "Likely contributing pull requests" not in body
 
 
+def test_a_window_only_partly_attributed_is_not_called_external():
+    # The mean time has no blame entry, so nothing is known about its cause.
+    median = _windowed(first_confirmed_run_id="2026-06-27")
+    mean = _windowed(metric="mean_time_s", first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 18.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    for body in (to_html(_report(_group(median, mean)), blame=blame),
+                 to_markdown(_report(_group(median, mean)), blame=blame)):
+        assert "ikely external" not in body
+        assert "ranking for 1 of 2" in body
+
+
 def test_a_plausible_pull_request_keeps_its_ranking_beside_an_external_change():
     v = _windowed(first_confirmed_run_id="2026-06-27")
     blame = _external(

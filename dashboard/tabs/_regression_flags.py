@@ -343,15 +343,27 @@ def has_ranking(candidates: list[CandidatePR]) -> bool:
     return any(c.ranked for c in candidates)
 
 
-def _why(candidate: CandidatePR) -> str:
+#: ``(repo, number) -> scopes`` ruling a candidate out of a regression
+#: (:meth:`~k4bench.blame.models.BlameEntry.ruled_out_by`).
+_RuledOut = dict[tuple[str, int], tuple[str, ...]]
+
+
+def _why(candidate: CandidatePR, ruled_out_by: tuple[str, ...] = ()) -> str:
     """A candidate's reasoning cell: why the ranker scored it there, and — when
-    it gave one — what it said argues against it.
+    it gave one — what it said argues against it. For one that is ruled out, by
+    which scopes, since that decides it whatever the ranker said.
 
     Both in one cell rather than a second column: the counter-evidence is what
     lets a reader dismiss a wrong lead in a glance, and it is exactly the kind of
     text that turns a scannable ledger into a wall when it gets a column of its
     own. Streamlit truncates the cell and shows the rest on hover, so the ledger
     keeps its shape at any length."""
+    if ruled_out_by:
+        scored = f" (scored {candidate.score:.0f}%)" if candidate.ranked else ""
+        return (
+            f"Ruled out{scored}: {', '.join(ruled_out_by)} took the same step "
+            "without loading its package"
+        )
     if not candidate.ranked:
         return "Not scored by the ranker"
     if not candidate.against:
@@ -359,22 +371,29 @@ def _why(candidate: CandidatePR) -> str:
     return f"{candidate.description} · Against: {candidate.against}"
 
 
-def _render_candidate_rows(candidates: list[CandidatePR]) -> None:
+def _render_candidate_rows(
+    candidates: list[CandidatePR], ruled_out: _RuledOut | None = None,
+) -> None:
     """Render the complete candidate ledger using Streamlit's native sizing.
 
     A ranking response can be partial, so one candidate being judged does not
     mean they all were. An unjudged one shows an empty likelihood rather than a
     0% bar: it carries no score, and rendering the placeholder would put this
-    table's weakest verdict on a pull request nobody actually rated."""
+    table's weakest verdict on a pull request nobody actually rated. One in
+    *ruled_out* has no bar either, and is listed last."""
+    ruled_out = ruled_out or {}
+    candidates = sorted(candidates, key=lambda c: (c.repo, c.number) in ruled_out)
     records = [
         {
-            "Likelihood": c.score if c.ranked else None,
+            "Likelihood": (
+                c.score if c.ranked and (c.repo, c.number) not in ruled_out else None
+            ),
             "Pull request": f"{c.repo}#{c.number}",
             "Open": c.url,
             "Title": c.title,
             "Author": c.author or "—",
             "Merged": (c.merged_at or "")[:10] or "—",
-            "Why": _why(c),
+            "Why": _why(c, ruled_out.get((c.repo, c.number), ())),
         }
         for c in candidates
     ]
@@ -466,7 +485,7 @@ def render_step_assessment(entry) -> None:
     st.caption(f"{caption} — {reason}" if reason else f"{caption}.")
 
 
-def candidate_table(candidates: list[CandidatePR]) -> None:
+def candidate_table(candidates: list[CandidatePR], ruled_out: _RuledOut | None = None) -> None:
     """Ranked candidate pull requests as a ledger, mirroring :func:`flag_table`'s
     device: a bar scaled to the top candidate, plain-text identifiers, and one
     action link per row (open the PR).
@@ -479,7 +498,7 @@ def candidate_table(candidates: list[CandidatePR]) -> None:
     """
     if not has_ranking(candidates):
         return
-    _render_candidate_rows(candidates)
+    _render_candidate_rows(candidates, ruled_out)
 
 
 def render_candidate_ranking(
@@ -508,5 +527,8 @@ def render_candidate_ranking(
         return False
     st.caption(f"🤖 {RANKING_DISCLOSURE}")
     render_step_assessment(entry)
-    candidate_table(entry.candidates)
+    candidate_table(entry.candidates, {
+        (c.repo, c.number): scopes
+        for c in entry.candidates if (scopes := entry.ruled_out_by(c))
+    })
     return True

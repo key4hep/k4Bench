@@ -3204,16 +3204,34 @@ def test_the_store_keeps_failed_configs_out_of_derived_run_tables(monkeypatch):
 
 def test_a_window_no_pull_request_explains_is_told_apart_as_likely_external():
     tools, store = _tools()
-    entry = _entry("peak_vmem_mb", "2026-09-23", "2026-09-24", [7])
-    entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
-                                  "after": "559b66d6", "kind": "pin"}]
+    entries = [_entry(v.metric, "2026-09-23", "2026-09-24", [7], label=v.label)
+               for v in store.reports["2026-09-25"].groups[0].verdicts
+               if v.severity is Severity.CONFIRMED]
+    for entry in entries:
+        entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                      "after": "559b66d6", "kind": "pin"}]
 
-    def window():
+    def window(shown=entries):
         store.blames = {"2026-09-25": {"generated_at": "t", "report_night": "2026-09-25",
-                                       "entries": [entry]}}
+                                       "entries": shown}}
         out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
         return out["windows"][0]
 
     assert "likely_external" not in window()
-    entry["repos"][0]["candidates"][0]["score"] = 12
-    assert window()["likely_external"] is True
+    for entry in entries:
+        entry["repos"][0]["candidates"][0]["score"] = 12
+    whole = window()
+    assert whole["n_regressions"] == whole["n_attributed"] == len(entries) > 1
+    assert whole["likely_external"] is True
+    # One metric nobody attributed leaves the window's cause open.
+    assert "likely_external" not in window(entries[:1])
+
+
+def test_a_ruled_out_candidate_names_the_scopes_that_rule_it_out():
+    tools, store = _tools()
+    entry = _entry("peak_vmem_mb", "2026-09-23", "2026-09-24", [7])
+    entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    store.blames = {"2026-09-25": {"generated_at": "t", "report_night": "2026-09-25",
+                                   "entries": [entry]}}
+    out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+    assert out["windows"][0]["candidates"][0]["ruled_out_by"] == ["SiD"]
