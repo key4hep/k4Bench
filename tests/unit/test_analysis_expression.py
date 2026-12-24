@@ -133,6 +133,12 @@ def test_what_cannot_be_computed_is_refused_in_words(expression, match):
         _eval(expression)
 
 
+@pytest.mark.parametrize("expression", ["0x{} + n_hits", "n_hits ** 0x{}", "sum(pt * 0x{})"])
+def test_an_integer_past_a_floats_range_is_refused_in_words(expression):
+    with pytest.raises(ExpressionError, match="too large"):
+        _eval(expression.format("f" * 260))
+
+
 def test_no_expression_is_dear_to_compute():
     started = time.perf_counter()
     for expression in ("9**9**9**9", "10**10**10", "n_hits**10**10", "-" * 400):

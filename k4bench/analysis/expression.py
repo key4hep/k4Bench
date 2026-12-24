@@ -163,7 +163,7 @@ class _Scope:
             case ast.Constant(value=value):
                 if isinstance(value, bool) or not isinstance(value, int | float):
                     raise ExpressionError(f"{value!r} is not a number")
-                return np.float64(value)
+                return np.float64(_literal(value))
             case ast.Name(id=name):
                 return self._name(name, particle=particle)
             case ast.UnaryOp(op=ast.USub(), operand=operand):
@@ -293,6 +293,15 @@ def _particles(value, n: int) -> np.ndarray:
     return np.broadcast_to(value, (n,))
 
 
+def _literal(value: float) -> float:
+    """A written number as a float; a hexadecimal, octal or binary one can fit
+    :data:`MAX_LENGTH` and still be past a float's range."""
+    try:
+        return float(value)
+    except OverflowError:
+        raise ExpressionError("a number in the expression is too large") from None
+
+
 def _exponent(node: ast.AST) -> np.float64:
     """A power's exponent: a constant number of magnitude at most
     :data:`MAX_EXPONENT`."""
@@ -303,7 +312,7 @@ def _exponent(node: ast.AST) -> np.float64:
     if not (isinstance(node, ast.Constant) and isinstance(node.value, int | float)
             and not isinstance(node.value, bool)):
         raise ExpressionError("a power's exponent must be a number, e.g. pt**2")
-    exponent = sign * float(node.value)
+    exponent = sign * _literal(node.value)
     if abs(exponent) > MAX_EXPONENT:
         raise ExpressionError(f"a power's exponent must be at most {MAX_EXPONENT} in magnitude")
     return np.float64(exponent)
