@@ -1262,6 +1262,19 @@ def _crosses_into_predecessor(verdict: MetricVerdict) -> bool:
     return verdict.base_platform != verdict.onset_run_platform or verdict.spans_detector_switch
 
 
+def _decomposable_configs(
+    results_df: pd.DataFrame | None, reliability: dict[str, bool | None],
+) -> set[tuple[str, str]]:
+    """The config-nights a step's decomposition may read: the judgeable ones
+    (:func:`~k4bench.analysis.loader.judgeable_config_keys`) of runs whose host
+    was not unreliable. The step was judged without those runs, so its
+    decomposition must not measure them."""
+    return {
+        key for key in judgeable_config_keys(results_df)
+        if reliability.get(key[0]) is not False
+    }
+
+
 def _window_ends(
     run_dirs: tuple[str, ...],
     predecessor: PredecessorRuns | None,
@@ -1284,9 +1297,15 @@ def _window_ends(
     predecessor_by_release = dirs_by_release(predecessor.run_dirs)
     first_run = min((Path(d).name for d in run_dirs), default="")
     if judgeable_configs is not None:
-        judgeable_configs = judgeable_configs | judgeable_config_keys(
-            predecessor.frames.get(RESULTS)
-        )
+        # Only the nights the base end reads: a key names no detector or
+        # platform, so on a night both ran, the predecessor's clean run would
+        # vouch for this group's contended one.
+        judgeable_configs = judgeable_configs | {
+            key for key in _decomposable_configs(
+                predecessor.frames.get(RESULTS), predecessor.reliability,
+            )
+            if key[0].partition("@")[0] < first_run
+        }
 
     def dirs_for(window: tuple, crosses: bool) -> Sequence[str]:
         if not crosses:
@@ -1483,7 +1502,7 @@ def group_report_from_run_dirs(
         and (url := parse_run_dir(Path(d))["github_run_url"])
     )
     return _DECOMPOSITIONS[suite](
-        group, run_dirs, judgeable_config_keys(results_df), predecessor=before,
+        group, run_dirs, _decomposable_configs(results_df, reliability), predecessor=before,
     )
 
 

@@ -1033,6 +1033,11 @@ comparison, and treating the missing side as zero would report the whole detecto
 as newly appearing. A region present on one end only keeps `null` on the other:
 it genuinely appeared or disappeared.
 
+Each end is every night its release was measured, except those the step was not
+judged on: a failed config's, or a run on an unreliable host. The same nights
+make up `event_profile` and `component_deltas` below. A window inside one
+release has one run at each end.
+
 Region times are per-event *medians*: they describe the typical event, and they
 cannot see a step carried by a handful of long events. `event_profile`, read from
 the same files, says which of the two a timing step is:
