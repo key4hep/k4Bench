@@ -1709,6 +1709,60 @@ def _write_region_run(root: Path, night: str, release: str, hcal: float) -> str:
     return str(run_dir)
 
 
+def _add_regions(run_dir: Path, hcal: float) -> None:
+    """Give *run_dir* a region file charging *hcal* seconds per event to HCAL."""
+    source = _write_region_run(run_dir.parent / "regions", run_dir.name, run_dir.name, hcal)
+    (Path(source) / "baseline_regions.json").rename(run_dir / "baseline_regions.json")
+    shutil.rmtree(run_dir.parent / "regions")
+
+
+def test_a_contended_night_of_a_windows_release_stays_out_of_its_region_deltas(tmp_path):
+    # Both ends of the window are releases measured on a contended night as
+    # well; the step is judged without those nights, and so is where it landed.
+    walls = [100.0] * 9 + [500.0, 100.0, 500.0, 120.0, 120.5]
+    per_night = {
+        9: {"contended": True, "release": "2026-01-10"},
+        10: {"release": "2026-01-10"},
+        11: {"contended": True, "release": "2026-01-12"},
+        12: {"release": "2026-01-12"},
+        13: {"release": "2026-01-12"},
+    }
+    run_dirs = _make_history(tmp_path, walls, per_night)
+    for i, hcal in enumerate([1.0] * 9 + [9.0, 1.0, 90.0, 3.0, 3.0]):
+        _add_regions(run_dirs[i], hcal)
+    group = _report_for(run_dirs)
+    wall = next(v for v in group.regressions if v.metric == "wall_time_s")
+    assert (wall.last_accepted_run_id, wall.onset_run_id) == ("2026-01-11", "2026-01-13")
+    assert [(d.base, d.onset) for d in wall.region_deltas] == [(1.0, 3.0)]
+    assert (wall.event_profile.base.nights, wall.event_profile.onset.nights) == (1, 2)
+
+
+def test_a_contended_night_of_the_replaced_platform_stays_out_of_the_region_deltas(tmp_path):
+    _migration_tree(tmp_path, new_walls=[120.0, 120.5])
+    old_root = tmp_path / run_path(SIM, "DET") / _OLD_PLAT / _STACK / "single_e"
+    for run_dir in sorted(old_root.iterdir()):
+        _add_regions(run_dir, 9.0 if run_dir.name == "2026-01-09" else 1.0)
+    # The release before the switch was measured twice, contended the first time.
+    contended = old_root / "2026-01-09"
+    info = json.loads((contended / "run_info.json").read_text())
+    info["k4h_release"] = "key4hep-2026-01-10"
+    (contended / "run_info.json").write_text(json.dumps(info))
+    machine = json.loads((contended / "machine_info.json").read_text())
+    machine["load_avg_1m_end"] = 64.0
+    (contended / "machine_info.json").write_text(json.dumps(machine))
+    new_dirs = _new_platform_runs(tmp_path)
+    for run_dir in new_dirs:
+        _add_regions(Path(run_dir), 3.0)
+
+    group = group_report_from_run_dirs(
+        SIM, "DET", _NEW_PLAT, "single_e", new_dirs,
+        predecessor=lambda: _old_platform_runs(tmp_path),
+    )
+    wall = next(v for v in group.regressions if v.metric == "wall_time_s")
+    assert wall.last_accepted_run_id == "2026-01-10"
+    assert [(d.base, d.onset) for d in wall.region_deltas] == [(1.0, 3.0)]
+
+
 def _region_verdict(metric: str, base_run: str, onset_run: str) -> MetricVerdict:
     return MetricVerdict(
         detector="DET", platform=_PLAT, sample="single_e", label="baseline",
