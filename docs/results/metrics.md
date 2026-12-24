@@ -27,10 +27,6 @@ the first step of the second.
 
 `unattributed` is time in steps outside every subdetector, such as in the air or vacuum between them.
 
-!!! note "Older nightly runs"
-    Up to 24 December 2026, the plugin charged some steps to the wrong subdetector. Compare stepping
-    times only among later runs. Wall and event times are not affected.
-
 ## Memory
 
 | Metric | What it includes | Use it for |

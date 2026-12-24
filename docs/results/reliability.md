@@ -1,21 +1,10 @@
 # How reliable is a result?
 
-Run the same software twice and you get two different times. These are five nightly runs of ALLEGRO in November 2026,
-with the **same Key4hep release**, the same 800 electrons and identical hardware:
+Run the same software twice and you get two different times, even on the same machine. Repeats often agree within a
+few percent, but a single run can be much slower for no visible reason.
 
-| Night | Wall time | Median event | Mean event | Peak virtual memory |
-| --- | --- | --- | --- | --- |
-| 26 Nov | **630.4 s** | 0.525 s | 0.612 s | 5861 MB |
-| 27 Nov | 529.1 s | 0.462 s | 0.505 s | 5861 MB |
-| 28 Nov | 538.3 s | 0.475 s | 0.517 s | 5861 MB |
-| 29 Nov | 529.3 s | 0.464 s | 0.507 s | 5861 MB |
-| 30 Nov | 533.5 s | 0.470 s | 0.511 s | 5861 MB |
-
-Four nights agree to within 2 %. The first is 19 % slower, although it did nothing different, and the machine
-passed k4Bench's checks. With only that night, you would have reported a large slowdown that did not exist.
-
-Memory is another matter: it is the same every time. **A change of one percent in peak virtual memory is almost
-certainly real; the same change in time usually is not.**
+Memory is another matter: peak virtual memory is almost the same every time. **A change of one percent in peak virtual
+memory is almost certainly real; the same change in time usually is not.**
 
 ## What makes times vary
 
@@ -55,8 +44,8 @@ A nightly run counts as **unreliable** if one of these held on its machine:
 | CPU time taken by other virtual machines | above 2 % |
 | Swapping or thermal throttling | any |
 
-Unreliable runs are hidden from the dashboard's trends and never judged. As the night of 26 November
-shows, passing the checks does not guarantee an undisturbed run. This is why a change must appear
+Unreliable runs are hidden from the dashboard's trends and never judged. Passing the checks
+does not guarantee an undisturbed run. This is why a change must appear
 [on two nights](../guides/regressions.md#when-is-a-change-reported) before it counts as a regression.
 
 ## Does measuring slow things down?

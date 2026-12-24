@@ -8,7 +8,7 @@
   </a>
   <br><br>
   <b>Performance benchmarks for Key4hep simulation and reconstruction</b><br>
-  <a href="https://k4bench-dashboard.app.cern.ch/">Live dashboard</a> &nbsp;·&nbsp; <a href="https://key4hep.github.io/k4Bench/">Documentation</a>
+  👉 <a href="https://k4bench-dashboard.app.cern.ch/">Open the live dashboard</a> &nbsp;·&nbsp; 📖 <a href="https://key4hep.github.io/k4Bench/">Read the docs</a>
 </p>
 
 <br>
@@ -25,10 +25,10 @@ k4Bench measures how much time and memory a [Key4hep](https://key4hep.github.io/
 reconstruction needs, and which subdetector or algorithm is responsible. It works with any DD4hep geometry and any
 Gaudi options file, without changing either.
 
-- **Browse results.** The FCC detectors and SiD are benchmarked every night. Compare them on the
+- 📊 **Browse results.** The FCC detectors and SiD are benchmarked every night. Compare them on the
   [live dashboard](https://k4bench-dashboard.app.cern.ch/), with nothing to install.
-- **Run your own benchmark** on lxplus, or on any Linux machine with CVMFS.
-- **Analyse** your own results or the nightly ones in Python on Linux, macOS or WSL, without Key4hep.
+- ⚡ **Run your own benchmark** on lxplus, or on any Linux machine with CVMFS.
+- 🔭 **Analyse** your own results or the nightly ones in Python on Linux, macOS or WSL, without Key4hep.
 
 ## Quick start
 
@@ -41,14 +41,15 @@ k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml --e
         --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' --gun.distribution uniform"
 ```
 
-Which subdetector took the time?
+Then open your results in a local dashboard:
 
-```python
-from k4bench.analysis import load_region_timing
-
-regions = load_region_timing("logs/ALLEGRO_o1_v04")["baseline"]
-print(regions["at_location"].sum().nlargest(5))    # seconds of Geant4 stepping
+```bash
+cd dashboard
+K4BENCH_DATA_DIR=../logs/ALLEGRO_o1_v04 streamlit run app.py
 ```
+
+**Region Timing** shows which subdetector took the time. On a remote machine such as lxplus, you need to
+[forward the port](https://key4hep.github.io/k4Bench/guides/dashboard/#show-your-own-results).
 
 `k4bench --sweep` measures what removing each subdetector saves, and `k4bench k4run` times every algorithm of a
 reconstruction job. The [documentation](https://key4hep.github.io/k4Bench/) explains how to use them and how to tell a

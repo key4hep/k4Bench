@@ -33,14 +33,12 @@ k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml \
         --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' --gun.distribution uniform"
 ```
 
-![Stepping time, event loop time saved and total time saved for three ALLEGRO subdetectors](assets/figures/subdetector-cost-light.png#only-light){ width="760" }
-![Stepping time, event loop time saved and total time saved for three ALLEGRO subdetectors](assets/figures/subdetector-cost-dark.png#only-dark){ width="760" }
+Then look at the result in the [dashboard](guides/dashboard.md#show-your-own-results):
 
-*An example, not a reference: Key4hep nightly of 24 December 2026, AMD EPYC 7702.*
+![The dashboard ranking the ALLEGRO subdetectors by what removing each one saves](assets/screenshots/config-impact-light.png#only-light){ width="760" }
+![The dashboard ranking the ALLEGRO subdetectors by what removing each one saves](assets/screenshots/config-impact-dark.png#only-dark){ width="760" }
 
-Here most of the time is spent in the calorimeter barrel, yet leaving out the drift chamber (`DCH_v2`)
-saves the most. [Find the expensive subdetector](guides/subdetector-cost.md) explains why both are true, and
-has the exact settings behind the figure.
+[Find the expensive subdetector](guides/subdetector-cost.md) explains how to read it.
 
 ## Find your way
 

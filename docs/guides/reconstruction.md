@@ -39,18 +39,11 @@ for label, job in timing.items():
     print(label, per_event.nlargest(4).round(2), sep="\n")
 ```
 
-![Mean time per event of the slowest algorithms, with and without truth tracking](../assets/figures/algorithms-light.png#only-light){ width="760" }
-![Mean time per event of the slowest algorithms, with and without truth tracking](../assets/figures/algorithms-dark.png#only-dark){ width="760" }
-
-*20 events, the first one excluded. Key4hep nightly of 24 December 2026, AMD EPYC 7702. Your numbers will differ.*
-
-In this run, events take longer with truth tracking, but hardly because of the track finder itself. The largest part of
-the extra time is in `VertexFinder`, an algorithm the option does not touch directly. It also executes many more
-instructions, so it really does more work. It receives different tracks, which may well be the reason, but these
-numbers alone do not prove it.
+The algorithm you changed is not always the one that takes longer: others may receive different input and
+do more work.
 
 A component's time leaves out the components it calls, so the times add up. Look at all of them after a
-change, not just at the algorithm you edited.
+change, not just at the one you edited.
 
 !!! warning "Small differences"
     With a single run of a few events, a change of some percent can be noise. Compare

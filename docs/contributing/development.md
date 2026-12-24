@@ -50,8 +50,7 @@ Neither Key4hep nor `k4bench` has to be installed. The [Python API](../reference
 docstrings; the [command line](../reference/cli.md) page is written by hand, and `tests/unit/test_docs.py` checks it against
 the parser. If you move a page, add its old address to `redirects` in `mkdocs.yml`.
 
-The figures come from `scripts/docs_figures.py`. Only publish numbers that you have measured, and state the software, the
-number of events and the machine.
+Describe what the code does now, and how to read a result rather than the result of one run.
 
 ## Releases
 

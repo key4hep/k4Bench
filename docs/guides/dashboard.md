@@ -25,9 +25,8 @@ left. The **Releases** slider sets how far back the trends go.
 [Open **Config Impact**](https://k4bench-dashboard.app.cern.ch/?tab=Config+Impact&detector=ALLEGRO_o1_v04&platform=x86_64-el9-gcc16-opt&sample=single_e-_10GeV)
 for the latest run, in which every subdetector was removed in turn.
 
-![Config Impact: change from removing each ALLEGRO subdetector](../assets/screenshots/config-impact.png){ width="760" loading=lazy }
-
-*Screenshot of the run of 24 December 2026.*
+![Config Impact: change from removing each ALLEGRO subdetector](../assets/screenshots/config-impact-light.png#only-light){ width="760" loading=lazy }
+![Config Impact: change from removing each ALLEGRO subdetector](../assets/screenshots/config-impact-dark.png#only-dark){ width="760" loading=lazy }
 
 The cards name the subdetector with the largest effect on time, memory and output size. The ranking below them
 shows all of them for one metric. Region Timing gives the second view, the time spent *inside* each subdetector. The
@@ -38,9 +37,8 @@ two differ, for [good reasons](subdetector-cost.md#read-the-result).
 [Open **Time**](https://k4bench-dashboard.app.cern.ch/reconstruction?tab=Time&detector=CLD_o2_v09&platform=x86_64-el9-gcc16-opt&sample=p8_ee_Zbb_ecm91)
 on the Reconstruction page.
 
-![Time: phases of a CLD reconstruction job and the share of each algorithm](../assets/screenshots/reconstruction-time.png){ width="760" loading=lazy }
-
-*Screenshot of the run of 24 December 2026.*
+![Time: phases of a CLD reconstruction job and the share of each algorithm](../assets/screenshots/reconstruction-time-light.png#only-light){ width="760" loading=lazy }
+![Time: phases of a CLD reconstruction job and the share of each algorithm](../assets/screenshots/reconstruction-time-dark.png#only-dark){ width="760" loading=lazy }
 
 The cards show how long each phase of the job took, the rings which algorithms and services account for it. Switch
 to **Historical Trends** to follow an algorithm over many releases, or open **Components** for everything
@@ -58,12 +56,22 @@ known about one.
 
 ## Show your own results
 
-Install the dashboard's packages once. After that, point it at an output directory:
+Start the dashboard from the repository and point it at an output directory:
 
 ```bash
-pip install -r dashboard/requirements.txt
 cd dashboard
 K4BENCH_DATA_DIR=../logs/ALLEGRO_o1_v04 streamlit run app.py
+```
+
+Then open <http://localhost:8501>. For a single run, start with **Region Timing**; **Config Impact** needs a sweep.
+`setup.sh` has already installed what the dashboard needs; without it, run
+`pip install -r dashboard/requirements.txt` first.
+
+If the dashboard runs on a remote machine such as lxplus, forward the port from your own computer, using the name of
+the node you are on (`hostname`):
+
+```bash
+ssh -L 8501:localhost:8501 <user>@<node>.cern.ch
 ```
 
 Sections that need several nights, such as Regressions, are only available for the nightly data. To browse
