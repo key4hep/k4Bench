@@ -32,6 +32,9 @@ def _section(page: str, heading: str) -> str:
 def test_command_line_page_lists_every_option_and_default(heading, parser):
     section = _section("reference/cli.md", heading)
     documented = set(re.findall(r"`(--[a-z0-9-]+)", section))
+    listed = set(re.findall(r"^\| `(--[a-z0-9-]+)", section, re.M))
+    known = {option for action in parser._actions for option in action.option_strings}
+    assert listed <= known, f"no longer options: {listed - known}"
     for action in parser._actions:
         options = [o for o in action.option_strings if o.startswith("--")]
         if not options or "--help" in options:
@@ -45,6 +48,7 @@ def test_command_line_page_lists_every_option_and_default(heading, parser):
 def test_regression_guide_states_the_engines_rules():
     rules = _section("guides/regressions.md", "When is a change reported?")
     assert f"last {engine.BASELINE_WINDOW_RUNS} reliable runs" in rules
+    assert engine.MIN_BASELINE_RUNS == 7, "the page says at least seven reliable runs"
     assert f"z-score above {engine.Z_THRESHOLD}" in rules
     units = {
         "time": ("Time", 1000, "ms"),

@@ -72,7 +72,7 @@ plugins:
         user-guide/features/timing-plugins.md: results/metrics.md
         user-guide/features/analysis.md: guides/python.md
         user-guide/features/dashboard.md: guides/dashboard.md
-        user-guide/features/pr-comments.md: guides/regressions.md
+        user-guide/features/pr-comments.md: guides/regressions.md#k4bench-commented-on-my-pull-request
         examples/common-workflows.md: guides/compare.md
         examples/advanced-workflows.md: guides/compare.md
         architecture/overview.md: contributing/development.md
