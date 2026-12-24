@@ -14,9 +14,9 @@
 <br>
 
 
-[![Release](https://img.shields.io/github/v/release/key4hep/k4Bench?include_prereleases)](https://github.com/key4hep/k4Bench/releases) 
-[![Build status](https://img.shields.io/github/actions/workflow/status/key4hep/k4Bench/ci.yml?branch=main)](https://github.com/key4hep/k4Bench/actions/workflows/ci.yml?query=branch%3Amain) 
-[![codecov](https://codecov.io/gh/key4hep/k4Bench/graph/badge.svg?token=oYOxyHkHuP)](https://codecov.io/gh/key4hep/k4Bench) 
+[![Release](https://img.shields.io/github/v/release/key4hep/k4Bench?include_prereleases)](https://github.com/key4hep/k4Bench/releases)
+[![Build status](https://img.shields.io/github/actions/workflow/status/key4hep/k4Bench/ci.yml?branch=main)](https://github.com/key4hep/k4Bench/actions/workflows/ci.yml?query=branch%3Amain)
+[![codecov](https://codecov.io/gh/key4hep/k4Bench/graph/badge.svg?token=oYOxyHkHuP)](https://codecov.io/gh/key4hep/k4Bench)
 [![DOI](https://zenodo.org/badge/1229933191.svg)](https://doi.org/10.5281/zenodo.20268041)
 
 ---
@@ -53,14 +53,11 @@ you get the full set of metrics:
 git clone https://github.com/key4hep/k4Bench.git
 cd k4Bench
 
-# 2. Source setup.sh to source Key4hep, make a CVMFS-aware venv, install deps,
-# build the timing plugins, and install pre-commit hooks.
+# 2. Source setup.sh to source Key4hep, make a CVMFS-aware venv, install deps
+# and the k4bench command, build the timing plugins, and install pre-commit hooks.
 source setup.sh
 
-# 3. Install the k4bench command (editable)
-pip install --no-build-isolation -e .
-
-# 4. Benchmark a geometry (single particle-gun run)
+# 3. Benchmark a geometry (single particle-gun run)
 k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v03/ALLEGRO_o1_v03.xml \
         --events 100 \
         --ddsim-args="--enableGun --gun.particle e- --gun.distribution uniform"

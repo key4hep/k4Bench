@@ -1,11 +1,10 @@
+repos:
   - repo: https://github.com/charliermarsh/ruff-pre-commit
     rev: "v0.15.12"
     hooks:
       # Run the linter.
       - id: ruff
         args: [ --fix ]
-      # Run the formatter.
-      - id: ruff-format
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: "v6.0.0"
@@ -14,10 +13,8 @@
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
+        args: [ --unsafe ] # syntax only: mkdocs.yml has tags of its own
       - id: end-of-file-fixer
+        exclude: ^tests/fixtures/ # recorded output, kept as it was written
       - id: trailing-whitespace
-
-  - repo: https://github.com/psf/black
-    rev: "26.3.1"
-    hooks:
-      - id: black
+        exclude: ^tests/fixtures/

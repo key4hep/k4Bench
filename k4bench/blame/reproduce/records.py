@@ -63,6 +63,8 @@ class _Window:
     sample: str
     base_release: str
     onset_release: str
+    base_stack_setup: str
+    onset_stack_setup: str
     base_run: str
     onset_run: str
     base_url: str
@@ -102,6 +104,10 @@ def _window(
 
     base_events = _integer(base_info.get("n_events"))
     onset_events = _integer(onset_info.get("n_events"))
+    # The LCG view each run sourced: a run that recorded none ran on a stack
+    # that is no longer on CVMFS.
+    base_stack_setup = str(base_info.get("k4h_stack_setup") or "")
+    onset_stack_setup = str(onset_info.get("k4h_stack_setup") or "")
     base_commit = str(base_info.get("commit_sha") or "")
     onset_commit = str(onset_info.get("commit_sha") or "")
     base_url = str(base_info.get("github_run_url") or "")
@@ -109,13 +115,18 @@ def _window(
     base_run = str(getattr(verdict, "last_accepted_run_id", "") or "")
     onset_run = str(getattr(verdict, "onset_run_id", "") or "")
     if base_events is None or onset_events is None or not all(
-        (base_commit, onset_commit, base_url, onset_url, base_run, onset_run)
+        (
+            base_stack_setup, onset_stack_setup, base_commit, onset_commit,
+            base_url, onset_url, base_run, onset_run,
+        )
     ):
         return None
     return _Window(
         **expected,
         base_release=base_release,
         onset_release=onset_release,
+        base_stack_setup=base_stack_setup,
+        onset_stack_setup=onset_stack_setup,
         base_run=base_run,
         onset_run=onset_run,
         base_url=base_url,

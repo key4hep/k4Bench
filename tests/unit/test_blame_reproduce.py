@@ -6,12 +6,12 @@ import os
 import shlex
 import subprocess
 from dataclasses import replace
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
 from k4bench import staging
-from k4bench.blame import reproduce
 from k4bench.blame.reproduce import (
     K4runReproducerFacts,
     artifact_name,
@@ -39,12 +39,22 @@ def _row(**overrides):
     return SimpleNamespace(verdict=SimpleNamespace(**values))
 
 
+def _view(release: str) -> str:
+    """The setup.sh of the LCG weekday view that held *release*."""
+    day = date.fromisoformat(release).strftime("%a")
+    return (
+        f"/cvmfs/sft-nightlies.cern.ch/lcg/views/devkey-head/{day}"
+        "/x86_64-el9-gcc16-opt/setup.sh"
+    )
+
+
 def _info(release: str, run: str, **overrides):
     values = {
         "detector": "ILD_FCCee_v01",
         "platform": "x86_64-almalinux9-gcc14.2.0-opt",
         "sample": "single_e-_10GeV",
         "k4h_release_date": release,
+        "k4h_stack_setup": _view(release),
         "xml_path": "FCCee/ILD_FCCee/compact/ILD_FCCee_v01/ILD_FCCee_v01.xml",
         "github_run_url": f"https://github.test/actions/runs/{run}",
         "commit_sha": "c2f5766" * 5,
@@ -275,8 +285,8 @@ def test_render_contains_two_full_commands_and_only_display_precision_pct():
 
 def test_one_clone_gives_each_half_its_own_worktree_at_its_own_commit():
     # One clone (a second would only abort with "destination path already
-    # exists"), but never one working copy: setup.sh reuses an existing py-venv
-    # and plugin/build.sh an up-to-date .so, so a shared checkout would run the
+    # exists"), but never one working copy: the setup.sh of an older commit
+    # reuses any existing py-venv and plugin build, so a shared checkout would run the
     # AFTER release against the BEFORE release's venv and timing plugin.
     facts = _facts()
     assert facts is not None
@@ -308,9 +318,7 @@ def test_each_half_enters_its_own_worktree_before_setup_without_duplicate_build(
         _halves(body), ("before", "after"), ("2026-08-27", "2026-08-28")
     ):
         enter = half.index(f"cd ../k4Bench-{worktree}")
-        nightly = half.index(
-            f"source /cvmfs/sw-nightlies.hsf.org/key4hep/setup.sh --spack -r {release}"
-        )
+        nightly = half.index(f"stack_setup={_view(release)}")
         historical_setup = half.index("source setup.sh")
         assert enter < nightly < historical_setup
     assert "KEY4HEP_REPO=" not in body
@@ -345,7 +353,7 @@ def test_a_shared_input_is_fetched_once_and_a_differing_one_per_half():
     # own before reaching for it — in a subshell, so that release cannot
     # follow it into either half.
     fetch = shared.split("\n(\n")[2].split("\n)\n", 1)[0]
-    setup = "source /cvmfs/sw-nightlies.hsf.org/key4hep/setup.sh --spack -r 2026-08-27"
+    setup = f"stack_setup={_view('2026-08-27')}"
     assert fetch.index(setup) < fetch.index("xrdcp --force")
 
     # Differing sources are a workload difference, and each half has to run
@@ -411,22 +419,24 @@ def test_the_recipe_runs_as_a_script_and_fails_fast_in_every_stage():
         assert half.index("set -e") < half.index("cd ../k4Bench-")
 
 
-def test_a_failed_before_half_fails_the_whole_recipe(tmp_path, monkeypatch):
+def test_a_failed_before_half_fails_the_whole_recipe(tmp_path):
     # The half that matters is the one that can be silently skipped: without an
     # outer errexit, a BEFORE that never produced results is followed by an
     # AFTER that succeeds, and `bash recipe.txt` exits 0 with nothing to compare.
-    facts = _facts()
+    # Views that cannot exist, so the BEFORE half fails on them rather than on
+    # whatever this machine has mounted under /cvmfs.
+    absent = str(tmp_path / "absent-view" / "setup.sh")
+    facts = facts_from(
+        _row(),
+        _info("2026-08-27", "1", k4h_stack_setup=absent),
+        _info("2026-08-28", "2", k4h_stack_setup=absent),
+    )
     assert facts is not None
-    # Point the halves at a release root that cannot exist, so the BEFORE half
-    # fails on its own first line rather than on whatever this machine has
-    # mounted under /cvmfs.
-    absent = tmp_path / "absent-nightlies"
-    monkeypatch.setattr(reproduce.shell, "_NIGHTLY_REPO", str(absent))
     recipe = tmp_path / "recipe.txt"
     recipe.write_text(render_text(facts))
 
     # git is stubbed so the test neither clones nor reaches the network; the
-    # BEFORE half then fails for real on the absent CVMFS nightly.
+    # BEFORE half then fails for real on the absent view.
     stub = tmp_path / "bin"
     stub.mkdir()
     (stub / "git").write_text(
@@ -446,7 +456,7 @@ def test_a_failed_before_half_fails_the_whole_recipe(tmp_path, monkeypatch):
     )
     assert done.returncode != 0
     # Exactly one half attempted its release: the AFTER half never ran.
-    assert done.stderr.count(f"{absent}/key4hep/setup.sh") == 1
+    assert done.stderr.count("Recorded LCG view is no longer available") == 1
 
 
 def test_recorded_execution_settings_are_replayed_or_stated():
@@ -736,8 +746,10 @@ def test_k4run_artifact_name_tells_components_apart():
 
 
 def test_a_recipe_says_how_long_its_stacks_stay():
-    lcg = render_text(_k4run_facts())
-    assert "LCG reuses each weekday's nightly view after about a week" in lcg
-    assert "three weeks" not in lcg
-    spack = render_text(replace(_k4run_facts(), base_stack_setup="", onset_stack_setup=""))
-    assert "Key4hep nightlies are kept on CVMFS for about three weeks" in spack
+    body = render_text(_k4run_facts())
+    assert "LCG reuses each weekday's nightly view after about a week" in body
+
+
+def test_a_run_without_a_recorded_view_has_no_recipe():
+    assert _facts(k4h_stack_setup="") is None
+    assert _k4run_facts(k4h_stack_setup="") is None

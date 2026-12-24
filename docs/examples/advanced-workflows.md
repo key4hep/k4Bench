@@ -82,29 +82,32 @@ k4bench --xml $K4GEO/FCCee/IDEA/compact/IDEA_o1_v03/IDEA_o1_v03.xml \
                       --gun.particle e- --random.enableEventSeed --random.seed 42"
 ```
 
-## Compare two Key4hep releases
+## Compare two Key4hep nightlies
 
-Run the same benchmark under two stacks, then diff. The cleanest way is two
-shells (or two `setup.sh` invocations with different `KEY4HEP_VERSION`), writing
-to release-tagged directories:
+Run the same benchmark under two stacks, then diff. `-r` names the weekday's
+build to source, from the last week. Use a new shell for each, one after the
+other: `setup.sh` makes `py-venv` and the plugins again for the second stack.
+Write to separate directories:
 
 ```bash
 # Shell A
-KEY4HEP_VERSION=2026-03-10 source setup.sh
-k4bench --xml ALLEGRO_o1_v03.xml --sweep --output-dir logs/rel_2026-03-10 \
+source /cvmfs/sw-nightlies.hsf.org/key4hep/setup.sh -r Tue
+source setup.sh
+k4bench --xml ALLEGRO_o1_v03.xml --sweep --output-dir logs/nightly_tue \
         --ddsim-args="--enableGun --gun.particle e-"
 
 # Shell B
-KEY4HEP_VERSION=2026-04-08 source setup.sh
-k4bench --xml ALLEGRO_o1_v03.xml --sweep --output-dir logs/rel_2026-04-08 \
+source /cvmfs/sw-nightlies.hsf.org/key4hep/setup.sh -r Fri
+source setup.sh
+k4bench --xml ALLEGRO_o1_v03.xml --sweep --output-dir logs/nightly_fri \
         --ddsim-args="--enableGun --gun.particle e-"
 ```
 
 ```python
 from k4bench.analysis import load_results
-a = load_results("logs/rel_2026-03-10").set_index("label")["wall_time_s"]
-b = load_results("logs/rel_2026-04-08").set_index("label")["wall_time_s"]
-print((b - a).sort_values())   # negative = faster in the newer release
+a = load_results("logs/nightly_tue").set_index("label")["wall_time_s"]
+b = load_results("logs/nightly_fri").set_index("label")["wall_time_s"]
+print((b - a).sort_values())   # negative = faster in the newer nightly
 ```
 
 For continuous cross-release tracking, the
