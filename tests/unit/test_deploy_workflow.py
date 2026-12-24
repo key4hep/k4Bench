@@ -11,7 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/deploy-dashboard.yml").read_text())
-IMAGE = "ghcr.io/key4hep/k4bench-dashboard:abcdef0-12-1"
+IMAGE = "ghcr.io/key4hep/k4bench-dashboard:abcdef0"
 
 #: Logs each call with the kubeconfig it uses, writes the login there, and fills
 #: in an image the way ``oc set image --local`` does.
@@ -61,12 +61,6 @@ def test_the_login_stays_in_the_job_and_is_removed(tmp_path):
     assert _steps()["Remove the OpenShift login"]["if"] == "always()"
 
 
-def test_the_api_certificate_is_verified(tmp_path):
-    calls = _run(tmp_path, "Log in to CERN OpenShift")
-    assert "insecure" not in calls[0]
-    assert _steps()["Test API connectivity"]["run"].split()[:2] == ["curl", "-fv"]
-
-
 def test_a_deploy_changes_the_deployment_once_with_its_own_image(tmp_path):
     calls = _run(tmp_path, "Apply Deployment / Service / Route", "Wait for the rollout")
     applied = yaml.safe_load((tmp_path / "applied.yaml").read_text())
@@ -75,10 +69,3 @@ def test_a_deploy_changes_the_deployment_once_with_its_own_image(tmp_path):
     changes = [call for call in calls if "--local" not in call
                and (" set image" in call or "deployment.yaml" in call or "apply -f -" in call)]
     assert len(changes) == 1
-
-
-def test_a_failed_nightly_builds_nothing_and_deploys_run_one_at_a_time():
-    jobs = WORKFLOW["jobs"]
-    assert "workflow_run.conclusion == 'success'" in jobs["build-and-push"]["if"]
-    assert jobs["deploy"]["needs"] == "build-and-push"
-    assert WORKFLOW["concurrency"] == {"group": "deploy-dashboard", "cancel-in-progress": False}

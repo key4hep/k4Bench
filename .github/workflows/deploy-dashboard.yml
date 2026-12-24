@@ -54,9 +54,7 @@ jobs:
         id: build
         run: |
           image_base="ghcr.io/${{ github.repository_owner }}/k4bench-dashboard"
-          # A tag of its own for every build: a nightly rebuild of an unchanged
-          # commit changes the Deployment too, and so replaces the pod.
-          image="${image_base}:${GITHUB_SHA::7}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="${image_base}:${GITHUB_SHA::7}"
 
           # The runner's CPU set keeps the build off the CPUs of benchmarks
           # running beside it.
@@ -106,8 +104,8 @@ jobs:
             --token="${OC_TOKEN// /}" \
             --server="${OC_SERVER// /}"
 
-      # The image is filled in before the Deployment is applied, so that applying
-      # it is the one change, and starts the one rollout, of a deploy.
+      # The image is filled in before the Deployment is applied, so that a deploy
+      # changes it once: one rollout for a new commit, none for an unchanged one.
       - name: Apply Deployment / Service / Route
         env:
           IMAGE: ${{ needs.build-and-push.outputs.image }}
