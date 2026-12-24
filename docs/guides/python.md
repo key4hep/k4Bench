@@ -1,7 +1,7 @@
 # Analyse results in Python
 
-Results are CSV and JSON files, and `k4bench.analysis` loads them into pandas. This works on any laptop,
-without Key4hep: install the package with Python 3.13 or newer.
+Results are CSV and JSON files, and `k4bench.analysis` loads them into pandas. This works without
+Key4hep, on Linux, macOS or Windows with WSL. Install the package with Python 3.13 or newer:
 
 ```bash
 pip install k4bench

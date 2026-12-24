@@ -67,8 +67,8 @@ adds `rss_delta_mb`. A negative memory value means that it could not be read.
 | `interval_counts` | Per event: number of timed steps in each subdetector |
 | `event_wall_seconds` | Time of the event |
 | `event_region_sum_seconds` | Stepping time summed over all subdetectors |
-| `event_unaccounted_seconds` | The rest: time outside stepping, and the plugin's own work |
-| `per_step_timer_overhead_ns` | Measured cost of one timer reading |
+| `event_unaccounted_seconds` | The rest of the event: its first step, the time after the last one, and the plugin's own work |
+| `per_step_timer_overhead_ns` | Approximate cost of timing one step |
 
 `unattributed` collects steps outside every top-level subdetector.
 

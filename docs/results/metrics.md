@@ -20,9 +20,10 @@ from all of them, because it also fills caches and may finish start-up work.
 
 ### Stepping time and total time
 
-Stepping times do not add up to the wall time. They leave out start-up, the first step of each event,
-and everything Geant4 does between steps. The rest is recorded as `event_unaccounted_seconds`, which includes
-k4Bench's own bookkeeping.
+Stepping times do not add up to the wall time, because start-up is not part of any event. Nor do they quite add up
+to the event time. The difference is recorded as `event_unaccounted_seconds`: the first step of each event, which is
+not timed, what happens after the last one, and k4Bench's own bookkeeping. The time between two tracks counts towards
+the first step of the second.
 
 `unattributed` is time in steps outside every subdetector, such as in the air or vacuum between them.
 

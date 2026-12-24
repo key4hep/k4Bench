@@ -30,7 +30,7 @@ one subdetector at a time:
 ```bash
 k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml \
         --sweep-detectors ECalBarrel EMEC_turbine DCH_v2 --events 200 \
-        --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' ..."
+        --ddsim-args="--enableGun --gun.particle e- --gun.energy '10*GeV' --gun.distribution uniform"
 ```
 
 ![Stepping time, event loop time saved and total time saved for three ALLEGRO subdetectors](assets/figures/subdetector-cost-light.png#only-light){ width="760" }
@@ -40,7 +40,7 @@ k4bench --xml $K4GEO/FCCee/ALLEGRO/compact/ALLEGRO_o1_v04/ALLEGRO_o1_v04.xml \
 
 Here most of the time is spent in the calorimeter barrel, yet leaving out the drift chamber (`DCH_v2`)
 saves the most. [Find the expensive subdetector](guides/subdetector-cost.md) explains why both are true, and
-has the full command.
+has the exact settings behind the figure.
 
 ## Find your way
 

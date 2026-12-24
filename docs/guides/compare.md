@@ -34,7 +34,7 @@ for run in ["logs/before", "logs/after"]:
 
 before, after = (load_region_timing(run)["baseline"]["at_location"].sum()
                  for run in ["logs/before", "logs/after"])
-print(pd.DataFrame({"before": before, "after": after, "change": after - before})
+print(pd.DataFrame({"before": before, "after": after, "change": after.sub(before, fill_value=0)})
       .sort_values("change", key=abs, ascending=False).head())
 ```
 

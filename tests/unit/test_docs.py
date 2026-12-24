@@ -1,5 +1,5 @@
 """The documentation against the code it describes: command-line options, the
-rules of the regression report, and the analysis functions its guides use."""
+rules of the regression report, and the Python examples of a guide."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from k4bench.analysis import load_component_timing, load_event_timing, load_results
 from k4bench.cli import _build_k4run_parser, _build_parser
 from k4bench.regression import engine
 from k4bench.results import reliability
@@ -67,14 +66,15 @@ def test_reliability_page_states_the_checks_limits():
     assert reliability.MAX_LOAD_PER_CORE == 1, "the page says one process per core"
 
 
-def test_the_guides_analysis_examples_run():
-    runs = load_results(RECO_RUN).set_index("label")
-    assert (runs.loc["baseline", "wall_time_s"] - runs["wall_time_s"])["baseline"] == 0
-    events = load_event_timing(RECO_RUN)["baseline"]
-    assert not events.query("event_number > 0")["event_time_s"].empty
+def test_reconstruction_guides_python_examples_run(tmp_path, monkeypatch):
+    """The code blocks as printed, on a recorded run in place of the reader's."""
+    text = (DOCS / "guides/reconstruction.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```python\n(.*?)^```$", text, re.M | re.S)
+    # The recorded run has no memory pass.
+    blocks = [block for block in blocks if "load_component_heap" not in block]
+    assert blocks
 
-    job = load_component_timing(RECO_RUN)["baseline"]
-    assert (job.execute["wall_s"].iloc[1:].mean() > 0).any()
-    assert "instructions" in job.execute
-    assert job.phase_seconds()["execute"] > 0
-    assert not job.lifecycle["initialize"]["wall_s"].nlargest(3).empty
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "CLDReconstruction").symlink_to(RECO_RUN)
+    monkeypatch.chdir(tmp_path)
+    exec("\n".join(blocks), {})

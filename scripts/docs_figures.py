@@ -46,8 +46,11 @@ THEMES = {
 def subdetector_cost(*sweeps: str) -> go.Figure:
     """What each removed subdetector costs, by three measures, averaged over *sweeps*."""
     rows = []
+    n_events = set()
     for sweep in sweeps:
-        wall = load_results(sweep).set_index("label")["wall_time_s"]
+        runs = load_results(sweep).set_index("label")
+        n_events |= set(runs["n_events"])
+        wall = runs["wall_time_s"]
         loop = {k: v["event_time_s"].sum() for k, v in load_event_timing(sweep).items()}
         inside = load_region_timing(sweep, ["baseline"])["baseline"]["at_location"].sum()
         for label in wall.index.drop("baseline"):
@@ -58,9 +61,11 @@ def subdetector_cost(*sweeps: str) -> go.Figure:
                 "Event loop saved by removing it": loop["baseline"] - loop[label],
                 "Total time saved by removing it": wall["baseline"] - wall[label],
             })
+    if len(n_events) != 1:
+        raise SystemExit(f"The runs have different numbers of events: {sorted(n_events)}")
     table = pd.DataFrame(rows).groupby("name").mean()
     print(table.round(1).to_string())
-    return grouped_bars(table.sort_values("Stepping time inside it"), "Time for 200 events [s]")
+    return grouped_bars(table.sort_values("Stepping time inside it"), f"Time for {n_events.pop()} events [s]")
 
 
 def algorithms(run: str) -> go.Figure:

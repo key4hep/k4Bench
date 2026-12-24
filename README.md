@@ -28,7 +28,7 @@ Gaudi options file, without changing either.
 - **Browse results.** The FCC detectors and SiD are benchmarked every night. Compare them on the
   [live dashboard](https://k4bench-dashboard.app.cern.ch/), with nothing to install.
 - **Run your own benchmark** on lxplus, or on any Linux machine with CVMFS.
-- **Analyse** your own results or the nightly ones in Python, on any laptop.
+- **Analyse** your own results or the nightly ones in Python on Linux, macOS or WSL, without Key4hep.
 
 ## Quick start
 

@@ -23,8 +23,8 @@ source setup.sh
 ```
 
 ??? note "Install from PyPI"
-    `pip install k4bench` is enough to [analyse results](guides/python.md) on any machine with Python
-    3.13 or newer. Inside a Key4hep environment, use `pip install --no-deps k4bench` to keep the
+    `pip install k4bench` is enough to [analyse results](guides/python.md) on Linux, macOS or WSL with
+    Python 3.13 or newer. Inside a Key4hep environment, use `pip install --no-deps k4bench` to keep the
     packages of the stack. This version can also run benchmarks, but without the plugins: you get the
     time and memory of the whole run, not those of events, subdetectors or algorithms.
 
