@@ -159,7 +159,9 @@ def _component_table(
     )
     table = pd.DataFrame({
         "Component": [f"{name} ⚠" if flagged[name] else name for name in order],
-        "Kind": choices["category"].str.capitalize().to_numpy(),
+        # Not .str.capitalize(): Key4hep's Arrow, unlike PyPI's, has no Unicode
+        # functions for it.
+        "Kind": [category.capitalize() for category in choices["category"]],
         "Per event": rows["seconds_per_event"].to_numpy() * 1e3,
         "Time per event": [memory.spark(_event_times(timing, name)) for name in order],
         "Initialize": rows["initialize_s"].to_numpy() * 1e3,
