@@ -4,14 +4,47 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 RECO_RUN = Path(__file__).resolve().parents[1] / "fixtures" / "reco_run"
 
 _MIB = 1024**2
+
+_DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
+
+
+def _dashboard_modules() -> dict[str, ModuleType]:
+    """The dashboard's own modules among the loaded ones, by name."""
+    root = f"{_DASHBOARD_DIR}/"
+    return {
+        name: module for name, module in list(sys.modules.items())
+        if isinstance(module, ModuleType)
+        and (vars(module).get("__file__") or "").startswith(root)
+    }
+
+
+@pytest.fixture(autouse=True)
+def _dashboard_modules_as_found() -> Iterator[None]:
+    """Leave the dashboard's modules as the test found them.
+
+    An ``AppTest`` app runs in the test process and stubs the dashboard's
+    readers by assigning to its modules, which would otherwise reach every
+    later test. A module the test was the first to import is dropped, since
+    its unstubbed state is unknown."""
+    found = {name: (module, dict(vars(module))) for name, module in _dashboard_modules().items()}
+    yield
+    for name in _dashboard_modules().keys() - found.keys():
+        del sys.modules[name]
+    for module, attributes in found.values():
+        namespace = vars(module)
+        for added in namespace.keys() - attributes.keys():
+            del namespace[added]
+        namespace.update(attributes)
 
 
 def write_reco_run_with_heap(parent: Path, name: str = "run", date: str | None = None) -> Path:
