@@ -2488,11 +2488,25 @@ def test_an_unreadable_error_body_still_fails_over():
     assert router.status()["best"].startswith("down for")
 
 
-@pytest.mark.parametrize("data", ["null", "[1]"])
-def test_a_reply_of_json_that_is_no_object_moves_to_the_next_model(data):
-    router, _ = _router({"best": [_Reply([f"data: {data}"])], "next": [_text("x")]})
+@pytest.mark.parametrize("chunk", [
+    None,
+    [1],
+    {"choices": 1},
+    {"choices": [None]},
+    {"choices": [{"delta": "bad"}]},
+    {"choices": [{"delta": {"content": ["bad"]}}]},
+    {"choices": [{"delta": {"tool_calls": ["bad"]}}]},
+    {"choices": [{"delta": {"tool_calls": [{"index": "bad"}]}}]},
+    {"choices": [{"delta": {"tool_calls": [{"function": "bad"}]}}]},
+    {"choices": [{"delta": {"tool_calls": [{"function": {"name": "sql", "arguments": {"a": 1}}}]}}]},
+])
+def test_a_malformed_chunk_moves_to_the_next_model(chunk):
+    lines = [_sse(content="partial"), "data: " + json.dumps(chunk), _sse(finish="stop")]
+    router, _ = _router({"best": [_Reply(lines)], "next": [_text("x")]})
 
-    assert _drain(router)[-1].model == "next"
+    events = _drain(router)
+
+    assert events[-1].model == "next" and events[-1].content == "x"
 
 
 def test_a_model_listing_that_is_no_object_filters_nothing():

@@ -267,11 +267,11 @@ class ModelRouter:
                         text.append(payload)
                         yield TextDelta(payload)
                     elif kind == "tool":
-                        slot = calls.setdefault(payload.get("index", 0), {"id": "", "name": "", "args": ""})
-                        slot["id"] = payload.get("id") or slot["id"]
-                        fn = payload.get("function") or {}
-                        slot["name"] += fn.get("name") or ""
-                        slot["args"] += fn.get("arguments") or ""
+                        index, call_id, name, args = payload
+                        slot = calls.setdefault(index, {"id": "", "name": "", "args": ""})
+                        slot["id"] = call_id or slot["id"]
+                        slot["name"] += name
+                        slot["args"] += args
                     elif kind == "finish":
                         finish = payload
                 if finish == "length":
@@ -356,24 +356,41 @@ class ModelRouter:
                         chunk = json.loads(data)
                     except ValueError:
                         continue
-                    if not isinstance(chunk, dict):
-                        continue
-                    if chunk.get("error"):
-                        raise _CallFailed(str(chunk["error"])[:300], kind=_error_kind(chunk["error"]))
-                    for choice in chunk.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        if delta.get("content"):
-                            yield "text", delta["content"]
-                        for tc in delta.get("tool_calls") or []:
-                            yield "tool", tc
-                        if choice.get("finish_reason"):
-                            finished = True
-                            yield "finish", choice["finish_reason"]
+                    for kind, payload in _events(chunk):
+                        finished = finished or kind == "finish"
+                        yield kind, payload
             except requests.RequestException as exc:
                 raise _CallFailed(f"{type(exc).__name__}: {exc}") from exc
             if not finished:
                 raise _CallFailed("the stream ended before the reply finished")
             _drain(lines)
+
+
+def _events(chunk) -> list[tuple[str, object]]:
+    """What one chunk of a stream says, in order: ``("text", str)``,
+    ``("tool", (index, id, name, arguments))`` and ``("finish", reason)``.
+    Raises :class:`_CallFailed` for an error the gateway sent, and for a chunk
+    of any other shape than the API's: the reply cannot be trusted then."""
+    events: list[tuple[str, object]] = []
+    try:
+        if chunk.get("error"):
+            raise _CallFailed(str(chunk["error"])[:300], kind=_error_kind(chunk["error"]))
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            # Joined to a str, which only another str can be.
+            if text := "" + (delta.get("content") or ""):
+                events.append(("text", text))
+            for call in delta.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                events.append(("tool", (
+                    int(call.get("index") or 0), call.get("id"),
+                    "" + (fn.get("name") or ""), "" + (fn.get("arguments") or ""),
+                )))
+            if choice.get("finish_reason"):
+                events.append(("finish", choice["finish_reason"]))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise _CallFailed(f"malformed chunk: {exc}") from exc
+    return events
 
 
 def _kind(status: int | None) -> str:
