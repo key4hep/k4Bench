@@ -1159,12 +1159,11 @@ def test_rerun_confirming_a_later_window_shows_both_changes():
     (window_picker,) = [
         c for c in at.segmented_control if c.label == "Change window"
     ]
-    # Each pill displays its own size, so the split is legible before clicking
-    # (the leading badge becomes the pill's icon, so it is not part of the
-    # label), while the stored value stays the plain window label.
+    # Each pill displays its badge and its own size, so the split is legible
+    # before clicking, while the stored value stays the plain window token.
     assert list(window_picker.options) == [
-        f"2026-07-04 → {NIGHT} · **1 regression**",
-        "2026-07-01 → 2026-07-04 · **1 regression**",
+        f"🔴 2026-07-04 → {NIGHT} · **1 regression**",
+        "🔴 2026-07-01 → 2026-07-04 · **1 regression**",
     ]
     # The stored value is the URL-safe token an emailed deep link carries.
     assert window_picker.value == f"2026-07-04..{NIGHT}"
@@ -1238,7 +1237,7 @@ def test_window_deep_link_opens_that_change_window():
     (picker,) = [c for c in at.segmented_control if c.label == "Change window"]
     # The linked window is selected even though the other one is larger and
     # therefore leads the pill order.
-    assert picker.options[0] == "2026-07-01 → 2026-07-04 · **2 regressions**"
+    assert picker.options[0] == "🔴 2026-07-01 → 2026-07-04 · **2 regressions**"
     assert picker.value == f"2026-07-04..{NIGHT}"
     captions = " ".join(c.value for c in at.caption)
     assert f"Change entered: **2026-07-04 → {NIGHT}**" in captions
@@ -1255,7 +1254,7 @@ def test_watch_metrics_stay_reachable_beside_the_change_windows():
     )
     (picker,) = [c for c in at.segmented_control if c.label == "Change window"]
     assert list(picker.options) == [
-        "2026-07-01 → 2026-07-04 · **1 regression**", "Watch · **1 metric**",
+        "🔴 2026-07-01 → 2026-07-04 · **1 regression**", "⚠️ Watch · **1 metric**",
     ]
     at = picker.set_value("watch").run()
     assert not at.exception, at.exception
@@ -1324,8 +1323,8 @@ def test_open_and_same_release_windows_on_one_onset_stay_distinct():
     )
     (picker,) = [c for c in at.segmented_control if c.label == "Change window"]
     assert sorted(picker.options) == [
-        "up to 2026-07-04 · **1 regression**",
-        "within 2026-07-04 (2026-07-03 → 2026-07-04) · **1 regression**",
+        "🔴 up to 2026-07-04 · **1 regression**",
+        "🔴 within 2026-07-04 (2026-07-03 → 2026-07-04) · **1 regression**",
     ]
 
 
@@ -1349,8 +1348,8 @@ def test_two_windows_inside_one_release_stay_distinct():
     )
     (picker,) = [c for c in at.segmented_control if c.label == "Change window"]
     assert sorted(picker.options) == [
-        "within 2026-07-04 (2026-07-02 → 2026-07-03) · **1 regression**",
-        "within 2026-07-04 (2026-07-03 → 2026-07-05) · **1 regression**",
+        "🔴 within 2026-07-04 (2026-07-02 → 2026-07-03) · **1 regression**",
+        "🔴 within 2026-07-04 (2026-07-03 → 2026-07-05) · **1 regression**",
     ]
 
 
@@ -1390,8 +1389,8 @@ def test_quiet_rerun_pills_report_what_the_release_confirmed():
     )
     (picker,) = [c for c in at.segmented_control if c.label == "Change window"]
     assert sorted(picker.options) == [
-        "2026-07-01 → 2026-07-04 · **1 confirmed** · none tonight",
-        "within 2026-07-04 (2026-07-03 → 2026-07-04) · **1 confirmed** · none tonight",
+        "🔴 2026-07-01 → 2026-07-04 · **1 confirmed** · none tonight",
+        "🔴 within 2026-07-04 (2026-07-03 → 2026-07-04) · **1 confirmed** · none tonight",
     ]
 
 
