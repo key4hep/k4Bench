@@ -202,6 +202,25 @@ def test_no_github_writes_diffs_without_candidates():
     assert entry.repos[0].package == "k4geo"
     assert entry.repos[0].compare_url  # the diff is still recorded
     assert entry.candidates == []      # but no PRs without a client
+    # Nobody looked, which is not the same as finding none.
+    assert entry.repos[0].commits_unavailable and not entry.repos[0].searched
+
+
+def test_no_github_never_reads_as_likely_external(monkeypatch):
+    from k4bench.blame.evidence import ExternalChange
+    from k4bench.blame.prompt import StepAssessment
+
+    monkeypatch.setattr(
+        "k4bench.blame.builder.night._external_facts",
+        lambda *a, **k: (ExternalChange("s", "Geant4", "11.4.2", "11.4.3", "pin"),),
+    )
+    ranker = _FakeRanker(assessment=StepAssessment("real_change", "held"))
+    blame = build_blame_report(
+        _report([_verdict()]), packages_for_release=_MOVED, github=None, ranker=ranker,
+    )
+    assert blame.entries[0].external_changes
+    assert not blame.entries[0].likely_external
+    assert ranker.requests == []       # an incomplete candidate set is not judged
 
 
 def test_rate_limit_degrades_to_diffs_only(monkeypatch):

@@ -33,18 +33,20 @@ fetched itself.
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from k4bench.blame.models import (
+    LIKELY_EXTERNAL,
     RANKING_DISCLOSURE,
     BlameEntry,
     BlameReport,
     CandidatePR,
     RankGroupKey,
     StepAssessment,
+    WindowBlame,
     rank_group_key,
 )
 from k4bench.regression.models import (
@@ -625,6 +627,9 @@ _MAX_CARD_CANDIDATES = 3
 #: turning a compact email card into the full Stack Changes ledger.
 _MAX_CARD_COMPARE_LINKS = 3
 
+#: External changes named on a card that reads as likely external.
+_MAX_CARD_EXTERNAL_CHANGES = 4
+
 
 @dataclass
 class RankingCard:
@@ -658,6 +663,12 @@ class RankingCard:
     #: a ranked list of pull requests needs to know when the model that produced
     #: it also thought the step was probably noise.
     assessment: StepAssessment | None = None
+    #: The recorded external changes, when the window reads as
+    #: :attr:`~k4bench.blame.models.WindowBlame.likely_external`; else empty.
+    likely_external: list[str] = field(default_factory=list)
+    #: Whether the window has candidates and every one of them is ruled out of
+    #: all of its regressions, which leaves ``candidates`` empty.
+    all_ruled_out: bool = False
 
     @property
     def complete(self) -> bool:
@@ -670,7 +681,9 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
     Blame entries are intersected with the confirmed verdicts actually present,
     candidates deduplicated by ``repo#number`` (the current sidecar preferred on
     a collision), and each card records how many current signals it covers and
-    whether its ranking was reused from a first-confirmation night."""
+    whether its ranking was reused from a first-confirmation night. A candidate
+    ruled out of every regression of the window is not listed: it is no lead,
+    whatever it scored."""
     buckets: dict[RankGroupKey, list[tuple[MetricVerdict, BlameEntry, str | None]]] = {}
     for v in group.regressions:
         entry, reused_from = index.lookup(v)
@@ -699,14 +712,16 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
                 prev = chosen.get(ck)
                 if prev is None or (prev[1] is not None and reused_from is None):
                     chosen[ck] = (c, reused_from)
-        # Only judged candidates: an unranked one carries a placeholder score,
-        # never an opinion, and the email renders these as percentages.
-        ranked = [c for c, _src in chosen.values() if c.ranked]
-        ranked.sort(key=lambda c: (-c.score, c.repo, c.number))
-        compare_links = sorted(compares)
         window_verdicts = [
             v for v in group.regressions if rank_group_key(v) == key
         ]
+        window = WindowBlame(tuple((v, index.lookup(v)[0]) for v in window_verdicts))
+        standing = [c for c, _src in chosen.values() if not window.ruled_out_by(c)]
+        # Only judged candidates: an unranked one carries a placeholder score,
+        # never an opinion, and the email renders these as percentages.
+        ranked = [c for c in standing if c.ranked]
+        ranked.sort(key=lambda c: (-c.score, c.repo, c.number))
+        compare_links = sorted(compares)
         # A card's attribution is "reused" only when every signal came from one
         # historical night (a pure same-release reconfirmation cluster).
         reused_from = (
@@ -739,6 +754,14 @@ def _ranking_cards(group: RunGroupReport, index: _BlameIndex) -> list[RankingCar
                 ),
                 None,
             ),
+            likely_external=(
+                list(dict.fromkeys(
+                    f"{c.name} {c.before} → {c.after}"
+                    for _v, entry, _reused in items for c in entry.external_changes
+                ))
+                if window.likely_external else []
+            ),
+            all_ruled_out=bool(chosen) and not standing,
         ))
     # New confirmations are the night's decision; reused attribution is
     # supporting context and follows it even when it covers many more rows.
@@ -810,6 +833,25 @@ def _detector_switch_note(switch: tuple[str, str]) -> str:
     )
 
 
+def _likely_external_note(changes: list[str]) -> str:
+    """What the email says in place of a ranking none of whose pull requests is
+    a plausible cause."""
+    shown = "; ".join(changes[:_MAX_CARD_EXTERNAL_CHANGES])
+    more = len(changes) - _MAX_CARD_EXTERNAL_CHANGES
+    return (
+        f"{LIKELY_EXTERNAL} Recorded external changes: {shown}"
+        + (f" and {more} more" if more > 0 else "") + "."
+    )
+
+
+#: What the email says in place of a ranking whose every pull request is ruled
+#: out, when no recorded external change explains the step instead.
+_ALL_RULED_OUT_NOTE = (
+    "Every pull request found for this window is ruled out: other scopes took "
+    "the same step without loading its package."
+)
+
+
 def _window_sections(group: RunGroupReport, index: _BlameIndex) -> list[WindowSection]:
     """*group*'s confirmed regressions split by the window their change entered
     in, worst first (windows carrying tonight's new confirmations lead).
@@ -876,6 +918,10 @@ def _section_scope(section: WindowSection) -> tuple[str, str]:
         status = "CONFIRMED"
 
     card = section.card
+    if card is not None and card.likely_external:
+        return status, f"{_plural(n_metrics, 'metric')} · likely external"
+    if card is not None and card.all_ruled_out:
+        return status, f"{_plural(n_metrics, 'metric')} · all pull requests ruled out"
     if card is None or not card.complete:
         return status, f"{_plural(n_metrics, 'metric')} · no PR ranking"
     verb = "ranking reused" if card.reused_from else "ranking"
@@ -968,8 +1014,8 @@ class _SectionView:
     review: _Link | None
     compares: list[_Link]
     more_compares: int
-    #: Why no ranking is shown, set exactly when there is none to show; the
-    #: generic case is followed by *absence_link*.
+    #: Why no ranking is shown, set exactly when none is; followed by
+    #: *absence_link* when the package changes are worth a look.
     absence: str
     absence_link: _Link | None
     candidates: list[CandidatePR]
@@ -999,7 +1045,10 @@ def _section_view(
 
     absence = ""
     absence_link = None
-    if card is None or not card.complete:
+    if card is not None and card.likely_external:
+        absence = _likely_external_note(card.likely_external)
+        absence_link = _Link("Review the package changes in the dashboard", stack_url)
+    elif card is None or not card.complete:
         if (switch := section.detector_switch) is not None:
             absence = _detector_switch_note(switch)
             compares, more_compares = [], 0
@@ -1014,7 +1063,10 @@ def _section_view(
                 "benchmark code/config, inputs, runner environment, or noise."
             )
         else:
-            absence = "No complete PR ranking is available for this change window."
+            absence = (
+                _ALL_RULED_OUT_NOTE if card is not None and card.all_ruled_out
+                else "No complete PR ranking is available for this change window."
+            )
             absence_link = _Link("Review the package changes in the dashboard", stack_url)
 
     ranked = not absence and card is not None

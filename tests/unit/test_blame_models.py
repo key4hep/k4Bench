@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from k4bench.blame.evidence import ExternalChange
 from k4bench.blame.models import (
+    PLAUSIBLE_SCORE,
     BlameEntry,
     BlameReport,
     BlameSchemaError,
@@ -16,6 +18,7 @@ from k4bench.blame.models import (
     HistoricalRef,
     RepoBlame,
     StepAssessment,
+    WindowBlame,
     rank_group_key,
     ranking_coverage,
 )
@@ -526,3 +529,75 @@ def test_rank_group_key_adds_the_runs_to_a_same_release_window():
     key = rank_group_key(_window_verdict("2026-07-03", "2026-07-03"))
 
     assert key.window == ("2026-07-03", "2026-07-03", "2026-07-03", "2026-07-05")
+
+
+# ── Likely external ───────────────────────────────────────────────────────────
+
+_ROOT = ExternalChange("SiD", "ROOT", "6.42.00", "559b66d6", "pin")
+
+
+def _with_candidates(*candidates, **repo_kw) -> tuple[RepoBlame, ...]:
+    return (dataclasses.replace(_entry().repos[0], candidates=candidates, **repo_kw),)
+
+
+def _external_entry(**over) -> BlameEntry:
+    return _entry(**{
+        "external_changes": (_ROOT,), "assessment": StepAssessment("real_change", "held"), **over,
+    })
+
+
+def test_a_real_step_no_pull_request_explains_is_likely_external():
+    assert _external_entry().likely_external
+    # A window in which no tracked repository moved has nobody to eliminate.
+    assert _external_entry(repos=()).likely_external
+    # Ruled out counts as eliminated, whatever it scored.
+    repos = _with_candidates(_pr(1, score=75.0), ruled_out_by=("SiD · single_e · x",))
+    assert _external_entry(repos=repos).likely_external
+    # So does a repository nobody could search, once it is ruled out itself.
+    repos = _with_candidates(repo=None, ruled_out_by=("SiD · single_e · x",))
+    assert _external_entry(repos=repos).likely_external
+
+
+@pytest.mark.parametrize("over", [
+    {"external_changes": ()},
+    {"assessment": None},
+    {"assessment": StepAssessment("likely_noise", "wobbles")},
+    {"repos": _with_candidates(_pr(1, score=PLAUSIBLE_SCORE))},
+    {"repos": _with_candidates(_pr(1, score=3.0), _pr(2, ranked=False))},
+    {"repos": _with_candidates(_pr(1, score=3.0), truncated=True)},
+    {"repos": _with_candidates(repo=None)},
+    {"repos": _with_candidates(status="added", base_commit=None)},
+    {"repos": _with_candidates(status="removed", head_commit=None)},
+], ids=["nothing-external", "unassessed", "noise", "plausible-pull-request",
+        "unjudged-pull-request", "incomplete-search", "another-forge",
+        "added-package", "removed-package"])
+def test_nothing_is_likely_external_without_the_whole_elimination(over):
+    assert not _external_entry(**over).likely_external
+
+
+_STEP = SimpleNamespace(spans_detector_switch=False)
+_SWITCH = SimpleNamespace(spans_detector_switch=True)
+
+
+def _scored_85(*ruled_out_by) -> BlameEntry:
+    return _external_entry(repos=_with_candidates(_pr(1, score=85.0), ruled_out_by=ruled_out_by))
+
+
+def test_a_window_is_likely_external_only_when_every_regression_is():
+    memory, wall = _scored_85("SiD"), _scored_85()
+    assert WindowBlame(((_STEP, memory), (_STEP, memory))).likely_external
+    for order in ((memory, wall), (wall, memory)):
+        assert not WindowBlame(tuple((_STEP, e) for e in order)).likely_external
+    # One nobody attributed, or one across a new geometry, leaves it open.
+    assert not WindowBlame(((_STEP, memory), (_STEP, None))).likely_external
+    assert not WindowBlame(((_STEP, memory), (_SWITCH, memory))).likely_external
+    assert not WindowBlame(()).likely_external
+
+
+def test_a_candidate_is_ruled_out_of_a_window_only_by_every_regression():
+    memory, wall, candidate = _scored_85("SiD"), _scored_85(), _pr(1)
+    for order in ((memory, wall), (wall, memory), (memory, None)):
+        assert WindowBlame(tuple((_STEP, e) for e in order)).ruled_out_by(candidate) == ()
+    # Different scopes can rule it out of different regressions.
+    both = WindowBlame(((_STEP, memory), (_STEP, _scored_85("CLD"))))
+    assert both.ruled_out_by(candidate) == ("CLD", "SiD")

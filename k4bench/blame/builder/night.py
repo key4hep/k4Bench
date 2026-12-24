@@ -431,19 +431,18 @@ class _NightBlame:
         Only a *changed* GitHub package with both endpoints is resolvable — an
         added/removed package has no range, and a non-GitHub host no resolvable
         PRs; those return a plain empty resolution. A resolvable repo that could
-        *not* be asked — the night is rate-limited, or the resolution raised —
-        comes back with ``commits_unavailable`` set instead: "no candidates" and
+        *not* be asked — the build has no GitHub client, the night is
+        rate-limited, or the resolution raised — comes back with ``commits_unavailable`` set instead: "no candidates" and
         "never looked" must stay distinguishable, or a partial candidate set
         would read as a complete one."""
         repo = change.repo
         if (
-            self.github is None
-            or change.status != CHANGED
+            change.status != CHANGED
             or repo is None or repo.forge != "github"
             or not change.base_commit or not change.head_commit
         ):
             return RepoResolution()
-        if self.rate_limited:
+        if self.github is None or self.rate_limited:
             return RepoResolution(commits_unavailable=True)
 
         key = (repo.slug, change.base_commit, change.head_commit)

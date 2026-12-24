@@ -12,6 +12,7 @@ pins one directly. All remote calls are stubbed; nothing touches the network.
 from __future__ import annotations
 
 import dataclasses
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -911,6 +912,135 @@ def test_an_unranked_candidate_shows_no_likelihood_rather_than_zero():
     assert list(frame["Why"])[1] == "Not scored by the ranker"
 
 
+def _two_metric_window(memory_pct, *, ruled_out_everywhere=False, memory_night=NIGHT):
+    """The page for one window two metrics entered in: a k4geo pull request
+    scored 85 for both and ruled out of the memory drop, or of both.
+    *memory_night* is the night whose sidecar attributes the memory drop."""
+    from k4bench.blame.models import CandidatePR
+
+    wall = _windowed_confirmed()
+    memory = dataclasses.replace(
+        wall, metric="peak_vmem_mb", metric_family="memory", pct_change=memory_pct,
+        direction=Direction.DOWN, first_confirmed_run_id=memory_night,
+    )
+    raw = _blame_json([CandidatePR(
+        repo="key4hep/k4geo", number=700, title="Overlinking", author="a", url="u",
+        score=85.0, description="fits", ranked=True,
+    )])
+    (entry,) = raw["entries"]
+    entry["assessment"] = {"verdict": "real_change", "reason": "held"}
+    entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                  "after": "559b66d6", "kind": "pin"}]
+    other = json.loads(json.dumps(entry)) | {"metric": "peak_vmem_mb"}
+    other["repos"][0]["ruled_out_by"] = ["SiD"]
+    if ruled_out_everywhere:
+        entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    sidecars = {NIGHT: raw}
+    sidecars.setdefault(memory_night, {**raw, "entries": []})["entries"].append(other)
+    at = _run(_report([_group(verdicts=[wall, memory])]), blame_map=sidecars)
+    (table,) = [d.value for d in at.dataframe if "Pull request" in d.value.columns]
+    return any("Likely external" in c.value for c in at.caption), table
+
+
+@pytest.mark.parametrize("memory_pct", [-0.45, -0.03])
+def test_a_window_card_speaks_for_every_metric_whichever_one_represents_it(memory_pct):
+    external, table = _two_metric_window(memory_pct)
+    assert not external
+    assert list(table["Likelihood"]) == [85.0]
+    external, table = _two_metric_window(memory_pct, ruled_out_everywhere=True)
+    assert external
+    assert table["Why"][0].startswith("Ruled out (scored 85%): SiD")
+
+
+def test_a_metric_attributed_on_another_night_still_counts_for_its_window():
+    external, _table = _two_metric_window(
+        -0.45, ruled_out_everywhere=True, memory_night="2026-07-06",
+    )
+    assert external
+
+
+def test_a_card_shows_the_ranking_its_label_was_read_from():
+    # Tonight has no sidecar: the metric's attribution is on the night that
+    # first confirmed it, whose report is not among the loaded ones.
+    from k4bench.blame.models import CandidatePR
+
+    first = "2026-07-06"
+    verdict = dataclasses.replace(_windowed_confirmed(), first_confirmed_run_id=first)
+    raw = _blame_json([CandidatePR(
+        repo="key4hep/k4geo", number=700, title="Overlinking", author="a", url="u",
+        score=85.0, description="fits", ranked=True,
+    )])
+    (entry,) = raw["entries"]
+    entry["assessment"] = {"verdict": "real_change", "reason": "held"}
+    entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                  "after": "559b66d6", "kind": "pin"}]
+    entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    at = _run(_report([_group(verdicts=[verdict])]), blame_map={first: raw})
+    captions = [c.value for c in at.caption]
+    assert any("Likely external" in c for c in captions)
+    assert "Recorded external changes: ROOT 6.42.00 → 559b66d6" in captions
+    assert not any("No AI PR ranking is stored" in c for c in captions)
+    (table,) = [d.value for d in at.dataframe if "Pull request" in d.value.columns]
+    assert table["Why"][0].startswith("Ruled out (scored 85%): SiD")
+
+
+def test_a_window_keeps_the_ranking_of_the_night_that_recorded_it_first(monkeypatch):
+    from dashboard.tabs.reports import regressions
+    from k4bench.blame.models import BlameReport, CandidatePR
+    from k4bench.regression.render import from_json
+
+    def ranking(number, metric):
+        raw = _blame_json([CandidatePR(
+            repo="key4hep/k4geo", number=number, title="t", author="a", url="u",
+            score=60.0, description="fits", ranked=True,
+        )])
+        raw["entries"][0]["metric"] = metric
+        return BlameReport.from_json(raw)
+
+    first, later = "2026-07-06", NIGHT
+    wall = dataclasses.replace(_windowed_confirmed(), first_confirmed_run_id=first)
+    # The larger step, confirmed and ranked on the later night only.
+    memory = dataclasses.replace(
+        wall, metric="peak_vmem_mb", metric_family="memory", pct_change=0.9,
+        first_confirmed_run_id=later,
+    )
+    sidecars = {first: ranking(1, wall.metric), later: ranking(2, memory.metric)}
+    monkeypatch.setattr(
+        regressions, "_blame_for_night", lambda _url, _suite, night: sidecars.get(night),
+    )
+    groups = {first: _group(verdicts=[wall]), later: _group(verdicts=[wall, memory])}
+    group = groups[later]
+    (attribution,) = regressions._window_attributions(
+        {night: from_json(_report([g])) for night, g in groups.items()},
+        group.detector, group.platform, group.sample, group.k4h_release, group, "", "sim",
+    )
+    assert attribution.verdicts[0].metric == "peak_vmem_mb"
+    assert attribution.verdict.metric == wall.metric
+    assert [c.number for c in attribution.entry.candidates] == [1]
+    assert all(entry is not None for _v, entry in attribution.window.regressions)
+
+
+def test_a_ruled_out_candidate_shows_why_and_no_likelihood(monkeypatch):
+    import pandas as pd
+
+    from dashboard.tabs import _regression_flags as flags
+    from k4bench.blame.models import CandidatePR
+
+    k4geo, other = (CandidatePR(
+        repo="key4hep/k4geo", number=n, title="t", author="a", url="u",
+        score=score, description="fits", ranked=True,
+    ) for n, score in ((700, 75.0), (2, 10.0)))
+    captured = {}
+    monkeypatch.setattr(flags.st, "dataframe", lambda data, **kw: captured.update(frame=data))
+    flags._render_candidate_rows([k4geo, other], {("key4hep/k4geo", 700): ("SiD · Zbb",)})
+    frame = captured["frame"]
+    assert list(frame["Pull request"]) == ["key4hep/k4geo#2", "key4hep/k4geo#700"]
+    assert frame["Likelihood"][0] == 10.0 and pd.isna(frame["Likelihood"][1])
+    assert frame["Why"][1] == (
+        "Ruled out (scored 75%): SiD · Zbb took the same step without loading its package"
+    )
+
+
 def test_candidate_ranking_shows_every_candidate_in_one_table():
     from k4bench.blame.models import CandidatePR
     candidates = [
@@ -1418,6 +1548,31 @@ def test_an_ordinary_step_adds_no_caption_at_all(monkeypatch):
     flags.render_step_assessment(entry)
     flags.render_step_assessment(dataclasses.replace(entry, assessment=None))
     assert captions == []
+
+
+def test_a_likely_external_step_says_so_above_the_recorded_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    from dashboard.tabs import _regression_flags as flags
+    from k4bench.blame.evidence import ExternalChange
+    from k4bench.blame.models import BlameEntry, StepAssessment
+
+    captions: list[str] = []
+    monkeypatch.setattr(flags.st, "caption", captions.append)
+    entry = BlameEntry(
+        detector="SiD_o2_v04", platform="x86_64-el9-gcc16-opt",
+        sample="single_e", label="baseline", metric="peak_vmem_mb",
+        sub_detector=None, base_release="2026-12-11", onset_release="2026-12-12",
+        assessment=StepAssessment("real_change", "every detector dropped"),
+        external_changes=(ExternalChange("s", "ROOT", "6.42.00", "559b66d6", "pin"),),
+    )
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=False), entry)
+    assert "Likely external" in captions[0]
+    assert captions[1] == "Recorded external changes: ROOT 6.42.00 → 559b66d6"
+    # A replaced geometry version explains the step better than ROOT does.
+    captions.clear()
+    flags.render_candidate_ranking(SimpleNamespace(spans_detector_switch=True), entry)
+    assert not any("Likely external" in c for c in captions)
 
 
 def test_metric_option_reads_the_same_in_every_picker():

@@ -3200,3 +3200,60 @@ def test_the_store_keeps_failed_configs_out_of_derived_run_tables(monkeypatch):
     assert sorted(raw["label"]) == ["baseline", "variant"]
     # The results a derived table is judged by come with its files.
     assert "*_results.csv" in fetched[0] and fetched[1] == ("r",)
+
+
+def test_a_window_no_pull_request_explains_is_told_apart_as_likely_external():
+    tools, store = _tools()
+    entries = [_entry(v.metric, "2026-09-23", "2026-09-24", [7], label=v.label)
+               for v in store.reports["2026-09-25"].groups[0].verdicts
+               if v.severity is Severity.CONFIRMED]
+    for entry in entries:
+        entry["external_changes"] = [{"scope": "s", "name": "ROOT", "before": "6.42.00",
+                                      "after": "559b66d6", "kind": "pin"}]
+
+    def window(shown=entries):
+        store.blames = {"2026-09-25": {"generated_at": "t", "report_night": "2026-09-25",
+                                       "entries": shown}}
+        out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+        return out["windows"][0]
+
+    assert "likely_external" not in window()
+    for entry in entries:
+        entry["repos"][0]["candidates"][0]["score"] = 12
+    whole = window()
+    assert whole["n_regressions"] == whole["n_attributed"] == len(entries) > 1
+    assert whole["likely_external"] is True
+    # One metric nobody attributed leaves the window's cause open.
+    assert "likely_external" not in window(entries[:1])
+
+
+def test_a_candidate_is_ruled_out_only_when_every_regression_of_the_window_says_so():
+    tools, store = _tools()
+    verdicts = store.reports["2026-09-25"].groups[0].verdicts
+    confirmed = [v for v in verdicts if v.severity is Severity.CONFIRMED]
+    entries = [_entry(v.metric, "2026-09-23", "2026-09-24", [7], label=v.label) for v in confirmed]
+    store.blames = {"2026-09-25": {"generated_at": "t", "report_night": "2026-09-25",
+                                   "entries": entries}}
+
+    def answers():
+        for order in (confirmed, confirmed[::-1]):
+            verdicts[:] = order
+            out, _ = _call(tools, "get_blame", suite="sim", night="2026-09-25", detector="ALLEGRO_o2_v01")
+            (window,) = out["windows"]
+            yield window["candidates"][0].get("ruled_out_by")
+
+    entries[0]["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert list(answers()) == [None, None]
+    for entry in entries:
+        entry["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert list(answers()) == [["SiD"], ["SiD"]]
+
+
+def test_the_night_summary_names_no_candidate_ruled_out_of_its_regression():
+    from chat.tools.blame import blame_digest
+    from k4bench.blame.models import BlameEntry
+
+    raw = _entry("peak_vmem_mb", "2026-09-23", "2026-09-24", [7])
+    assert blame_digest([BlameEntry.from_dict(raw)])["top_candidates"]
+    raw["repos"][0]["ruled_out_by"] = ["SiD"]
+    assert "top_candidates" not in blame_digest([BlameEntry.from_dict(raw)])

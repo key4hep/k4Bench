@@ -655,6 +655,30 @@ top candidates under each regression. Most nights carry no `blame.json` at all,
 and a night whose candidates are not yet ranked says that no AI ranking is
 stored rather than leaving an ambiguous blank below the package diff.
 
+A regression is marked **likely external** when something outside the tracked
+repositories, such as a new ROOT or Geant4 version, is the likeliest cause: the
+step reads as a real change, at least one external change was recorded across
+the window, and every pull request in it was judged and is ruled out or scored
+below 41%, where the ranker's "plausible mechanism" band starts. It is a
+conclusion by elimination: the recorded changes are listed beside it, but which
+of them is the cause is not claimed. A window in which a tracked package was
+added, removed or moved on a forge other than GitHub never gets the label, since
+its pull requests cannot be searched, unless that package is itself ruled out.
+The same holds when GitHub could not be asked for a repository's pull requests.
+Commits pushed to a repository without a pull request are not judged. The
+nightly email says the same in place of the candidate pull requests, when it
+holds for every metric confirmed in the window.
+
+A pull request that is [ruled out](pr-comments.md#when-a-comment-is-posted) of a
+regression stays in the ranking, listed last, without a likelihood and with the
+scopes that rule it out. The nightly email leaves it out, and says so when no
+other pull request remains.
+
+Where one card stands for several metrics of a change window, both statements
+have to hold for every one of them: a pull request ruled out of the memory step
+but not of the wall-time step keeps its likelihood, and the window is not called
+external.
+
 ### Stack Changes tab
 
 Answers "what came in last night?" — and, when a metric has stepped, "what

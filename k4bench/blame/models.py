@@ -26,9 +26,13 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from k4bench.blame.evidence import ExternalChange
+from k4bench.provenance.diff import CHANGED
+
+if TYPE_CHECKING:
+    from k4bench.regression.models import MetricVerdict
 
 
 #: The mandatory qualifier on every rendered ranking — a lead to verify, never
@@ -36,6 +40,13 @@ from k4bench.blame.evidence import ExternalChange
 #: a :attr:`CandidatePR.score` (the nightly email, the dashboard, the
 #: pull-request comments) states the same thing in the same words.
 RANKING_DISCLOSURE = "AI-generated PR ranking — candidates for review, not confirmed causes."
+
+#: The lowest score that names a plausible cause: the ranker's "plausible
+#: mechanism" band starts here (:data:`~k4bench.blame.prompt.SCORE_BAND_RULE`).
+PLAUSIBLE_SCORE = 41.0
+
+#: What every surface says of a :attr:`BlameEntry.likely_external` step.
+LIKELY_EXTERNAL = "Likely external — no pull request in this window is a plausible cause."
 
 
 def _opt_str(value: object) -> str | None:
@@ -172,7 +183,7 @@ class RepoBlame:
     it just has no ``candidates``. ``commits_unavailable`` marks a range whose
     PRs could not be enumerated at all — a compare that 404'd (``develop``
     force-pushed, base commit gone; both SHAs are still shown), a rate-limited
-    or errored resolution; ``truncated`` marks candidate discovery or its
+    or errored resolution, a build without GitHub access; ``truncated`` marks candidate discovery or its
     evidence as known to be incomplete — the range passed GitHub's 250-commit
     compare cap or a local resolution bound, a discovered PR failed to fetch,
     or GitHub did not return every changed path for a PR. Either flag means the
@@ -207,6 +218,18 @@ class RepoBlame:
         """Whether the candidate population or its file evidence is known to be
         incomplete (unavailable or truncated)."""
         return bool(self.commits_unavailable or self.truncated or self.truncation_reasons)
+
+    @property
+    def searched(self) -> bool:
+        """Whether every pull request behind this movement could be found: a
+        commit range on GitHub, read in full. A package that was added or
+        removed has no range, and another forge's pull requests are not read, so
+        no candidates there means nobody looked."""
+        return (
+            self.status == CHANGED and self.repo is not None
+            and bool(self.base_commit) and bool(self.head_commit)
+            and not self.discovery_incomplete
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -495,6 +518,35 @@ class BlameEntry:
         return tuple(sorted(set.intersection(*carriers))) if carriers else ()
 
     @property
+    def repos_accounted_for(self) -> bool:
+        """Whether every tracked repository that moved was either searched for
+        pull requests (:attr:`RepoBlame.searched`) or is itself ruled out. True
+        when none moved."""
+        return all(r.searched or r.ruled_out_by for r in self.repos)
+
+    @property
+    def likely_external(self) -> bool:
+        """Whether something outside the tracked repositories (ROOT, Geant4, the
+        OS, …) is the likeliest cause, by elimination: the step is read as real,
+        an external change was recorded across the window, every tracked
+        repository that moved is accounted for (:attr:`repos_accounted_for`), and
+        every pull request was judged and is ruled out or scored below
+        :data:`PLAUSIBLE_SCORE`.
+
+        An incomplete or unjudged candidate set eliminates nothing. Commits
+        pushed without a pull request are not judged, and which external change
+        it was is not claimed."""
+        return (
+            bool(self.external_changes)
+            and self.assessment is not None and self.assessment.verdict == "real_change"
+            and self.repos_accounted_for
+            and all(
+                c.ranked and (c.score < PLAUSIBLE_SCORE or self.ruled_out_by(c))
+                for c in self.candidates
+            )
+        )
+
+    @property
     def candidates(self) -> list[CandidatePR]:
         """Every candidate PR across the changed repos, worst-first (highest
         score, then repo/number for a stable order) — the flat ledger the UI and
@@ -617,6 +669,39 @@ def rank_group_key(verdict) -> RankGroupKey:
         verdict.last_accepted_run_id if same_release else None,
         verdict.onset_run_id if same_release else None,
     )
+
+
+@dataclass(frozen=True)
+class WindowBlame:
+    """What the entries of one change window's regressions say of the window as
+    a whole.
+
+    The ranking is shared across a window, but what rules a candidate out of a
+    regression is that regression's own. A surface that shows one card for the
+    window reads both statements here, so neither depends on which regression
+    stands for the others. *regressions* pairs every verdict of the window with
+    its entry, or ``None`` when nothing attributed it: an unattributed one leaves
+    the window's cause open."""
+
+    regressions: tuple[tuple[MetricVerdict, BlameEntry | None], ...]
+
+    @property
+    def likely_external(self) -> bool:
+        """Whether every regression is :attr:`BlameEntry.likely_external` and
+        none spans a geometry version switch, which can explain it alone."""
+        return bool(self.regressions) and all(
+            entry is not None and entry.likely_external and not verdict.spans_detector_switch
+            for verdict, entry in self.regressions
+        )
+
+    def ruled_out_by(self, candidate: CandidatePR) -> tuple[str, ...]:
+        """The scopes that rule *candidate* out, when it is ruled out of every
+        regression of the window; else ``()``."""
+        scopes = [
+            entry.ruled_out_by(candidate) if entry is not None else ()
+            for _verdict, entry in self.regressions
+        ]
+        return tuple(sorted({s for found in scopes for s in found})) if all(scopes) else ()
 
 
 def sidecar_nights(verdict) -> tuple[str, ...]:

@@ -8,6 +8,11 @@ network — historical sidecars are passed in directly.
 
 from __future__ import annotations
 
+import dataclasses
+
+import pytest
+
+from k4bench.blame.evidence import ExternalChange
 from k4bench.blame.models import (
     BlameEntry,
     BlameReport,
@@ -136,7 +141,6 @@ def test_another_suites_mail_names_it_and_links_to_its_page():
     # Sim's subject and title read as they did before there were suites, so
     # existing mail filters keep matching; any other suite says which it is,
     # and every dashboard link lands on that suite's page.
-    import dataclasses
     import re
 
     v = _windowed(first_confirmed_run_id="2026-06-27")
@@ -994,6 +998,117 @@ def test_an_ordinary_step_carries_no_caveat_line():
     html = to_html(_report(_group(v)), blame=blame)
     assert "likely measurement noise" not in html
     assert "too little history" not in html
+
+
+def _external(blame, *moves):
+    return dataclasses.replace(blame, entries=tuple(
+        dataclasses.replace(e, external_changes=tuple(
+            ExternalChange("scope", name, before, after, "pin") for name, before, after in moves
+        )) for e in blame.entries
+    ))
+
+
+def test_a_likely_external_step_names_the_changes_and_no_pull_request():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 18.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    for body in (to_html(_report(_group(v)), blame=blame),
+                 to_markdown(_report(_group(v)), blame=blame)):
+        assert "Likely external" in body
+        assert "ROOT 6.42.00 → 559b66d6" in body
+        assert "Likely contributing pull requests" not in body
+
+
+def _ruled_out(blame):
+    """*blame* with every k4geo pull request ruled out by SiD."""
+    return dataclasses.replace(blame, entries=tuple(
+        dataclasses.replace(e, repos=tuple(
+            dataclasses.replace(r, ruled_out_by=("SiD",)) for r in e.repos
+        )) for e in blame.entries
+    ))
+
+
+def _with_dd4hep(blame, score):
+    """*blame* with a DD4hep pull request, #11, ranked beside k4geo's."""
+    return dataclasses.replace(blame, entries=tuple(
+        dataclasses.replace(e, repos=(*e.repos, dataclasses.replace(
+            e.repos[0], package="DD4hep", repo="AIDASoft/DD4hep", ruled_out_by=(),
+            candidates=(dataclasses.replace(
+                _candidate(11, score), repo="AIDASoft/DD4hep",
+            ),),
+        ))) for e in blame.entries
+    ))
+
+
+@pytest.mark.parametrize("moves", [(), (("ROOT", "6.42.00", "559b66d6"),)])
+def test_a_ruled_out_pull_request_is_not_suggested(moves):
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(_with_dd4hep(_ruled_out(
+        _blame(_candidate(607, 95.0), assessment=StepAssessment("real_change", "held")),
+    ), 70.0), *moves)
+    for body in (to_html(_report(_group(v)), blame=blame),
+                 to_markdown(_report(_group(v)), blame=blame)):
+        assert "Likely contributing pull requests" in body
+        assert "#11" in body and "#607" not in body
+    (card,) = email._ranking_cards(_group(v), email._BlameIndex(blame))
+    assert card.total_ranked == 1
+
+
+def test_a_pull_request_ruled_out_of_one_metric_only_stays_suggested():
+    median = _windowed(first_confirmed_run_id="2026-06-27")
+    mean = _windowed(metric="mean_time_s", first_confirmed_run_id="2026-06-27")
+    one, other = _ruled_out(_blame(_candidate(607, 95.0))), _blame(
+        _candidate(607, 95.0), metric="mean_time_s")
+    blame = dataclasses.replace(one, entries=one.entries + other.entries)
+    assert "#607" in to_markdown(_report(_group(median, mean)), blame=blame)
+
+
+def test_a_window_whose_pull_requests_are_all_ruled_out_says_so():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _ruled_out(_blame(_candidate(607, 95.0)))
+    for body in (to_html(_report(_group(v)), blame=blame),
+                 to_markdown(_report(_group(v)), blame=blame)):
+        assert "Every pull request found for this window is ruled out" in body
+        assert "all pull requests ruled out" in body
+        assert "No complete PR ranking" not in body and "ikely external" not in body
+        assert "#607" not in body
+
+
+def test_a_window_only_partly_attributed_is_not_called_external():
+    # The mean time has no blame entry, so nothing is known about its cause.
+    median = _windowed(first_confirmed_run_id="2026-06-27")
+    mean = _windowed(metric="mean_time_s", first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 18.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    for body in (to_html(_report(_group(median, mean)), blame=blame),
+                 to_markdown(_report(_group(median, mean)), blame=blame)):
+        assert "ikely external" not in body
+        assert "ranking for 1 of 2" in body
+
+
+def test_a_plausible_pull_request_keeps_its_ranking_beside_an_external_change():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(_candidate(1, 88.0), assessment=StepAssessment("real_change", "held")),
+        ("ROOT", "6.42.00", "559b66d6"),
+    )
+    html = to_html(_report(_group(v)), blame=blame)
+    assert "Likely external" not in html
+    assert "Likely contributing pull requests" in html
+
+
+def test_a_long_list_of_external_changes_is_cut_short():
+    v = _windowed(first_confirmed_run_id="2026-06-27")
+    blame = _external(
+        _blame(assessment=StepAssessment("real_change", "held")),
+        *((f"lib{i}", "1", "2") for i in range(6)),
+    )
+    text = to_markdown(_report(_group(v)), blame=blame)
+    assert "lib3 1 → 2 and 2 more." in text and "lib4" not in text
 
 
 def test_an_unassessed_ranking_renders_exactly_as_before():

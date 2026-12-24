@@ -336,6 +336,9 @@ The existing `real_change` assessment can name one as the explanation, including
 a fixed-seed sample's re-rolled long events. No new assessment value is introduced.
 With no external changes the field and prompt block are omitted, and the comment
 facts digest and rendered comments are unchanged.
+The dashboard and the email mark an entry **likely external** from these fields
+([how it is decided](../user-guide/features/dashboard.md#regressions-tab)); the
+file stores no such flag.
 
 The same two runs limit the candidates: a changed HEAD package that neither run
 loaded is dropped before PR discovery, so its pull requests are never ranked,
@@ -1229,7 +1232,8 @@ every benchmark-config label, e.g. a removal sweep's `baseline` vs.
 `no_<detector>` — sharing that group and window shares one ranking,
 applied to all of them). A *different* detector or sample sharing the same
 release dates never shares a ranking. `commits_unavailable` marks a repo whose
-range could not be enumerated at all; `truncated` marks a candidate list known
+range could not be enumerated at all, or was not because the build had no
+GitHub access; `truncated` marks a candidate list known
 to be incomplete (compare/PR caps, or a PR that failed to fetch) — a regression
 touching either is left **unranked**, since "most likely" over a partial
 candidate set would overclaim. `ruled_out_by`, present only when it applies,
