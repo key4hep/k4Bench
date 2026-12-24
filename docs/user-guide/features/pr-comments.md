@@ -446,7 +446,9 @@ fetched to where the nightly read them.
 The file compares event count, source input and data files, logical geometry
 and steering configuration, non-path ddsim arguments, seed and harness commit. If
 they differ it says so explicitly instead of describing the two measurements as
-the same workload. Release-specific resolved geometry and steering prefixes do
+the same workload. A window that spans a geometry version switch reruns each
+half on the version its run measured, and says that the geometry differs.
+Release-specific resolved geometry and steering prefixes do
 not create false differences. Each half checks out the recorded k4Bench commit,
 sources the dated nightly stack directly, and then runs that checkout's
 `setup.sh`; its plugin build is not repeated separately. For steering files, the
