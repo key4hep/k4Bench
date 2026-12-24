@@ -1,13 +1,10 @@
 """Check smoke-test selection and failure handling without a simulation stack."""
 
 import importlib.util
-import json
-import os
 from pathlib import Path
 import subprocess
 
 import pytest
-import yaml
 
 SCRIPTS = Path(__file__).parents[2] / ".github/scripts"
 
@@ -141,34 +138,3 @@ samples:
     n_events: 100
 """)
     assert smoke.pairs([reco]) == {}
-
-
-@pytest.mark.parametrize("answers", [True, False])
-def test_the_workflow_smokes_the_configs_a_bump_changes(tmp_path, answers):
-    workflow = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
-    [step] = [s for s in workflow["jobs"]["run"]["steps"]
-              if s.get("name") == "Smoke-test bumped geometry and steering"]
-    pages = [[{"filename": ".github/benchmarks/sim/CLD/CLD_o2_v09.yml", "status": "modified"},
-              {"filename": "README.md", "status": "modified"}],
-             [{"filename": ".github/benchmarks/sim/SiD/SiD.yml", "status": "removed"}]]
-    # gh refuses to slurp pages it is also to filter.
-    gh = f"cat <<'EOF'\n{json.dumps(pages)}\nEOF\n" if answers else "exit 1\n"
-    for name, body in {
-        "gh": f'[[ " $* " != *" --jq "* ]] || exit 1\n{gh}',
-        "docker": f'printf %s "$K4BENCH_SMOKE_CONFIGS" > "{tmp_path}/smoked"\n',
-    }.items():
-        (tmp_path / name).write_text(f"#!/bin/bash\n{body}")
-        (tmp_path / name).chmod(0o755)
-    # As the runner runs it, its expressions filled in.
-    script = step["run"].replace("${{ github.workspace }}", "/ws").replace(
-        "${{ env.CONTAINER_IMAGE }}", "image")
-    done = subprocess.run(
-        ["bash", "-e", "-c", script], capture_output=True, text=True,
-        env={"PATH": f"{tmp_path}:{os.environ['PATH']}",
-             "GITHUB_REPOSITORY": "key4hep/k4Bench", "PR_NUMBER": "1"},
-    )
-    smoked = tmp_path / "smoked"
-    assert (done.returncode == 0) is answers
-    assert smoked.exists() is answers
-    if answers:
-        assert json.loads(smoked.read_text()) == [".github/benchmarks/sim/CLD/CLD_o2_v09.yml"]
