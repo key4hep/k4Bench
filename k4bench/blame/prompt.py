@@ -738,8 +738,8 @@ def _history_readings(history: MetricHistory, *, readings: bool = True) -> list[
         )
     elif persistence == "returned":
         lines.append(
-            f"    Across {after} later release(s) the metric came back towards "
-            f"its old level — that is what a noise excursion looks like once it "
+            f"    Across {after} later release(s) the metric went back to its "
+            f"old level or past it — that is what a noise excursion looks like once it "
             f"passes, and it argues against any code change causing it."
         )
     elif not history.measured_after_onset:
@@ -937,7 +937,7 @@ def history_clause(history: MetricHistory | None) -> str:
     elif persistence == "moved_further":
         bits.append(further_move_phrase(history))
     elif persistence == "returned":
-        bits.append("level returned to baseline")
+        bits.append("level returned to baseline or past it")
     if history.host_change_at_onset is not None:
         bits.append("benchmark host changed at onset")
         if history.new_host_seen_at_old_level is not None:

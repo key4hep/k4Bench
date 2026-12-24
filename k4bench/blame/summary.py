@@ -792,7 +792,7 @@ def history_summary(
             f"the step, since the part beyond the onset arrived after this window"
         )
     elif persistence == "returned":
-        bits.append("later releases came back towards the old level")
+        bits.append("later releases went back to the old level or past it")
     elif not history.measured_after_onset:
         bits.append("no release after the onset has been measured yet")
     else:

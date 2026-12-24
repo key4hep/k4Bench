@@ -171,7 +171,7 @@ def test_a_level_that_returned_is_stated_as_arguing_against_a_code_change():
         _point("2026-07-18", 14.5, severity="CONFIRMED", direction="UP"),
         _point("2026-07-22", 12.02),
     ])))
-    assert "came back towards" in block
+    assert "went back to its old level or past it" in block
     assert "argues against any code change" in block
 
 

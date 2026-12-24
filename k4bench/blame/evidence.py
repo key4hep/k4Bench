@@ -370,7 +370,7 @@ class MetricHistory:
         least half the step from the baseline in its direction, but not near the
         onset's level, so some went well beyond it and the step can be a smaller
         part of a later change or of noise; ``"returned"`` — they came back to
-        the baseline, which is what a fluke looks like once the noise passes;
+        the baseline or went past it, which is what a fluke looks like once the noise passes;
         ``"unknown"`` — the step is too fresh to say, the ordinary case on the
         night a regression is first confirmed, and never to be read as any of
         the others.
