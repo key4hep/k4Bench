@@ -70,7 +70,8 @@ so every gate errs toward *not* flagging:
    lasting: a series alternating between CPU models would re-anchor at every
    alternation and never be judged, so the runners one benchmark can land on
    must all report the same model. A night naming no model counts as the
-   series' current one.
+   series' current one, and an unreliable night, or one without a value,
+   leaves the series where it is.
 9. **The event sample is not engine state**: which Monte-Carlo events a run
    simulated — a fresh draw, or a fixed ddsim seed — is recorded on the run
    (and headlined in the report when it changes) but never acts on the walk.
@@ -346,7 +347,7 @@ def evaluate_series(
 
     - ``run_id`` — run identifier (the nightly date directory name),
     - ``run_date`` — datetime-like, defines the evaluation order,
-    - ``value`` — the metric value (NaN/None rows are skipped),
+    - ``value`` — the metric value (missing and non-finite rows are skipped),
     - ``reliable`` — the per-run reliability tri-state
       (``True``/``False``/``None``). Only ``False`` excludes a run: an
       *unknown* verdict (no machine info) is not evidence of contention, and
@@ -437,6 +438,13 @@ def evaluate_series(
     abs_delta_floor = ABS_DELTA_FLOOR.get(series.metric_family, 0.0)
 
     df = with_current_machine(history.sort_values(["run_date", "run_id"], kind="stable"))
+    # A night with nothing to judge touches no state: not the baseline, not
+    # `pending`, not which machine the series is on. The CPU model it named
+    # still stands for later nights naming none, so it is dropped after the
+    # fill above.
+    values = pd.to_numeric(df["value"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    unreliable = df["reliable"].map(lambda reliable: reliable is False).to_numpy(dtype=bool)
+    df = df.assign(value=values)[np.isfinite(values) & ~unreliable]
     baseline: deque[float] = deque(maxlen=BASELINE_WINDOW_RUNS)
     #: The newest reliable values in night order, re-anchor or not: what the
     #: noise floor is read from.
@@ -472,7 +480,9 @@ def evaluate_series(
         """The way *value* clears both gates against ``(med, mad)``, if it does."""
         delta = value - med
         pct_change, z = robust_change(value, med, mad)
-        effect = abs(pct_change) if pct_change is not None else 0.0
+        # No fraction exists of a zero baseline: any change from it is beyond
+        # the relative floor, and the absolute floor decides.
+        effect = abs(pct_change) if pct_change is not None else math.inf
         if abs(z) > Z_THRESHOLD and effect > floor and abs(delta) >= abs_delta_floor:
             return Direction.UP if delta > 0 else Direction.DOWN
         return None
@@ -593,12 +603,7 @@ def evaluate_series(
                 # the switch.
                 pending = pending_run = None
                 previous_source = source
-            if row.reliable is False:
-                continue  # no evidence for this night: skip, don't touch `pending`
-            x = row.value
-            if x is None or (isinstance(x, float) and math.isnan(x)):
-                continue
-            x = float(x)
+            x = float(row.value)
 
             if anchoring:
                 # The first reliable nights on another machine set its level;

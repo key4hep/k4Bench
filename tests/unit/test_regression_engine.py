@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from k4bench.regression.engine import (
+    ABS_DELTA_FLOOR,
     MAD_NORMAL_CONSISTENCY,
     MIN_BASELINE_RUNS,
     evaluate_series,
@@ -1024,6 +1025,27 @@ def test_recent_movement_needs_three_values_and_uses_the_last_seven():
     assert recent_movement(values) == (0.0, 100.0)
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), np.float32("nan"), pd.NA, None])
+def test_a_value_that_is_no_finite_number_is_skipped(value):
+    history = _history(_STEADY + [1.0, 120.0, 120.5])
+    history["value"] = history["value"].astype(object)
+    history.loc[len(_STEADY), "value"] = value
+    verdicts = evaluate_series(history, series=_TIME)
+    assert len(verdicts) == len(_STEADY) + 2
+    assert _severities(verdicts[-2:]) == [Severity.WATCH, Severity.CONFIRMED]
+    assert verdicts[-1].onset_run_id == verdicts[-2].run_id
+
+
+def test_a_step_away_from_a_zero_baseline_is_judged_by_the_absolute_floor():
+    floor = ABS_DELTA_FLOOR["time"]
+    stepped = evaluate_series(_history([0.0] * 10 + [5.0, 5.0]), series=_TIME)
+    assert _severities(stepped[-2:]) == [Severity.WATCH, Severity.CONFIRMED]
+    assert stepped[-1].pct_change is None
+    assert "+5.000 (abs)" in stepped[-1].reason
+    quiet = evaluate_series(_history([0.0] * 10 + [floor / 2] * 2), series=_TIME)
+    assert _severities(quiet[-2:]) == [Severity.OK, Severity.OK]
+
+
 # ── A change of machine ─────────────────────────────────────────────────────
 
 _OLD_CPU, _NEW_CPU = "AMD EPYC 7302 16-Core Processor", "AMD EPYC-Genoa Processor"
@@ -1118,6 +1140,22 @@ def test_a_night_naming_no_model_after_an_unanchored_move_anchors_as_the_new_mac
     assert verdicts[-2].unjudged is Unjudged.MACHINE_CHANGE
     assert f"measured on {_NEW_CPU}" in verdicts[-2].reason
     assert verdicts[-1].severity is Severity.OK
+
+
+@pytest.mark.parametrize("unusable", ["unreliable", "no value"])
+def test_a_night_without_a_measurement_does_not_move_the_series_to_its_machine(unusable):
+    # One contended or empty night elsewhere, back on the same machine the
+    # night after: the step that arrives there is still judged.
+    history = _history(_STEADY + [140.0, 120.0, 120.5])
+    history["machine"] = [_OLD_CPU] * len(_STEADY) + [_NEW_CPU, _OLD_CPU, _OLD_CPU]
+    if unusable == "unreliable":
+        history.loc[len(_STEADY), "reliable"] = False
+    else:
+        history.loc[len(_STEADY), "value"] = float("nan")
+    verdicts = evaluate_series(history, series=_TIME)
+    assert len(verdicts) == len(_STEADY) + 2
+    assert _severities(verdicts[-2:]) == [Severity.WATCH, Severity.CONFIRMED]
+    assert verdicts[-1].last_accepted_run_id == verdicts[len(_STEADY) - 1].run_id
 
 
 def test_a_night_naming_no_model_never_splits_its_release():
