@@ -43,9 +43,10 @@
 // - Uses __rdtscp where available (x86_64 Linux), falling back to
 //   std::chrono::steady_clock otherwise.
 // - TSC frequency is calibrated against steady_clock at first event begin.
-// - A step costs two timer reads, a walk up its placement hierarchy and a
-//   few map lookups. The clock is stopped meanwhile (k4BenchStepLedger.h),
-//   so that work is in the event's unaccounted time, not in a detector's.
+// - A step costs two timer reads and a few additions, and a walk up its
+//   placement hierarchy if it starts on a volume boundary. The clock is stopped
+//   meanwhile (k4BenchStepLedger.h), so that work is in the event's unaccounted
+//   time, not in a detector's.
 // - A track costs one more walk and a map insert when it starts. That is
 //   charged with its first step, like Geant4's own work between tracks.
 //
@@ -106,7 +107,7 @@ namespace dd4hep
   namespace sim
   {
 
-    static const std::string kUnattributed = "unattributed";
+    using k4bench::StepLedger;
 
     // -----------------------------------------------------------------------
     // Low-overhead timer
@@ -216,29 +217,19 @@ namespace dd4hep
     // Detector-volume index
     //
     // Built once at first event begin from the DD4hep Detector singleton.
-    // Holds two structures:
-    //
-    //   - topLogVols:  set of G4LogicalVolume* corresponding to the
-    //                  placement of each top-level DetElement.
-    //                  (i.e. detector.world().children())
-    //   - lvToDetector: cache of "ancestor walk" results. For a given
-    //                   LogicalVolume L, lvToDetector[L] is the name of
-    //                   the top-level detector that contains L (or
-    //                   "unattributed" if none does).
-    //
-    // The cache is populated lazily by the stepping action: on first
-    // encounter of an L, we walk up its placement hierarchy to the world
-    // and check at each level whether the volume is in topLogVols. The
-    // result is memoized so subsequent steps in the same L are O(1).
+    // topLogVols holds the G4LogicalVolume of each top-level DetElement's
+    // placement (i.e. detector.world().children()). The detector a step is in
+    // is found by walking up its placement hierarchy to the first of them.
+    // Detectors are numbers here and in the ledger; names[n] is the name of n.
     // -----------------------------------------------------------------------
 
     struct DetectorVolumeIndex
     {
-      // top-level placement LV -> detector name
-      std::unordered_map<const G4LogicalVolume *, std::string> topLogVols;
+      static constexpr StepLedger::Detector kUnattributed = 0;
+      std::vector<std::string> names{"unattributed"};
 
-      // any LV -> resolved detector name (after walk)
-      std::unordered_map<const G4LogicalVolume *, std::string> lvToDetector;
+      // top-level placement LV -> detector
+      std::unordered_map<const G4LogicalVolume *, StepLedger::Detector> topLogVols;
 
       // Pairs of (LV, losing detector name) for which we've already
       // issued an ownership-collision warning. Prevents one collision
@@ -287,6 +278,8 @@ namespace dd4hep
         {
           const std::string &name = kv.first;
           DetElement de = kv.second;
+          const StepLedger::Detector number = names.size();
+          names.push_back(name);
 
           PlacedVolume pv = de.placement();
           if (!pv.isValid())
@@ -306,7 +299,7 @@ namespace dd4hep
             const std::size_t before = topLogVols.size();
             const std::size_t daughterCount = countAssemblyDaughters(vol);
             const std::size_t lostToOther =
-                indexAssemblyDescendants(vol, name);
+                indexAssemblyDescendants(vol, number);
             const std::size_t added = topLogVols.size() - before;
 
             if (added == 0)
@@ -385,8 +378,7 @@ namespace dd4hep
             continue;
           }
 
-          topLogVols[lv] = name;
-          lvToDetector[lv] = name;
+          topLogVols[lv] = number;
           solidCount += 1;
         }
 
@@ -418,7 +410,7 @@ namespace dd4hep
 
       // Recursively walk an assembly volume's daughter tree, registering
       // every concrete (non-assembly) G4LogicalVolume found under the
-      // given detector name. Nested assemblies are descended into.
+      // given detector. Nested assemblies are descended into.
       //
       // Returns the number of daughters that resolved to a G4LV but were
       // *not* registered because another top-level detector already
@@ -426,7 +418,7 @@ namespace dd4hep
       // children" from "all children belong to another detector".
       std::size_t indexAssemblyDescendants(
           const Volume &assemblyVol,
-          const std::string &detectorName)
+          StepLedger::Detector detector)
       {
         std::size_t lostToOtherDetector = 0;
         TGeoVolume *tvol = assemblyVol.ptr();
@@ -451,7 +443,7 @@ namespace dd4hep
           if (daughter.isAssembly())
           {
             // Nested assembly: recurse without registering this level.
-            lostToOtherDetector += indexAssemblyDescendants(daughter, detectorName);
+            lostToOtherDetector += indexAssemblyDescendants(daughter, detector);
             continue;
           }
           // Concrete volume: find its G4LV and register it.
@@ -470,13 +462,12 @@ namespace dd4hep
           auto existing = topLogVols.find(lv);
           if (existing == topLogVols.end())
           {
-            topLogVols[lv] = detectorName;
-            lvToDetector[lv] = detectorName;
+            topLogVols[lv] = detector;
           }
-          else if (existing->second != detectorName)
+          else if (existing->second != detector)
           {
             lostToOtherDetector += 1;
-            const auto warnKey = std::make_pair(lv, detectorName);
+            const auto warnKey = std::make_pair(lv, names[detector]);
             if (warnedCollisions.insert(warnKey).second)
             {
               printout(
@@ -486,73 +477,32 @@ namespace dd4hep
                   "detector '%s' (first claim) and '%s' (ignored). Steps "
                   "in this LV will be attributed to the first claimer.",
                   daughterName.c_str(),
-                  existing->second.c_str(),
-                  detectorName.c_str());
+                  names[existing->second].c_str(),
+                  names[detector].c_str());
             }
           }
         }
         return lostToOtherDetector;
       }
 
-      // Resolve a LogicalVolume to its containing top-level detector name.
-      //
-      // Caching policy: we ONLY cache positive results that depend solely
-      // on the LogicalVolume identity (i.e., the LV is itself a registered
-      // top-level placement). We do NOT cache results obtained by walking
-      // the touchable ancestry, because the same LV can be placed under
-      // different parents in principle, reaching different top-level
-      // detectors. Caching the walk result would force one answer
-      // globally and silently misattribute on the second placement.
-      //
-      // In practice for ALLEGRO each detector's LVs are unique to that
-      // detector, so the touchable walk gives the same answer every time,
-      // but we don't rely on that assumption.
-      const std::string &resolveByTouchable(
-          const G4LogicalVolume *currentLv,
-          const G4VTouchable *touch)
+      // The top-level detector a placement is in. Not cached by volume: one
+      // G4LogicalVolume can be placed in several detectors.
+      StepLedger::Detector resolve(const G4VTouchable *touch) const
       {
-        if (currentLv == nullptr)
+        const int depth = touch == nullptr ? -1 : touch->GetHistoryDepth();
+        for (int d = 0; d <= depth; ++d)
         {
-          return kUnattributed;
-        }
-
-        // Direct hit: currentLv is itself a registered top-level placement.
-        // This case is LV-only and safe to cache (and was pre-cached at
-        // index time).
-        auto direct = lvToDetector.find(currentLv);
-        if (direct != lvToDetector.end())
-        {
-          return direct->second;
-        }
-
-        // Walk up the touchable hierarchy looking for an ancestor that IS
-        // registered. Do NOT cache the result against currentLv, because
-        // the answer depended on the specific placement chain, not on the
-        // LV identity alone.
-        if (touch != nullptr)
-        {
-          const int depth = touch->GetHistoryDepth();
-          for (int d = 0; d <= depth; ++d)
+          const G4VPhysicalVolume *pv = touch->GetVolume(d);
+          if (pv == nullptr)
           {
-            const G4VPhysicalVolume *pv = touch->GetVolume(d);
-            if (pv == nullptr)
-            {
-              continue;
-            }
-            const G4LogicalVolume *lv = pv->GetLogicalVolume();
-            auto it = topLogVols.find(lv);
-            if (it != topLogVols.end())
-            {
-              return it->second;
-            }
+            continue;
+          }
+          const auto it = topLogVols.find(pv->GetLogicalVolume());
+          if (it != topLogVols.end())
+          {
+            return it->second;
           }
         }
-
-        // No ancestor matched. We deliberately do not cache an
-        // "unattributed" verdict against currentLv: the same LV may be
-        // visited again under a different placement chain that DOES
-        // reach a registered detector, and a cached negative result
-        // would force it to remain unattributed forever.
         return kUnattributed;
       }
 
@@ -584,7 +534,18 @@ namespace dd4hep
       bool enabled{true};
 
       // The current event's time per detector.
-      k4bench::StepLedger ledger;
+      StepLedger ledger;
+
+      // The volume the current track is in, and its detector.
+      const G4VPhysicalVolume *volume{nullptr};
+      StepLedger::Detector detector{DetectorVolumeIndex::kUnattributed};
+
+      void enter(const G4VPhysicalVolume *entered, const G4VTouchable *touch)
+      {
+        volume = entered;
+        // Outside the world there is no volume, and the touchable may be stale.
+        detector = entered == nullptr ? DetectorVolumeIndex::kUnattributed : detIndex.resolve(touch);
+      }
 
       // Per-event history.
       std::vector<int> eventNumbers;
@@ -656,50 +617,6 @@ namespace dd4hep
     };
 
     // -----------------------------------------------------------------------
-    // Helpers
-    // -----------------------------------------------------------------------
-
-    // Resolve a G4Step to a detector name using the cached index.
-    static inline const std::string &stepDetectorName(
-        const G4Step *step,
-        DetectorVolumeIndex &index)
-    {
-      if (step == nullptr)
-      {
-        return kUnattributed;
-      }
-      const G4StepPoint *pre = step->GetPreStepPoint();
-      if (pre == nullptr)
-      {
-        return kUnattributed;
-      }
-      const G4VPhysicalVolume *phys = pre->GetPhysicalVolume();
-      if (phys == nullptr)
-      {
-        return kUnattributed;
-      }
-      const G4LogicalVolume *lv = phys->GetLogicalVolume();
-      const G4VTouchable *touch = pre->GetTouchable();
-      return index.resolveByTouchable(lv, touch);
-    }
-
-    // Resolve the detector a track starts in. Geant4 sets the track's touchable
-    // before the tracking action's begin(), by locating its position when the
-    // process that created it set none. A track starting outside the world has
-    // no volume.
-    static inline const std::string &trackStartDetectorName(
-        const G4Track *track,
-        DetectorVolumeIndex &index)
-    {
-      const G4VPhysicalVolume *phys = track->GetVolume();
-      if (phys == nullptr)
-      {
-        return kUnattributed;
-      }
-      return index.resolveByTouchable(phys->GetLogicalVolume(), track->GetTouchable());
-    }
-
-    // -----------------------------------------------------------------------
     // k4BenchRegionTrackingAction
     //
     // Records the detector every track starts in, so the stepping action can
@@ -726,7 +643,10 @@ namespace dd4hep
           return;
         }
 
-        state.ledger.track_started(track->GetTrackID(), trackStartDetectorName(track, state.detIndex));
+        // Geant4 has set the touchable by now, by locating the track's position
+        // if the process that created it set none.
+        state.enter(track->GetVolume(), track->GetTouchable());
+        state.ledger.track_started(track->GetTrackID(), state.detector);
       }
     };
 
@@ -783,8 +703,14 @@ namespace dd4hep
 
         const std::uint64_t nowTick = state.timer.now();
 
-        state.ledger.step_done(
-            step->GetTrack()->GetTrackID(), stepDetectorName(step, state.detIndex), nowTick);
+        // A step that starts neither on a boundary nor in another volume starts
+        // where the previous one did.
+        const G4StepPoint *start = step->GetPreStepPoint();
+        if (start->GetStepStatus() == fGeomBoundary || start->GetPhysicalVolume() != state.volume)
+        {
+          state.enter(start->GetPhysicalVolume(), start->GetTouchable());
+        }
+        state.ledger.step_done(step->GetTrack()->GetTrackID(), state.detector, nowTick);
         state.ledger.resume(state.timer.now());
       }
     };
@@ -840,23 +766,31 @@ namespace dd4hep
 
         std::map<std::string, double> atLocSec;
         std::map<std::string, double> byBirthSec;
+        std::map<std::string, std::uint64_t> intervals;
         double regionSum = 0.0;
 
-        for (const auto &kv : state.ledger.at_location())
+        const auto &charges = state.ledger.charges();
+        for (std::size_t n = 0; n < charges.size(); ++n)
         {
-          const double s = state.timer.toSeconds(kv.second);
-          atLocSec[kv.first] = s;
-          regionSum += s;
-        }
-        for (const auto &kv : state.ledger.by_birth())
-        {
-          byBirthSec[kv.first] = state.timer.toSeconds(kv.second);
+          const StepLedger::Charge &charge = charges[n];
+          const std::string &name = state.detIndex.names[n];
+          if (charge.steps_in > 0)
+          {
+            const double s = state.timer.toSeconds(charge.ticks_in);
+            atLocSec[name] = s;
+            intervals[name] = charge.steps_in;
+            regionSum += s;
+          }
+          if (charge.steps_born > 0)
+          {
+            byBirthSec[name] = state.timer.toSeconds(charge.ticks_born);
+          }
         }
 
         state.eventNumbers.push_back(event->GetEventID());
         state.atLocationHistory.push_back(std::move(atLocSec));
         state.byBirthHistory.push_back(std::move(byBirthSec));
-        state.intervalCountHistory.push_back(state.ledger.intervals());
+        state.intervalCountHistory.push_back(std::move(intervals));
         state.eventWallSeconds.push_back(wallSeconds);
         state.eventRegionSumSeconds.push_back(regionSum);
         state.eventUnaccountedSeconds.push_back(wallSeconds - regionSum);
@@ -1015,10 +949,10 @@ namespace dd4hep
           << std::fixed << std::setprecision(2)
           << (state.perStepOverheadSeconds * 1e9) << ",\n";
       out << "  \"per_step_timer_overhead_note\": \"Cost of two timer "
-          << "reads plus a map increment, measured at startup. This and the "
-          << "rest of the plugin's work per step (the touchable walk and "
-          << "the map lookups) are in event_unaccounted_seconds, not in a "
-          << "detector's time.\",\n";
+          << "reads plus a map increment, measured at startup for reference. "
+          << "What the plugin itself takes per step (finding the detector "
+          << "and adding to its totals) is in event_unaccounted_seconds, "
+          << "not in a detector's time.\",\n";
       out << "  \"interval_counts_note\": \"Counts of timer intervals "
           << "attributed to each detector: its steps, except that the first "
           << "step of an event is not timed.\",\n";
@@ -1030,7 +964,7 @@ namespace dd4hep
       std::map<std::string, std::size_t> lvCountByDetector;
       for (const auto &kv : state.detIndex.topLogVols)
       {
-        lvCountByDetector[kv.second] += 1;
+        lvCountByDetector[state.detIndex.names[kv.second]] += 1;
       }
 
       out << "  \"indexed_top_level_detectors\": [";

@@ -15,15 +15,31 @@ PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugin"
 #: Replays one command per line on a ledger, then prints it as JSON.
 _DRIVER = r"""
 #include "k4BenchStepLedger.h"
+#include <algorithm>
 #include <iostream>
+#include <string>
 
-void print(const char *name, const k4bench::StepLedger::Counts &counts)
+using Charge = k4bench::StepLedger::Charge;
+
+std::vector<std::string> names;
+
+std::size_t number(const std::string &name)
 {
-  std::cout << '"' << name << "\": {";
+  const auto it = std::find(names.begin(), names.end(), name);
+  if (it != names.end()) return it - names.begin();
+  names.push_back(name);
+  return names.size() - 1;
+}
+
+void print(const char *label, const k4bench::StepLedger &ledger,
+           std::uint64_t Charge::*value, std::uint64_t Charge::*steps)
+{
+  std::cout << '"' << label << "\": {";
   const char *separator = "";
-  for (const auto &[detector, count] : counts)
+  for (std::size_t n = 0; n < ledger.charges().size(); ++n)
   {
-    std::cout << separator << '"' << detector << "\": " << count;
+    if (ledger.charges()[n].*steps == 0) continue;
+    std::cout << separator << '"' << names[n] << "\": " << ledger.charges()[n].*value;
     separator = ", ";
   }
   std::cout << "}, ";
@@ -38,15 +54,15 @@ int main()
   while (std::cin >> command)
   {
     if (command == "event") ledger.begin_event();
-    else if (command == "track" && std::cin >> track >> detector) ledger.track_started(track, detector);
-    else if (command == "step" && std::cin >> track >> detector >> now) ledger.step_done(track, detector, now);
+    else if (command == "track" && std::cin >> track >> detector) ledger.track_started(track, number(detector));
+    else if (command == "step" && std::cin >> track >> detector >> now) ledger.step_done(track, number(detector), now);
     else if (command == "resume" && std::cin >> now) ledger.resume(now);
     else return 1;
   }
   std::cout << "{";
-  print("at_location", ledger.at_location());
-  print("by_birth", ledger.by_birth());
-  print("intervals", ledger.intervals());
+  print("at_location", ledger, &Charge::ticks_in, &Charge::steps_in);
+  print("by_birth", ledger, &Charge::ticks_born, &Charge::steps_born);
+  print("intervals", ledger, &Charge::steps_in, &Charge::steps_in);
   std::cout << "\"unstamped\": " << ledger.unstamped_tracks() << "}";
 }
 """

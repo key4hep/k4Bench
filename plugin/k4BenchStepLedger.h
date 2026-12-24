@@ -5,10 +5,10 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <map>
-#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace k4bench
 {
@@ -24,37 +24,56 @@ namespace k4bench
   class StepLedger
   {
   public:
-    using Counts = std::map<std::string, std::uint64_t>;
+    // The caller numbers the detectors from 0.
+    using Detector = std::size_t;
+
+    struct Charge
+    {
+      std::uint64_t ticks_in{0}; // steps made in the detector
+      std::uint64_t steps_in{0};
+      std::uint64_t ticks_born{0}; // steps of the tracks born in it
+      std::uint64_t steps_born{0};
+    };
 
     void begin_event()
     {
-      m_at_location.clear();
-      m_by_birth.clear();
-      m_intervals.clear();
+      m_charges.clear();
       m_birth.clear();
       m_unstamped_tracks = 0;
+      m_track_known = false;
       m_running = false;
     }
 
     // A track starts, or resumes after being suspended, in *detector*. Where
     // it first started in this event stays its birth detector.
-    void track_started(int track, const std::string &detector) { m_birth.try_emplace(track, detector); }
+    void track_started(int track, Detector detector)
+    {
+      m_track = track;
+      m_track_birth = m_birth.try_emplace(track, detector).first->second;
+      m_track_known = true;
+    }
 
     // *track* finished a step in *detector* at tick *now*. The first step of an
     // event has no start time and is not charged.
-    void step_done(int track, const std::string &detector, std::uint64_t now)
+    void step_done(int track, Detector detector, std::uint64_t now)
     {
-      const auto [birth, unstamped] = m_birth.try_emplace(track, detector);
-      m_unstamped_tracks += unstamped;
+      if (!m_track_known || track != m_track)
+      {
+        m_unstamped_tracks += m_birth.count(track) == 0;
+        track_started(track, detector);
+      }
       if (!m_running)
       {
         return;
       }
       // The TSC can step back across a core migration.
       const std::uint64_t ticks = now > m_resumed ? now - m_resumed : 0;
-      m_at_location[detector] += ticks;
-      m_by_birth[birth->second] += ticks;
-      m_intervals[detector] += 1;
+      Charge &in = charge(detector);
+      in.ticks_in += ticks;
+      in.steps_in += 1;
+      Charge &born = charge(m_track_birth);
+      born.ticks_born += ticks;
+      born.steps_born += 1;
     }
 
     // The next step starts at tick *now*.
@@ -64,17 +83,27 @@ namespace k4bench
       m_running = true;
     }
 
-    const Counts &at_location() const { return m_at_location; }
-    const Counts &by_birth() const { return m_by_birth; }
-    const Counts &intervals() const { return m_intervals; }
+    // Indexed by detector, up to the last one charged.
+    const std::vector<Charge> &charges() const { return m_charges; }
     // Tracks that stepped without a track_started.
     std::uint64_t unstamped_tracks() const { return m_unstamped_tracks; }
 
   private:
-    Counts m_at_location;
-    Counts m_by_birth;
-    Counts m_intervals;
-    std::unordered_map<int, std::string> m_birth;
+    Charge &charge(Detector detector)
+    {
+      if (detector >= m_charges.size())
+      {
+        m_charges.resize(detector + 1);
+      }
+      return m_charges[detector];
+    }
+
+    std::vector<Charge> m_charges;
+    std::unordered_map<int, Detector> m_birth;
+    // The track being followed, so that its steps need no lookup.
+    int m_track{0};
+    Detector m_track_birth{0};
+    bool m_track_known{false};
     std::uint64_t m_unstamped_tracks{0};
     std::uint64_t m_resumed{0};
     bool m_running{false};
