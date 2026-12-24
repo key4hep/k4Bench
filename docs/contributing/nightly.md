@@ -70,7 +70,7 @@ defines all paths. Use it instead of writing them out, and always name the suite
 Rules that every reader and writer relies on:
 
 - **`run_info.json` marks a complete run.** The upload removes it first and writes it last. Readers check it before and
-  after reading the other files, and skip the run if it is missing or changed. Runs before 26 November 2026 are exempt.
+  after reading the other files, and skip the run if it is missing or changed.
 - **A finished run does not change**, so downloads are cached without asking again.
 - **`index.json` replaces slow directory listings.** After adding or deleting directories by hand, rebuild it:
 

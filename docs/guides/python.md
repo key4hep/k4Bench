@@ -9,28 +9,27 @@ pip install k4bench
 
 ## Download a nightly run
 
-The nightly benchmarks are public. Fetch one ALLEGRO sweep. It is stored for good, so you will see exactly the
-numbers shown here:
+The nightly benchmarks are public. Fetch the latest ALLEGRO sweep:
 
 ```python
-from k4bench.remote import ensure_run_cached
+from k4bench.remote import ensure_run_cached, list_run_dates_all_stacks
 
-run = ensure_run_cached(
-    "https://k4bench-data.web.cern.ch",
+url = "https://k4bench-data.web.cern.ch"
+benchmark = dict(
     suite="sim",                       # or "reco"
     detector="ALLEGRO_o1_v04",
     platform="x86_64-el9-gcc16-opt",
-    stack="key4hep-2026-12-24",        # Key4hep release
     sample="single_e-_10GeV",
-    date="2026-12-24",                 # night of the run
 )
+nights = list_run_dates_all_stacks(url, **benchmark)    # {Key4hep release: [nights]}
+stack = max(nights)
+run = ensure_run_cached(url, **benchmark, stack=stack, date=max(nights[stack]))
 ```
 
 `run` is a local directory; a second call reuses it. For your own benchmarks, use the output directory
 instead, such as `run = "logs/ALLEGRO_o1_v04"`.
 
-To see what exists, use `list_detectors(url, "sim")`, `list_stacks`, `list_samples` and `list_runs` from
-the same module, or look at the sidebar of the [dashboard](https://k4bench-dashboard.app.cern.ch/).
+To see what exists, use `list_detectors(url, "sim")`, `list_platforms` and `list_samples` from the same module, or look at the sidebar of the [dashboard](https://k4bench-dashboard.app.cern.ch/).
 
 ## Compare whole runs
 
@@ -44,17 +43,8 @@ saved = runs.loc["baseline", "wall_time_s"] - runs["wall_time_s"]
 print(saved.nlargest(5))
 ```
 
-```text
-label
-no_DCH_v2                  168.21
-no_ECalBarrel              144.09
-no_EMEC_turbine            109.52
-no_SiWrB                    11.40
-no_BeamPipeShield_noRot     10.26
-```
-
-The first three clearly matter. The others are [within the noise](../results/reliability.md) of a single
-night. `saved.nsmallest(5)` shows this well: some runs with a part removed were *slower* than the full detector.
+This lists the subdetectors whose removal saves most, in seconds. Small values are often
+[noise](../results/reliability.md): `saved.nsmallest(5)` shows runs that were *slower* with a part removed.
 
 ## Look at single events
 
@@ -66,17 +56,7 @@ times = events.query("event_number > 0")["event_time_s"]    # the first event is
 print(times.describe(percentiles=[0.5, 0.95]))
 ```
 
-```text
-count    799.000000
-mean       0.509540
-std        0.299797
-min        0.000656
-50%        0.462100
-95%        0.573426
-max        3.676940
-```
-
-The slowest event takes several times as long as a typical one. A few such events move the mean, so compare
+The slowest event can take many times as long as a typical one. A few such events move the mean, so compare
 medians when you want to know whether the simulation became faster.
 
 `events` also holds the memory before and after each event. `rss_anon_end_mb` is the one to follow for

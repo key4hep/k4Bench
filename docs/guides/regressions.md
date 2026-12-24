@@ -1,52 +1,34 @@
 # Investigate a regression
 
 Every night k4Bench compares the FCC detectors and SiD with their own recent history and reports what
-changed. This page follows one real finding from the report to its cause.
+changed. This page shows how to get from a finding to its cause.
 
 If k4Bench commented on your pull request, start [here](#k4bench-commented-on-my-pull-request).
 
 ## Read the finding
 
-On 2 December 2026 the report confirmed a step for ALLEGRO:
-
-| Metric | Baseline | Now | Change | Window |
-| --- | --- | --- | --- | --- |
-| Peak virtual memory | 5861 MB | 6995 MB | +19.3 % | releases 2026-11-26 → 2026-12-01 |
-
-The **window** is the most useful part. The last release with the old value is that of 26 November, the first with
-the new one that of 1 December. The cause is something that changed between these two releases.
-
-[Open this report](https://k4bench-dashboard.app.cern.ch/?tab=Regressions&detector=ALLEGRO_o1_v04&platform=x86_64-el9-gcc16-opt&sample=single_e-_10GeV&stack=key4hep-2026-12-02&run=2026-12-02&releases=key4hep-2026-11-20..key4hep-2026-12-02&report=2026-12-02)
-in the **Regressions** section of the dashboard. Selecting a finding shows its history, the window and the pull requests merged
-in between.
+Open the [**Regressions**](https://k4bench-dashboard.app.cern.ch/?tab=Regressions) section of the dashboard and select a
+finding. It shows the metric, its baseline and new value, its history, and the **window**: the last release with the
+old value and the first with the new one. The cause is something that changed between these two releases.
 
 ## Look for the same step elsewhere
 
-Before reading any code, check who else is affected:
+Before reading any code, check who else is affected. **Overview → Regression Status** shows all detectors.
 
-![Peak virtual memory of four detectors: all rise on 1 December and fall on 12 December](../assets/figures/memory-history-light.png#only-light){ width="760" }
-![Peak virtual memory of four detectors: all rise on 1 December and fall on 12 December](../assets/figures/memory-history-dark.png#only-dark){ width="760" }
-
-*Nightly runs with single electrons, November and December 2026.*
-
-All detectors gained 1.1 to 1.4 GB on the same night. For ALLEGRO the step was also the same, whichever
-subdetector was removed. That makes a change in one geometry very unlikely, and points to software that all of them
-load. SiD narrows it further: its geometry does not come from k4geo.
-
-The overview of all detectors is under **Overview → Regression Status**.
+| Affected | Look first at |
+| --- | --- |
+| One detector | Its geometry, steering file or options file |
+| One detector, but not when a certain subdetector is removed | That subdetector |
+| Several detectors of k4geo | What they share, such as a detector constructor |
+| All detectors, including SiD, whose geometry is not from k4geo | Common software such as Geant4, ROOT or DD4hep |
 
 ## Find what changed
 
-[**Stack Changes**](https://k4bench-dashboard.app.cern.ch/?tab=Stack+Changes&detector=ALLEGRO_o1_v04&platform=x86_64-el9-gcc16-opt&sample=single_e-_10GeV&stack=key4hep-2026-12-01&run=2026-12-01&from=2026-11-26&to=2026-12-01)
-compares the two releases. 37 packages had changed, but this benchmark loads only two of them: podio, and
-ROOT, which went from 6.40.04 to 6.42.00.
+The finding lists the pull requests merged in the window. [**Stack
+Changes**](https://k4bench-dashboard.app.cern.ch/?tab=Stack+Changes) compares any two releases package by package, and shows
+which packages the benchmark loads. A package it does not load cannot be the cause.
 
-ROOT was now the main suspect, but not yet the cause. What settled it was a test of that change alone:
-importing DDG4 in Python took 2.9 GB of virtual memory with the new ROOT, and 0.9 GB after a correction to its
-Python bindings. When the correction reached the nightlies on 12 December, 0.8 of the 1.1 GB came back.
-
-This order works for most regressions: window, who else is affected, what changed, then **one test that
-changes only the suspect**.
+What is left is a suspect, not yet the cause. Confirm it with **one test that changes only the suspect**.
 
 ## Reproduce it
 

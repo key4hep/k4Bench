@@ -16,7 +16,7 @@ configuration and metric. The fields are defined and documented in `k4bench/regr
   use both to identify a run.
 - `last_accepted_run_date` and `onset_run_date` are the window: the last release before the step and the first after it.
 - Confirmed verdicts carry their evidence: `history`, and `region_deltas`, `event_profile` or `component_deltas`.
-- A missing field means *not known*, never *unchanged*. Older reports lack newer fields.
+- A missing field means *not known*, never *unchanged*.
 
 A missing run is reported as `no run uploaded for …`. `not judged: …` means something else: the store could not be read, so
 the run may be fine. If too much of the store is unreadable, no report is published and the job fails. Run it again later.

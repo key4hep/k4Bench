@@ -45,7 +45,7 @@ start-up included.
 ## Other events
 
 Everything `ddsim` accepts goes into `--ddsim-args`, for example a steering file and physics events from a generator.
-Copy HepMC files to a local disk first (this one has 2.3 GB), because `ddsim` cannot read them over the network:
+Copy HepMC files to a local disk first, because `ddsim` cannot read them over the network:
 
 ```bash
 xrdcp root://eospublic.cern.ch//eos/experiment/fcc/ee/generation/hepmc/p8_ee_Zbb_ecm91/events_noVtxSmear.hepmc zbb.hepmc
@@ -68,7 +68,7 @@ source setup.sh
 ```
 
 For the FCC detectors and SiD this has already been done. The [dashboard](dashboard.md) shows every
-nightly release since October 2026, and lists the packages that changed between any two.
+nightly release, and lists the packages that changed between any two.
 
 ## Make the comparison fair
 
@@ -78,4 +78,4 @@ nightly release since October 2026, and lists the packages that changed between 
   alters the showers, so single events will differ; compare medians and sums.
 - **Enough events.** A few hundred, so that rare expensive events average out.
 - **Repeat both.** If two runs of the *same* configuration differ as much as your comparison, you have
-  measured noise. [How reliable is a result?](../results/reliability.md) shows typical sizes.
+  measured noise. See [How reliable is a result?](../results/reliability.md)

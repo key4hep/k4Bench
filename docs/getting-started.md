@@ -73,6 +73,7 @@ electromagnetic calorimeters, `ECalBarrel` and `EMEC_turbine`, at the top: this 
 
 ## Where next
 
+- [Show your own results](guides/dashboard.md#show-your-own-results) opens this run in a local dashboard.
 - [Find the expensive subdetector](guides/subdetector-cost.md) measures what each one really costs.
 - [Compare detector configurations](guides/compare.md) covers your own geometry and physics events.
 - [How reliable is a result?](results/reliability.md) tells you how large a difference must be to count.
