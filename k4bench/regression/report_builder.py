@@ -1297,9 +1297,15 @@ def _window_ends(
     predecessor_by_release = dirs_by_release(predecessor.run_dirs)
     first_run = min((Path(d).name for d in run_dirs), default="")
     if judgeable_configs is not None:
-        judgeable_configs = judgeable_configs | _decomposable_configs(
-            predecessor.frames.get(RESULTS), predecessor.reliability,
-        )
+        # Only the nights the base end reads: a key names no detector or
+        # platform, so on a night both ran, the predecessor's clean run would
+        # vouch for this group's contended one.
+        judgeable_configs = judgeable_configs | {
+            key for key in _decomposable_configs(
+                predecessor.frames.get(RESULTS), predecessor.reliability,
+            )
+            if key[0].partition("@")[0] < first_run
+        }
 
     def dirs_for(window: tuple, crosses: bool) -> Sequence[str]:
         if not crosses:
