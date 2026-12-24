@@ -49,14 +49,15 @@ def test_env_file_keeps_a_value_whole(tmp_path, value, quoted):
 def test_env_file_leaves_out_the_excluded_variables(tmp_path):
     _bash(
         "module() {\n    LOADED=1\n}\nexport -f module\n" + ENV_FILE_PART, tmp_path,
-        K4BENCH_REPO=str(tmp_path), PKG_CONFIG_PATH="x", APPTAINER_NAME="x", KEPT="x",
+        K4BENCH_REPO=str(tmp_path), PKG_CONFIG_PATH="x", APPTAINER_NAME="x",
+        KEPT="run APPTAINER_NAME=x",
     )
     names = {line.split("=")[0] for line in (tmp_path / ".env").read_text().splitlines()}
     assert "KEPT" in names
     assert not names & {"PKG_CONFIG_PATH", "APPTAINER_NAME", "BASH_FUNC_module%%", "    LOADED"}
 
 
-def test_a_failed_download_of_cvmfs_venv_is_tried_again(tmp_path):
+def test_a_failed_download_of_cvmfs_venv_stops_the_setup_and_is_tried_again(tmp_path):
     """curl reports an HTTP error only when asked to (-f); otherwise the error
     page is saved as the script."""
     bin_dir = tmp_path / ".local" / "bin"
@@ -70,6 +71,11 @@ def test_a_failed_download_of_cvmfs_venv_is_tried_again(tmp_path):
     curl.chmod(0o755)
     path = f"{tmp_path}:{os.environ['PATH']}"
     for _ in range(2):
-        _bash(DOWNLOAD_PART, tmp_path, HOME=str(tmp_path), PATH=path)
+        sourced = _bash(
+            f"setup() {{\n{DOWNLOAD_PART}\necho went on\n}}\nsetup",
+            tmp_path, HOME=str(tmp_path), PATH=path,
+        )
+        assert sourced.returncode == 1
+        assert "went on" not in sourced.stdout
     assert not (bin_dir / "cvmfs-venv").exists()
     assert (tmp_path / "calls").read_text().splitlines() == ["called", "called"]

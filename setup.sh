@@ -68,8 +68,11 @@ export PATH=~/.local/bin:"${PATH}"
 # Download cvmfs-venv script if not already present. Only a complete download is
 # made executable, so a failed one is tried again next time
 if [ ! -x ~/.local/bin/cvmfs-venv ]; then
-    curl -fsSL https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv \
-        && chmod +x ~/.local/bin/cvmfs-venv
+    if ! curl -fsSL --retry 3 https://raw.githubusercontent.com/jbeirer/cvmfs-venv/main/cvmfs-venv.sh -o ~/.local/bin/cvmfs-venv; then
+        echo "❌ Downloading cvmfs-venv failed."
+        return 1
+    fi
+    chmod +x ~/.local/bin/cvmfs-venv
 fi
 
 # The virtual environment and the plugins work only at the path and with the
@@ -151,10 +154,10 @@ echo "🔄 Saving all environment variables to .env file..."
 
 EXCLUDE_PATTERNS=(
     PKG_CONFIG_PATH
-    ".*SINGULARITY.*"
-    ".*APPTAINER.*"
+    "[^=]*SINGULARITY[^=]*"
+    "[^=]*APPTAINER[^=]*"
     ALRB_CONT_IMAGE
-    "BASH_FUNC_.*"
+    "BASH_FUNC_[^=]*"
 )
 # Convert patterns into a grep-compatible regex
 EXCLUDE_REGEX="$(printf "|%s" "${EXCLUDE_PATTERNS[@]}" | cut -c2-)"
