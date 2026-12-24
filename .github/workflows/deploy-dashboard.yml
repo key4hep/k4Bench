@@ -21,8 +21,12 @@ permissions:
 
 # One deploy at a time, so that two pushes close together cannot leave the older
 # image running. A running deploy finishes; of those waiting, the newest is kept.
+# The run of a nightly that did not succeed deploys nothing, so it gets a group of
+# its own and cannot take the place of a waiting deploy.
 concurrency:
-  group: deploy-dashboard
+  group: >-
+    ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
+    && format('no-deploy-{0}', github.run_id) || 'deploy-dashboard' }}
   cancel-in-progress: false
 
 jobs:
