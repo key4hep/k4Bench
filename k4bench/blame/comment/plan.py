@@ -62,6 +62,8 @@ class RegressionRow:
     scope_score: float | None = None
     scope_reason: str = ""
     scope_state: ScopeCandidateState = "discovery_incomplete"
+    #: The scopes behind a ``"ruled_out"`` state, empty in every other.
+    ruled_out_by: tuple[str, ...] = ()
     #: ``release -> tracked packages that moved entering it`` across this
     #: metric's history tail, from the sidecar entry that examined it. This pass
     #: has no provenance access of its own, so without the entry's record every

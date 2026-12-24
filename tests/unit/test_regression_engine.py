@@ -126,6 +126,33 @@ def test_confirmed_change_reanchors_baseline():
     assert post[2].baseline_median == pytest.approx(120.15, abs=0.3)
 
 
+def test_the_step_a_series_settles_after_stays_on_its_verdicts():
+    values = _STEADY + [120.0, 120.5] + [120.2, 119.8, 120.4, 119.9, 120.1, 120.0, 120.3, 119.7]
+    post = evaluate_series(_history(values), series=_TIME)[len(_STEADY):]
+    confirmed = post[1]
+    assert confirmed.severity is Severity.CONFIRMED
+    # The night that confirms the step states it itself.
+    assert confirmed.accepted_step is None
+    settling = [v for v in post if v.reanchor_run_date is not None]
+    assert settling
+    for v in settling:
+        step = v.accepted_step
+        assert v.severity is Severity.OK and abs(v.pct_change) < 0.01
+        assert step.direction is Direction.UP
+        assert step.value == pytest.approx(120.5)
+        assert step.baseline_median == pytest.approx(100.0, abs=0.2)
+        assert step.pct_change == pytest.approx(0.205, abs=0.01)
+        assert step.first_confirmed_run_id == confirmed.run_id
+        assert (step.onset_run_id, step.onset_run_date) == (
+            confirmed.onset_run_id, confirmed.onset_run_date,
+        )
+        assert (step.last_accepted_run_id, step.last_accepted_run_date) == (
+            confirmed.last_accepted_run_id, confirmed.last_accepted_run_date,
+        )
+    # Once the baseline has settled there is nothing left to state.
+    assert post[-1].reanchor_run_date is None and post[-1].accepted_step is None
+
+
 def test_second_step_after_reanchor_flags_again():
     new_level = [120.0, 120.3, 120.1, 119.8, 120.2, 120.4, 119.9, 120.0, 120.3]
     verdicts = evaluate_series(
@@ -1023,6 +1050,8 @@ def test_a_change_of_machine_sets_the_new_level_instead_of_confirming_a_step():
     assert post[1].baseline_median == pytest.approx(70.0)
     assert post[1].reanchor_run_date == post[0].run_date
     assert "re-anchoring after the move to" in post[1].reason
+    # The hardware moved the level, so there is no confirmed step to state.
+    assert all(v.accepted_step is None for v in post)
 
 
 def test_the_old_spread_is_scaled_to_the_new_level():

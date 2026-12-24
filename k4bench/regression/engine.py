@@ -109,6 +109,7 @@ import numpy as np
 import pandas as pd
 
 from k4bench.regression.models import (
+    AcceptedStep,
     Direction,
     MetricVerdict,
     SeriesId,
@@ -455,6 +456,9 @@ def evaluate_series(
     }
     anchor_date: str | None = None      # date of the last confirmed change-point
     anchor_mad: float = 0.0             # pre-change spread, proxy while re-anchoring
+    #: The confirmed change behind ``anchor_date``; ``None`` when a change of
+    #: machine moved the baseline.
+    accepted_step: AcceptedStep | None = None
     #: Every reliable judged night since the last re-anchor, in night order, as
     #: ``(identity, value)``: what a late confirmation's window is moved back
     #: over.
@@ -800,6 +804,7 @@ def evaluate_series(
                 # Set on every severity judged against it: a series settling onto
                 # a new level is not a control whatever tonight's verdict says.
                 reanchor_run_date=anchor_date if reanchoring else None,
+                accepted_step=accepted_step if reanchoring else None,
             ))
             release_values.append(x)
             release_last_reliable = _identity(row)
@@ -824,6 +829,7 @@ def evaluate_series(
                 anchor_cause = f"the move to {current_machine}"
             else:
                 anchor_date = None
+            accepted_step = None
             baseline.clear()
             baseline.extend(release_values)
             # The noise floor reads successive differences, and the hop between
@@ -844,6 +850,22 @@ def evaluate_series(
             # always has one, since a window can only be opened by a judged
             # night, and the level moves far more than the noise does.
             anchor_mad = snapshot[1]
+            # Only a direction the release median supports keeps its window, so
+            # there is exactly one.
+            (step_direction, ((step_onset, step_base), confirmed_by)), = release_windows.items()
+            old_level = snapshot[0]
+            new_level = float(np.median(np.asarray(release_values)))
+            accepted_step = AcceptedStep(
+                direction=step_direction,
+                value=new_level,
+                baseline_median=old_level,
+                pct_change=robust_change(new_level, old_level, anchor_mad)[0],
+                first_confirmed_run_id=confirmed_by[0],
+                onset_run_id=step_onset[0],
+                onset_run_date=step_onset[1],
+                last_accepted_run_id=step_base[0] if step_base is not None else None,
+                last_accepted_run_date=step_base[1] if step_base is not None else None,
+            )
             baseline.clear()
             baseline.extend(release_values)
             anchor_date = release_date

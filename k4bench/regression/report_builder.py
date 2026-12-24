@@ -60,6 +60,7 @@ from k4bench.regression.models import (
     REPORTED_ONLY_REASON,
     UNREAD_FAILURE,
     UNRELIABLE_HOST_REASON,
+    AcceptedStep,
     Direction,
     HostFact,
     MetricVerdict,
@@ -457,7 +458,7 @@ def _with_endpoint_series(
     predecessor: PredecessorRuns | None,
 ) -> MetricVerdict:
     """*verdict* naming the replaced platform or detector config on a window
-    end measured there.
+    end measured there, on the step its baseline is settling after as well.
 
     A continued series only ever holds the predecessor's runs and the group's
     own, so a window end that is not one of the group's own runs is the
@@ -465,18 +466,23 @@ def _with_endpoint_series(
     """
     if predecessor is None:
         return verdict
-    ends = {
-        "last_accepted": verdict.last_accepted_run_id,
-        "onset": verdict.onset_run_id,
-    }
-    changes = {}
-    for end, run_id in ends.items():
-        if not run_id or run_id in own_runs:
-            continue
-        if predecessor.platform != verdict.platform:
-            changes[f"{end}_platform"] = predecessor.platform
-        if predecessor.detector != verdict.detector:
-            changes[f"{end}_detector"] = predecessor.detector
+
+    def _ends(window: MetricVerdict | AcceptedStep) -> dict[str, str]:
+        changes = {}
+        for end in ("last_accepted", "onset"):
+            run_id = getattr(window, f"{end}_run_id")
+            if not run_id or run_id in own_runs:
+                continue
+            if predecessor.platform != verdict.platform:
+                changes[f"{end}_platform"] = predecessor.platform
+            if predecessor.detector != verdict.detector:
+                changes[f"{end}_detector"] = predecessor.detector
+        return changes
+
+    changes: dict[str, object] = dict(_ends(verdict))
+    step = verdict.accepted_step
+    if step is not None and (step_ends := _ends(step)):
+        changes["accepted_step"] = dataclasses.replace(step, **step_ends)
     return dataclasses.replace(verdict, **changes) if changes else verdict
 
 

@@ -191,7 +191,7 @@ def _scored(
     :data:`~k4bench.blame.attribute._MAX_ATTRIBUTED_ROWS` is first-pass-only by
     construction.
 
-    Rows with no likelihood at all (``not_candidate``, or unscored by both
+    Rows with no likelihood at all (exonerated, or unscored by both
     passes) appear in neither list — the alert claims nothing about them."""
     reviewed: list[float] = []
     carried: list[float] = []

@@ -28,6 +28,7 @@ from k4bench.blame.summary import (
 )
 from k4bench.blame.sweep import scope_sweep, time_shape
 from k4bench.regression.models import (
+    AcceptedStep,
     ComponentDelta,
     Direction,
     EventProfile,
@@ -438,6 +439,34 @@ def test_a_family_settling_or_stepped_elsewhere_is_judged_not_unjudged():
     ) in lines
     assert not any("time: not judged" in line for line in lines)
     assert "time not judged" not in scope_line(sweep)
+
+
+def _accepted(label, pct):
+    return _v(
+        label, "peak_vmem_mb", 0.001, reanchor_run_date="2026-09-24",
+        accepted_step=AcceptedStep(
+            direction=Direction.DOWN, value=1690.0, baseline_median=2803.0, pct_change=pct,
+            first_confirmed_run_id="2026-09-24", onset_run_id="2026-09-24",
+            onset_run_date="2026-09-24", last_accepted_run_id="2026-09-23",
+            last_accepted_run_date="2026-09-23",
+        ),
+    )
+
+
+def test_a_step_confirmed_on_an_earlier_night_is_reported_with_its_size_and_night():
+    line = scope_line(_sweep([_accepted("baseline", -0.397), _accepted("no_A", -0.395)]))
+    assert (
+        "VmPeak stepped on 2 of 2 (2 down; baseline -39.7%; "
+        "already confirmed on 2026-09-24)"
+    ) in line
+    assert "settling" not in line
+    mixed = _sweep([
+        _accepted("baseline", -0.397),
+        _v("no_A", "peak_vmem_mb", -0.395, Severity.CONFIRMED),
+    ])
+    assert "1 of them already confirmed on 2026-09-24" in scope_line(mixed)
+    table = "\n".join(sweep_table_lines(mixed))
+    assert "-39.7%s" in table and "-39.5%S" in table
 
 
 # ── Region movements in the summary ───────────────────────────────────────────

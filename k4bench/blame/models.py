@@ -194,6 +194,13 @@ class RepoBlame:
     #: Additive diagnostic detail for :attr:`truncated`. Empty on historical
     #: sidecars, where the boolean remains authoritative.
     truncation_reasons: tuple[str, ...] = ()
+    #: The scopes, as ``detector · sample · platform``, that took the same step
+    #: as this entry's regression in runs that never loaded this package
+    #: (:func:`~k4bench.blame.sweep.same_step_elsewhere`). A cause they share
+    #: with the regression is not in this package, so while any is named none
+    #: of its pull requests is held responsible for the step. Empty when there
+    #: is no such scope or the runs did not record what they loaded.
+    ruled_out_by: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -207,6 +214,7 @@ class RepoBlame:
             "commits_unavailable": self.commits_unavailable,
             "truncated": self.truncated or bool(self.truncation_reasons),
             "truncation_reasons": list(self.truncation_reasons),
+            **({"ruled_out_by": list(self.ruled_out_by)} if self.ruled_out_by else {}),
         }
 
     @classmethod
@@ -229,6 +237,7 @@ class RepoBlame:
             commits_unavailable=bool(d.get("commits_unavailable", False)),
             truncated=bool(d.get("truncated", False)) or bool(reasons),
             truncation_reasons=reasons,
+            ruled_out_by=tuple(str(s) for s in d.get("ruled_out_by") or ()),
         )
 
 
@@ -460,6 +469,18 @@ class BlameEntry:
             self.detector, self.platform, self.sample,
             self.label, self.metric, self.sub_detector,
         )
+
+    def ruled_out_by(self, candidate: CandidatePR) -> tuple[str, ...]:
+        """The scopes that rule *candidate* out as this regression's cause
+        (:attr:`RepoBlame.ruled_out_by`), or ``()`` when nothing does. One that
+        ships in several packages is ruled out only when each of them is."""
+        carriers = [
+            r for r in self.repos
+            if any((c.repo, c.number) == (candidate.repo, candidate.number) for c in r.candidates)
+        ]
+        if not all(r.ruled_out_by for r in carriers):
+            return ()
+        return tuple(sorted({scope for r in carriers for scope in r.ruled_out_by}))
 
     @property
     def candidates(self) -> list[CandidatePR]:

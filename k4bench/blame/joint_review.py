@@ -46,6 +46,7 @@ import logging
 from collections.abc import Sequence
 
 from k4bench.blame.attribute import (
+    EXONERATED_STATES,
     _MAX_COMPLETION_ROUNDS,
     _MAX_DIFF_CHARS,
     _MAX_FILES_LISTED,
@@ -705,12 +706,12 @@ def _unassessed_relations(
     """The scopes where two or more pull requests reach *floor* on some row
     and the reply has not said whether they compete.
 
-    A row a pull request is *not a candidate* for does not count towards it,
+    A row a pull request is known not to have caused does not count towards it,
     whatever the reply scored: that pull request can never be named a
     competing explanation there (:func:`_alternatives`), so a relation asked
     for it would answer nothing, and a missing one must not decline the
     window."""
-    excluded = _not_candidate_rows(requests)
+    excluded = _exonerated_rows(requests)
     out = []
     for sid, rows in _scope_rows(requests[0]).items():
         if sid in reply.competing:
@@ -747,11 +748,11 @@ def _gaps(
     return _Gaps(subjects=subjects, relations=_unassessed_relations(reply, requests, floor))
 
 
-def _not_candidate_rows(requests: Sequence[AttributionRequest]) -> dict[str, set[str]]:
-    """``slug -> offered row ids`` it is *not a candidate* for — rows the
-    complete candidate search put it outside the commit range of."""
+def _exonerated_rows(requests: Sequence[AttributionRequest]) -> dict[str, set[str]]:
+    """``slug -> offered row ids`` it is known not to have caused
+    (:data:`~k4bench.blame.attribute.EXONERATED_STATES`)."""
     return {
-        r.slug: {f.id for f in _attributed_facts(r) if f.scope_state == "not_candidate"}
+        r.slug: {f.id for f in _attributed_facts(r) if f.scope_state in EXONERATED_STATES}
         for r in requests
     }
 
@@ -765,13 +766,13 @@ def _alternatives(
     on, the pull requests named with it in a competing group of the row's scope
     and their likelihoods for that row — read from the final, merged answers.
 
-    A pull request that is *not a candidate* for a row is never its competing
-    explanation, whatever the reply scored it: the complete candidate search
-    put it outside the commit range behind that regression, and that outranks a
-    model's opinion here exactly as it does in the table
+    A pull request known not to have caused a row
+    (:data:`~k4bench.blame.attribute.EXONERATED_STATES`) is never its competing
+    explanation, whatever the reply scored it: that outranks a model's opinion
+    here exactly as it does in the table
     (:func:`k4bench.blame.comment.table._likelihood`). The same holds for
     *request*'s own rows."""
-    excluded = _not_candidate_rows(requests)
+    excluded = _exonerated_rows(requests)
     ids = scope_ids(_attributed_facts(request))
     scope_of = {f.id: ids[_fact_scope(f)] for f in _attributed_facts(request)}
     out: dict[str, tuple[tuple[str, float], ...]] = {}

@@ -13,7 +13,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from k4bench.blame.attribute import Attribution
+from k4bench.blame.attribute import EXONERATED_STATES, Attribution
 from k4bench.blame.comment.digest import (
     Reproducers,
 )
@@ -88,8 +88,9 @@ def _likelihood(row: RegressionRow, attribution: Attribution | None) -> float | 
     it. Letting a stray high score on such a row into the table would put a
     percentage next to a regression the pipeline knows this change cannot have
     shipped in, and (through the withdrawal gate below) would let it hold up a
-    comment on its own."""
-    if row.scope_state == "not_candidate":
+    comment on its own. The same holds for a row the pull request is *ruled out*
+    of: a scope that never loaded its package took the same step."""
+    if row.scope_state in EXONERATED_STATES:
         return None
     if attribution is None:
         return row.scope_score
@@ -227,7 +228,7 @@ def _pool_likelihood(entry: _PoolRow, attribution: Attribution | None) -> float 
     (:func:`_likelihood`), a retained row's last published one."""
     if entry.current is not None:
         return _likelihood(entry.current, attribution)
-    if entry.past.state == "not_candidate":
+    if entry.past.state in EXONERATED_STATES:
         return None
     return entry.past.likelihood
 
@@ -425,8 +426,8 @@ def _past_likelihood_cell(row: RetainedRow) -> str:
     can never resurface wearing a number. A score that drifted on a night the
     digest held unchanged was never written, so this is the last *published*
     number rather than the last one the ranker produced."""
-    if row.state == "not_candidate":
-        return _NOT_A_CANDIDATE
+    if row.state in _EXONERATED_CELLS:
+        return _EXONERATED_CELLS[row.state]
     if row.likelihood is None:
         return _UNSCORED
     return _pct(row.likelihood)
@@ -661,10 +662,12 @@ def _reports_line(
 _UNSCORED = "_not scored_"
 
 
-#: And what it says when the pipeline knows why there is no score — this pull
-#: request is not in the commit range behind that regression at all. Stated
-#: plainly because it is the one cell in the table that argues for the reader.
-_NOT_A_CANDIDATE = "_not a candidate_"
+#: And what it says when the pipeline knows why there is no score
+#: (:data:`~k4bench.blame.attribute.EXONERATED_STATES`): this pull request is not
+#: in the commit range behind that regression at all, or a benchmark that never
+#: loaded its package took the same step. Stated plainly because these are the
+#: cells in the table that argue for the reader.
+_EXONERATED_CELLS = {"not_candidate": "_not a candidate_", "ruled_out": "_ruled out_"}
 
 
 def _likelihood_cell(row: RegressionRow, attribution: Attribution | None) -> str:
@@ -674,8 +677,8 @@ def _likelihood_cell(row: RegressionRow, attribution: Attribution | None) -> str
     the window is what the comment is about — a regression this pull request was
     not even a candidate for is evidence a reader should see, and it must not
     arrive wearing a percentage."""
-    if row.scope_state == "not_candidate":
-        return _NOT_A_CANDIDATE
+    if row.scope_state in _EXONERATED_CELLS:
+        return _EXONERATED_CELLS[row.scope_state]
     likelihood = _likelihood(row, attribution)
     return _UNSCORED if likelihood is None else _pct(likelihood)
 

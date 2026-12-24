@@ -2957,6 +2957,7 @@ def test_every_prior_state_has_its_own_wording():
         "unranked": "was a candidate for this regression but the first pass "
                     "returned no score",
         "not_candidate": "NOT among the candidates for this regression",
+        "ruled_out": "CANNOT have caused this regression",
         "discovery_incomplete": (
             "candidate discovery or changed-file evidence for this regression "
             "was incomplete"
@@ -4204,6 +4205,7 @@ def test_retained_state_survives_a_run_of_material_versions_within_the_limit():
         {"likelihood": None},                        # disagrees with `source`
         {"likelihood": True},                        # a bool is not a score
         {"state": "not_candidate"},                  # a known absence, scored
+        {"state": "ruled_out"},                      # known not the cause, scored
         {"state": "made_up"},                        # not a known scope state
         {"direction": "SIDEWAYS"},                   # not a known direction
         {"source": "oracle"},                        # not a known producer
@@ -5691,3 +5693,70 @@ def test_a_follow_up_is_shown_row_scores_given_without_a_scope_verdict():
     assert parsed.answers["key4hep/k4geo#1234"].scopes == []
     prompt = build_joint_prompt(requests, earlier=parsed, missing=_gaps(parsed, requests))
     assert "  - P1 (key4hep/k4geo#1234): S1 rows (r1 90)" in prompt
+
+
+# ── Pull requests another scope's identical step rules out ────────────────────
+
+_WITNESS = f"SiD_o2_v04 · single_e-_10GeV · {_PLAT}"
+
+
+def _ruled_out(entry: BlameEntry) -> BlameEntry:
+    return replace(entry, repos=tuple(
+        replace(r, ruled_out_by=(_WITNESS,)) for r in entry.repos
+    ))
+
+
+def test_a_pull_request_ruled_out_everywhere_is_not_commented_on():
+    # 2026-12-14: k4geo#700 scored 75 on a memory drop SiD took as well, and
+    # SiD does not load k4geo.
+    v = _verdict(metric="peak_vmem_mb", pct=-0.40)
+    blame = _blame([v], [_candidate(score=75.0)])
+    policy = _policy(min_score=70)
+    assert len(_plans(_report(v), blame, policy)) == 1
+    blame = replace(blame, entries=tuple(map(_ruled_out, blame.entries)))
+    assert _plans(_report(v), blame, policy) == []
+
+
+def _one_row_ruled_out(**kw):
+    """The pull request scored 92 on ALLEGRO's wall time, and on a memory drop
+    it is ruled out of."""
+    wall, memory = _verdict(), _verdict(metric="peak_vmem_mb", pct=-0.40)
+    blame = BlameReport("x", "2026-07-05", entries=(
+        _blame([wall], [_candidate(score=92.0)]).entries[0],
+        _ruled_out(_blame([memory], [_candidate(score=92.0)], **kw).entries[0]),
+    ))
+    return _report(wall, memory), blame
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_a_ruled_out_row_reaches_the_review_as_a_fact_and_never_the_table(truncated):
+    report, blame = _one_row_ruled_out(truncated=truncated)
+    attributor = _FakeAttributor({"r1": 95.0, "r2": 95.0})
+    (comment,) = _comments(report, blame, attributor=attributor)
+    (request,) = attributor.requests
+    fact = next(f for f in request.regressions if f.metric == "peak_vmem_mb")
+    assert (fact.scope_state, fact.scope_score) == ("ruled_out", None)
+    assert fact.ruled_out_by == (_WITNESS,)
+    prompt = build_user_prompt(request)
+    assert "CANNOT have caused this regression" in prompt
+    assert f"{_WITNESS} took the same step" in prompt
+    # The reviewer's 95 for it counts for nothing.
+    (row,) = _table_rows(comment.body)
+    assert "wall" in row.lower()
+
+
+def test_a_ruled_out_row_says_so_where_it_is_shown():
+    report, blame = _one_row_ruled_out()
+    (plan,) = _plans(report, blame)
+    row = next(r for r in plan.rows if r.verdict.metric == "peak_vmem_mb")
+    assert table_mod._likelihood(row, None) is None
+    assert table_mod._likelihood_cell(row, None) == "_ruled out_"
+
+
+def test_a_ruled_out_pull_request_is_not_offered_as_the_other_explanation():
+    v = _verdict()
+    subject = _blame([v], [_candidate(score=92.0)]).entries[0]
+    rival = _ruled_out(_blame([v], [_candidate(number=77, repo="key4hep/DD4hep")]).entries[0])
+    entry = replace(subject, repos=subject.repos + (replace(rival.repos[0], package="DD4hep"),))
+    (plan,) = _plans(_report(v), BlameReport("x", "2026-07-05", entries=(entry,)))
+    assert plan.others == {}

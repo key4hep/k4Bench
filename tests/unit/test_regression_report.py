@@ -1577,6 +1577,10 @@ def test_a_version_switch_within_one_release_is_judged_across_the_switch(tmp_pat
     )
     assert after.severity is Severity.OK
     assert after.reanchor_run_date == "2026-01-10"
+    # The step it settles after still names the config that measured its base.
+    step = after.accepted_step
+    assert (step.last_accepted_run_id, step.onset_run_id) == ("2026-01-10", "2026-01-11")
+    assert (step.last_accepted_detector, step.onset_detector) == (_OLD_DET, None)
 
 
 def test_local_report_continues_the_replaced_detector_and_drops_it(tmp_path):

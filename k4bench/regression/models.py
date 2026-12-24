@@ -356,6 +356,30 @@ class ReleasePoint:
 
 
 @dataclass(frozen=True, slots=True)
+class AcceptedStep:
+    """The confirmed change a series' baseline is settling after.
+
+    Every field means what the :class:`MetricVerdict` field of the same name
+    means on a verdict that confirms the change. ``value`` is the median the
+    confirming release measured, ``baseline_median`` the level before it, so
+    the size stays known once the baseline has moved onto the new level."""
+
+    direction: Direction
+    value: float
+    baseline_median: float
+    pct_change: float | None
+    first_confirmed_run_id: str
+    onset_run_id: str
+    onset_run_date: str
+    last_accepted_run_id: str | None = None
+    last_accepted_run_date: str | None = None
+    last_accepted_platform: str | None = None
+    onset_platform: str | None = None
+    last_accepted_detector: str | None = None
+    onset_detector: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class MetricVerdict:
     """The engine's judgement of one metric on one night.
 
@@ -461,6 +485,12 @@ class MetricVerdict:
     #:
     #: ``None`` on reports written before this field existed.
     reanchor_run_date: str | None = None
+    #: The change behind :attr:`reanchor_run_date` — how far the series moved
+    #: and the window it entered in — or ``None`` when the baseline is settled,
+    #: is re-anchoring after a change of machine, or the report predates the
+    #: field. A reader asking what happened in that window needs it: tonight's
+    #: own percentage is measured against the new level and is close to zero.
+    accepted_step: AcceptedStep | None = None
     #: The platform the window's base run (``last_accepted_run_id``) and onset
     #: run (``onset_run_id``) were measured on, when that is not this verdict's
     #: own platform — a series continuing a replaced platform's history (see

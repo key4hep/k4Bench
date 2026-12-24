@@ -71,10 +71,14 @@ _MARK = {
     UNJUDGED: "?", FAILED: "F",
 }
 
+#: A stepped cell an earlier night confirmed, by a series now settling.
+_EARLIER_MARK = "s"
+
 SWEEP_LEGEND = (
-    "S stepped in this window · w moved past the gates once, not confirmed · "
-    "· within its normal variation · x stepped in another window · ~ still "
-    "settling after an earlier step of its own · ? not judged · F failed; "
+    "S stepped in this window · s stepped in this window, confirmed on an "
+    "earlier night whose move is shown · w moved past the gates once, not "
+    "confirmed · · within its normal variation · x stepped in another window · "
+    "~ still settling after an earlier step of its own · ? not judged · F failed; "
     "each percentage is the move against that configuration's own baseline"
 )
 
@@ -147,7 +151,7 @@ def _families_shown(sweep: ScopeSweep) -> list[str]:
 def _cell_text(cell: SweepCell | None) -> str:
     if cell is None:
         return "—"
-    mark = _MARK.get(cell.status, "?")
+    mark = _EARLIER_MARK if cell.confirmed_on else _MARK.get(cell.status, "?")
     if cell.pct is None or cell.status in (UNJUDGED, FAILED):
         text = mark
     else:
@@ -400,6 +404,20 @@ def _quiet_clause(sweep: ScopeSweep, reading: FamilyReading) -> str:
     return text + ")"
 
 
+def _earlier_phrase(sweep: ScopeSweep, reading: FamilyReading) -> str:
+    """How many of the stepped configurations an earlier night confirmed, and
+    when; empty when tonight confirms them all."""
+    nights = sorted(
+        night for label in reading.stepped
+        if (night := sweep.row(label).cell(reading.lead).confirmed_on)
+    )
+    if not nights:
+        return ""
+    when = nights[0] if nights[0] == nights[-1] else f"{nights[0]} to {nights[-1]}"
+    count = "" if len(nights) == len(reading.stepped) else f"{len(nights)} of them "
+    return f"{count}already confirmed on {when}"
+
+
 def family_clause(sweep: ScopeSweep, family: str) -> str:
     """One family of *sweep* in a clause — what stepped, which way, against
     which baseline, in what shape, and what says nothing about this window."""
@@ -414,9 +432,11 @@ def family_clause(sweep: ScopeSweep, family: str) -> str:
         if n
     ]
     unread = _unread_phrase(reading)
+    earlier = _earlier_phrase(sweep, reading)
     text = (
         f"{name} stepped on {len(reading.stepped)} of {reading.judged} ("
         + ", ".join(directions) + f"; {_baseline_text(sweep, reading)}"
+        + (f"; {earlier}" if earlier else "")
         + (f"; {unread}" if unread else "") + ")"
     )
     if reading.isolated:

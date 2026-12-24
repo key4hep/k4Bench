@@ -662,7 +662,7 @@ def _fact(row: RegressionRow) -> RegressionFact:
         pct_change=v.pct_change, value=v.value,
         baseline_median=v.baseline_median, z_score=v.z_score,
         scope_score=row.scope_score, scope_reason=row.scope_reason,
-        scope_state=row.scope_state,
+        scope_state=row.scope_state, ruled_out_by=row.ruled_out_by,
         # The release-boundary package counts come from the sidecar entry that
         # examined this row (:attr:`RegressionRow.boundary_changes`): this pass
         # has no provenance access of its own, and a boundary the ranker
