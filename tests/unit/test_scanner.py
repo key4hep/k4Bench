@@ -152,7 +152,8 @@ class TestDetectorNamesInFile:
 
 class TestGetDetectorNames:
     @pytest.fixture(scope="class")
-    def names(self):
+    @classmethod
+    def names(cls):
         return get_detector_names(MINIMAL_XML)
 
     def test_returns_all_four_detectors(self, names):

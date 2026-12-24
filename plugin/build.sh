@@ -97,7 +97,6 @@ build_project() {
         -B "$2" \
         -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}" \
         -DCMAKE_BUILD_TYPE=Release \
-        -Wno-dev \
         --log-level=ERROR \
         > /dev/null
   cmake --build "$2" --parallel "$(nproc)" > /dev/null

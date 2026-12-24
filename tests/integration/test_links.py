@@ -76,12 +76,19 @@ def _collect_links() -> dict[str, str]:
 
 ALL_LINKS = _collect_links()
 
-#: Links whose check is skipped, mapped to the reason. For hosts that are
-#: currently broken on their side, not for links that are actually dead.
+#: Links whose check is skipped, as a substring of the URL mapped to the
+#: reason. For services the check cannot rely on, not for links that are
+#: actually dead.
 _SKIPPED_LINKS = {
-    "https://zenodo.org/badge/1229933191.svg": "Zenodo badge endpoint returns 403 (server-side issue)",
+    # Matches zenodo.org and the doi.org links that redirect to it.
+    "zenodo": "Zenodo often times out or refuses automated requests",
     "https://aigw.cern.ch/v1": "CERN AI Gateway API: CERN network only, and needs a key",
 }
+
+
+def _skip_reason(url: str) -> str | None:
+    """Why *url* is not checked, or None if it is."""
+    return next((reason for part, reason in _SKIPPED_LINKS.items() if part in url), None)
 
 
 def _is_online() -> bool:
@@ -143,7 +150,7 @@ def _check(url: str) -> None:
         pytest.param(
             url,
             id=url,
-            marks=pytest.mark.skip(reason=_SKIPPED_LINKS[url]) if url in _SKIPPED_LINKS else (),
+            marks=pytest.mark.skip(reason=reason) if (reason := _skip_reason(url)) else (),
         )
         for url in sorted(ALL_LINKS)
     ],

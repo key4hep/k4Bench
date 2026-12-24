@@ -60,7 +60,8 @@ class TestParseTimeOutputHappyPath:
     """Parse the realistic fixture and assert exact expected values."""
 
     @pytest.fixture(scope="class")
-    def metrics(self):
+    @classmethod
+    def metrics(cls):
         return parse_time_output(_fixture_text("time_output.txt"))
 
     def test_wall_time_raw(self, metrics):
