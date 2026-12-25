@@ -3,6 +3,6 @@ requests==2.34.2
 matplotlib==3.11.2
 # The chat's CERN sign-in (chat.access): OpenID Connect, its HTTP client, and
 # the signing of its cookies.
-authlib==1.9.12
+authlib==1.10.0
 httpx2==2.18.1
 itsdangerous==2.2.0
