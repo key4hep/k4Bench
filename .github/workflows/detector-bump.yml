@@ -88,7 +88,7 @@ jobs:
           cat "$RUNNER_TEMP/bump.json"
           echo "changed=$(jq 'length > 0' "$RUNNER_TEMP/bump.json")" >> "$GITHUB_OUTPUT"
           echo "version=$(jq -r '.[0].new // "" | split("_") | last' "$RUNNER_TEMP/bump.json")" >> "$GITHUB_OUTPUT"
-      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+      - uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
         if: steps.bump.outputs.changed == 'true'
         with:
           # Events from GITHUB_TOKEN start no workflows, so CI runs
